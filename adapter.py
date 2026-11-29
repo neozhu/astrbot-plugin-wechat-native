@@ -13,7 +13,7 @@ from pathlib import Path
 
 from astrbot.api import logger
 from astrbot.api.event import MessageChain
-from astrbot.api.message_components import Plain, Record
+from astrbot.api.message_components import Plain, Record, Video
 from astrbot.api.platform import (
     AstrBotMessage,
     Platform,
@@ -1394,6 +1394,8 @@ class WeChatNativeAdapter(Platform):
                     event.stop_event()
                     return False
 
+                text_quote = quote
+
                 async def check_current_source():
                     if self.loop_guard.blocked(thread):
                         raise ValueError("自动回复已静默停止")
@@ -1458,13 +1460,15 @@ class WeChatNativeAdapter(Platform):
                         if message_id and self.state.message_status(message_id) == "replied":
                             self.state.mark_message(message_id, "partial")
                         return bool(index)
-                    # Resolve each image with bounded memory, before recording an intent.
+                    # Resolve each media part with bounded memory before recording an intent.
                     # No later component is attempted after a failure or unknown outcome.
                     if not isinstance(part, str) and sticker is None:
-                        loader = (
-                            load_outgoing_voice if isinstance(part, Record) else load_outgoing_image
-                        )
-                        data, content_type = await loader(part)
+                        if isinstance(part, Video):
+                            data, content_type = await self.client.load_outgoing_video(part)
+                        elif isinstance(part, Record):
+                            data, content_type = await load_outgoing_voice(part)
+                        else:
+                            data, content_type = await load_outgoing_image(part)
                     key = sticker_key if sticker is not None else "astrbot-" + uuid.uuid4().hex
                     if sticker is not None and (not key or self.state.send_record(key)):
                         raise ValueError(
@@ -1502,9 +1506,9 @@ class WeChatNativeAdapter(Platform):
                             )
                         elif isinstance(part, str):
                             receipt = await self.client.send_text(
-                                thread, part, key, mentions, quote=quote
+                                thread, part, key, mentions, quote=text_quote
                             )
-                            mentions, quote = None, None
+                            mentions, text_quote = None, None
                         elif isinstance(part, Record):
                             receipt = await self.client.send_voice(
                                 thread,
@@ -1514,6 +1518,15 @@ class WeChatNativeAdapter(Platform):
                                 record_job=lambda job_id: self.state.record_send_id(key, job_id),
                                 before_send=check_current_source,
                                 record_chunks=record_voice_progress,
+                            )
+                        elif isinstance(part, Video):
+                            receipt = await self.client.send_video(
+                                thread,
+                                data,
+                                content_type,
+                                key,
+                                record_job=lambda job_id: self.state.record_send_id(key, job_id),
+                                before_send=check_current_source,
                             )
                         else:
                             receipt = await self._send_image_part(
