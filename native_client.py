@@ -25,10 +25,13 @@ from .config import (
     MAX_PDF_BYTES,
     MAX_PDF_PAGES,
     MAX_PDF_TEXT_CHARS,
+    MAX_VIDEO_BYTES,
     MAX_VOICE_BYTES,
     MAX_VOICE_SECONDS,
     MEDIA_DOWNLOAD_TIMEOUT,
     STICKER_MAX_EDGE,
+    VIDEO_SEND_TIMEOUT,
+    VIDEO_TRANSFER_TIMEOUT,
     VOICE_SEND_TIMEOUT,
 )
 from .state import cursor_number
@@ -564,44 +567,95 @@ async def load_outgoing_image(image) -> tuple[bytes, str]:
     return await _load_outgoing_media(image.url or image.file or image.path, kind="image")
 
 
-async def load_outgoing_voice(record) -> tuple[bytes, str]:
-    # Match Record's file -> url -> path fallback without using its URL downloader
-    # or converting TTS output locally. Native owns decoding, duration and SILK.
-    source = None
-    for candidate in (record.file, record.url, record.path):
+async def _outgoing_media_reference(
+    file: str | None, url: str | None, path: str | None
+) -> str | None:
+    for candidate in (file, url, path):
         if not isinstance(candidate, str) or not candidate:
             continue
-        if candidate.startswith(("file:", "http:", "https:", "base64://", "data:")):
-            source = candidate
-            break
+        if candidate.startswith(("file:", "http:", "https:", "base64://", "data:", "\\\\", "//")):
+            return candidate
         try:
             if len(candidate) < 4096 and await asyncio.to_thread(Path(candidate).is_file):
-                source = candidate
-                break
+                return candidate
         except OSError:
             pass
-    return await _load_outgoing_media(
-        source or record.file or record.url or record.path, kind="voice"
-    )
+    return file or url or path
 
 
-async def _load_outgoing_media(source, *, kind: str) -> tuple[bytes, str]:
+async def load_outgoing_voice(record) -> tuple[bytes, str]:
+    # Native owns decoding, duration and SILK conversion for TTS output.
+    source = await _outgoing_media_reference(record.file, record.url, record.path)
+    return await _load_outgoing_media(source, kind="voice")
+
+
+def _video_content_type(data: bytes) -> str:
+    """Check top-level MP4/MOV boxes. Native probes and decodes the streams."""
+    offset = 0
+    has_movie = has_media = False
+    content_type = None
+    for _ in range(65536):
+        remaining = len(data) - offset
+        if remaining < 8:
+            break
+        header = 8
+        size = int.from_bytes(data[offset : offset + 4])
+        box = data[offset + 4 : offset + 8]
+        if size == 1:
+            header = 16
+            size = int.from_bytes(data[offset + 8 : offset + header])
+        elif size == 0:
+            size = remaining
+        if not header <= size <= remaining:
+            break
+        if box == b"ftyp":
+            payload = size - header
+            if content_type or payload < 8 or payload % 4:
+                break
+            brand = data[offset + header : offset + header + 4]
+            if brand == b"qt  ":
+                content_type = "video/quicktime"
+            elif brand in {b"mp41", b"mp42", b"avc1", b"av01", b"M4V ", b"MSNV", b"dash"} or (
+                re.fullmatch(rb"iso[2-9a-cm]", brand)
+            ):
+                content_type = "video/mp4"
+            else:
+                break
+        elif box == b"moov":
+            has_movie = size > header
+        elif box == b"mdat":
+            has_media |= size > header
+        offset += size
+    if offset == len(data) and has_movie and has_media:
+        return content_type or "video/quicktime"
+    raise ValueError("发送视频校验失败：仅支持有效的 MP4 或 MOV 容器")
+
+
+async def _load_outgoing_media(
+    source, *, kind: str, max_bytes: int | None = None
+) -> tuple[bytes, str]:
     """Resolve standard media references with bounded local and public URL reads."""
-    max_bytes = MAX_VOICE_BYTES if kind == "voice" else MAX_IMAGE_BYTES
-    label = "语音" if kind == "voice" else "图片"
+    label, mime_group, default_limit, validate = {
+        "image": ("图片", "image", MAX_IMAGE_BYTES, validate_image_bytes),
+        "voice": ("语音", "audio", MAX_VOICE_BYTES, validate_voice_bytes),
+        "video": ("视频", "video", MAX_VIDEO_BYTES, _video_content_type),
+    }[kind]
+    if max_bytes is None:
+        max_bytes = default_limit
     if not isinstance(source, str) or not source:
         raise ValueError(f"{label}来源为空")
     try:
         if source.lower().startswith(("http:", "https:")):
-            data = await _download_public_media(source, max_bytes=max_bytes)
+            total_seconds = VIDEO_TRANSFER_TIMEOUT if kind == "video" else 15
+            data = await _download_public_media(
+                source, max_bytes=max_bytes, total_seconds=total_seconds
+            )
         elif source.startswith(("base64://", "data:")):
             if source.startswith("data:"):
                 header, separator, encoded = source.partition(",")
                 if (
                     not separator
-                    or not header.lower().startswith(
-                        "data:audio/" if kind == "voice" else "data:image/"
-                    )
+                    or not header.lower().startswith(f"data:{mime_group}/")
                     or not header.lower().endswith(";base64")
                 ):
                     raise ValueError("媒体 data URI 必须使用匹配的 MIME 和 base64")
@@ -628,8 +682,9 @@ async def _load_outgoing_media(source, *, kind: str) -> tuple[bytes, str]:
                 data = await asyncio.to_thread(_read_media_file, path, max_bytes)
             else:
                 data = _decode_media_base64(source, max_bytes=max_bytes)
-        content_type = validate_voice_bytes(data) if kind == "voice" else validate_image_bytes(data)
-        return bytes(data), content_type
+        if len(data) > max_bytes:
+            raise ValueError(f"发送媒体超过大小限制 ({max_bytes} bytes)")
+        return bytes(data), validate(data)
     except MediaError as error:
         raise ValueError(f"发送{label}校验失败：{error.reason}") from None
     except (OSError, aiohttp.ClientError, TimeoutError, binascii.Error):
@@ -650,18 +705,18 @@ def _read_media_file(path: Path, max_bytes: int) -> bytes:
         return stream.read(max_bytes + 1)
 
 
-async def _download_public_media(url: str, *, max_bytes: int) -> bytes:
+async def _download_public_media(url: str, *, max_bytes: int, total_seconds: float) -> bytes:
     resolver = _PublicMediaResolver()
     try:
         async with (
             aiohttp.ClientSession(
                 connector=aiohttp.TCPConnector(resolver=resolver, use_dns_cache=False),
-                timeout=aiohttp.ClientTimeout(total=15, connect=5, sock_read=5),
+                timeout=aiohttp.ClientTimeout(total=total_seconds, connect=5, sock_read=5),
                 trust_env=False,
                 cookie_jar=aiohttp.DummyCookieJar(),
                 auto_decompress=False,
             ) as session,
-            asyncio.timeout(15),
+            asyncio.timeout(total_seconds),
         ):
             for redirects in range(4):
                 parsed = urlsplit(url)
@@ -717,6 +772,7 @@ class NativeClient:
         poll_interval: float = 0.25,
         idle_timeout: float = 45,
         voice_send_timeout: float = VOICE_SEND_TIMEOUT,
+        video_send_timeout: float = VIDEO_SEND_TIMEOUT,
     ):
         self.api_url = api_url
         self.account_id = account_id
@@ -726,6 +782,7 @@ class NativeClient:
         self.send_timeout, self.poll_interval = send_timeout, poll_interval
         self.media_timeout = media_timeout
         self.voice_send_timeout = voice_send_timeout
+        self.video_send_timeout = video_send_timeout
         self.idle_timeout = idle_timeout
         self._session: aiohttp.ClientSession | None = None
 
@@ -2108,11 +2165,71 @@ class NativeClient:
             record_chunks=record_chunks,
         )
 
-    async def _upload_source(self, data: bytes, content_type: str, filename: str, key: str) -> dict:
+    async def load_outgoing_video(self, video) -> tuple[bytes, str]:
+        try:
+            capabilities = await self._request("GET", self.prefix + "/capabilities")
+        except NativeAPIError as error:
+            if error.status in {404, 405}:
+                raise ValueError("当前 Native 未提供视频发送能力") from None
+            raise
+        kinds = capabilities.get("mediaKinds")
+        send_limits = capabilities.get("mediaSendMaxBytes")
+        send_limit = send_limits.get("video") if isinstance(send_limits, dict) else None
+        upload_limit = capabilities.get("mediaUploadMaxBytes")
+        if (
+            not isinstance(kinds, list)
+            or "video" not in kinds
+            or type(send_limit) is not int
+            or send_limit <= 0
+            or type(upload_limit) is not int
+            or upload_limit <= 0
+        ):
+            raise ValueError("当前 Native 未提供视频发送能力或有效大小上限")
+        source = await _outgoing_media_reference(video.file, video.url, video.path)
+        return await _load_outgoing_media(
+            source, kind="video", max_bytes=min(MAX_VIDEO_BYTES, send_limit, upload_limit)
+        )
+
+    async def send_video(
+        self,
+        thread: str,
+        data: bytes,
+        content_type: str,
+        key: str,
+        *,
+        record_job: Callable[[str], None],
+        before_send: Callable[[], Awaitable[None]],
+    ) -> dict:
+        if len(data) > MAX_VIDEO_BYTES or _video_content_type(data) != content_type:
+            raise ValueError("发送视频超过大小限制或 MIME 与内容不匹配")
+        filename = "video.mov" if content_type == "video/quicktime" else "video.mp4"
+        return await self._send_media(
+            thread,
+            data,
+            content_type,
+            key,
+            kind="video",
+            filename=filename,
+            record_job=record_job,
+            before_send=before_send,
+        )
+
+    async def _upload_source(
+        self,
+        data: bytes,
+        content_type: str,
+        filename: str,
+        key: str,
+        *,
+        upload_seconds: float | None = None,
+    ) -> dict:
         """Stage bytes once and verify the returned source identity."""
         form = aiohttp.FormData()
         form.add_field("file", data, filename=filename, content_type=content_type)
-        source = await self._request("POST", self.prefix + "/uploads", data=form)
+        options = {}
+        if upload_seconds is not None:
+            options["timeout"] = aiohttp.ClientTimeout(total=upload_seconds)
+        source = await self._request("POST", self.prefix + "/uploads", data=form, **options)
         if (
             not isinstance(source.get("id"), str)
             or not source["id"]
@@ -2207,17 +2324,24 @@ class NativeClient:
         image_quality: str | None = None,
         source: dict | None = None,
     ) -> dict:
-        """Share upload, idempotent submission and job polling for images and voice."""
+        """Share upload, idempotent submission and job polling for outbound media."""
         if source is None:
-            source = await self._upload_source(data, content_type, filename, key)
+            source = await self._upload_source(
+                data,
+                content_type,
+                filename,
+                key,
+                upload_seconds=VIDEO_TRANSFER_TIMEOUT if kind == "video" else None,
+            )
         await before_send()
         payload = {"threadId": thread, "kind": kind, "sourceId": source["id"]}
         if image_quality == "original":
             payload["imageQuality"] = "original"
         value = await self._submit_send(payload, key)
-        deadline = asyncio.get_running_loop().time() + (
-            self.voice_send_timeout if kind == "voice" else self.send_timeout
+        timeout = {"voice": self.voice_send_timeout, "video": self.video_send_timeout}.get(
+            kind, self.send_timeout
         )
+        deadline = asyncio.get_running_loop().time() + timeout
         job_id = None
         server_id = None
         voice_chunks = []
@@ -2300,8 +2424,13 @@ class NativeClient:
                     )
                     if complete_voice:
                         return value
+                    accepted_video = (
+                        kind == "video"
+                        and state == "accepted"
+                        and result.get("profileProjection") != "pending"
+                    )
                     if (
-                        kind == "image"
+                        (kind == "image" or accepted_video)
                         and isinstance(value.get("serverMessageId"), str)
                         and value["serverMessageId"]
                         and isinstance(ids, list)

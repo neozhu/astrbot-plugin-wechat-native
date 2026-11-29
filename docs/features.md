@@ -284,6 +284,26 @@ URL 音频复用图片的公网 HTTP(S)、80/443 端口、DNS/SSRF 校验和最�
 下载总超时 15 秒、连接/连续读取超时各 5 秒，按上述音频大小上限流式读取；
 不携带 Native Token、Cookie 或环境代理，也不接受压缩传输。
 
+## 微信原生视频发送
+
+在私聊、群聊或主动消息中发送 AstrBot 的 `Video` 组件，微信客户端可直接播放。文字和视频按消息链顺序发送，引用和群 `@` 由首段非空文字承载。使用 AstrBot 分段回复时，把带引用或 `@` 的文字放在视频前。
+
+```python
+from astrbot.api.event import MessageChain
+from astrbot.api.message_components import Plain, Video
+
+await event.send(MessageChain([
+    Plain("这是生成的短片。"),
+    Video.fromFileSystem("/app/data/clip.mp4"),
+]))
+```
+
+支持 MP4 和 MOV，来源可为本地路径、`file:` URI、公开 HTTP(S)、`base64://` 或视频 data URI。纯视频回复请使用 `Video.fromFileSystem()`、`Video.fromURL()`、`Video.fromBase64()` 或直接填写 `Video.file`，AstrBot 的回复阶段会检查这个字段。单个源文件最多 **25 MiB**，同时受当前 daemon 的上传和视频大小上限限制。URL 下载沿用公开地址和重定向校验。
+
+发送需要 daemon 的账号能力包含 `video`，并使用带 `read`、`send` 权限的现有 Token。Native 在其运行环境中通过 FFmpeg 和 FFprobe 生成播放版与缩略图。v3.3.0 的官方 Native Docker 镜像已包含 FFmpeg。[Native 视频画质说明](https://github.com/thisnick/agent-wechat/blob/v3.3.0/docs/src/content/docs/use/quality.mdx) · [Native Dockerfile](https://github.com/thisnick/agent-wechat/blob/v3.3.0/deploy/native/Dockerfile)
+
+视频上传完成后会再次核对源消息和引用。发送作业最多等待 6 分钟。提交结果丢失或作业未确认时，使用原幂等键和作业 ID 排查，插件会停止本次消息链的余下部分。`accepted` 表示微信已接受，收件端播放需在微信客户端确认。
+
 ## 图片识别
 
 开启 `enable_media`（默认开启），并为机器人配置支持视觉（Vision）的模型。

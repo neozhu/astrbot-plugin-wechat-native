@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.26 — 2026-11-29
+
+- Send AstrBot `Video` components as native WeChat videos in private chats, groups, and proactive messages. The plugin supports MP4 and MOV sources up to 25 MiB. (#26)
+- Verify video send receipts and check for recalls again after uploading. Uncertain submissions retain the original idempotency key for inspection.
+- Recommend agent-wechat-native v3.3.0 and update the README Compose image.
+
 ## 0.3.25 — 2026-11-22
 
 - Choose the GIF sticker gear from the source's own shape instead of trial-encoding every ladder step: a measured bytes-per-pixel budget per palette size predicts the output and the first gear that fits is encoded once, with a single cheapest fallback. Auto now uses five gears, conservative seven.

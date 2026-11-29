@@ -13,7 +13,7 @@ from pathlib import Path
 
 from astrbot.api import logger
 from astrbot.api.event import MessageChain
-from astrbot.api.message_components import Plain, Record
+from astrbot.api.message_components import Plain, Record, Video
 from astrbot.api.platform import (
     AstrBotMessage,
     Platform,
@@ -1394,24 +1394,29 @@ class WeChatNativeAdapter(Platform):
                     event.stop_event()
                     return False
 
-                async def check_current_source():
+                text_quote = quote
+
+                def check_local_source():
                     if self.loop_guard.blocked(thread):
                         raise ValueError("自动回复已静默停止")
-                    # Downloads/uploads can overlap recalls; recheck before every submission.
                     if self.stopped:
                         raise RuntimeError("WeChat Native 已停止")
+                    if source and self.state.message_status(message_id) in {
+                        "needs_review",
+                        "failed",
+                        "partial",
+                        "recalled",
+                    }:
+                        raise ValueError("回复来源已撤回或需人工检查，未提交发送")
+                    if event and event.get_extra("wechat_native_quote_invalidated"):
+                        raise ValueError("引用来源已失效，未提交发送")
+                    if records is not None and not self.summary_cache.contains(records):
+                        raise ValueError("摘要来源已失效，未提交发送")
+
+                async def check_current_source():
+                    check_local_source()
                     if source:
-                        status = self.state.message_status(message_id)
-                        if status in {"needs_review", "failed", "partial", "recalled"}:
-                            raise ValueError("回复来源已撤回或需人工检查，未提交发送")
                         latest = await self.client.message(message_id)
-                        if self.state.message_status(message_id) in {
-                            "needs_review",
-                            "failed",
-                            "partial",
-                            "recalled",
-                        }:
-                            raise ValueError("回复来源已撤回或需人工检查，未提交发送")
                         if (
                             latest.get("id") != message_id
                             or latest.get("accountId") != self.native_config.account_id
@@ -1437,10 +1442,6 @@ class WeChatNativeAdapter(Platform):
                         )
                         if original_id:
                             await self._check_quote_original(source, event, original_id)
-                    if event and event.get_extra("wechat_native_quote_invalidated"):
-                        raise ValueError("引用来源已失效，未提交发送")
-                    if records is not None and not self.summary_cache.contains(records):
-                        raise ValueError("摘要来源已失效，未提交发送")
                     if quote:
                         target = await self.client.message(quote["messageId"])
                         if (
@@ -1452,19 +1453,23 @@ class WeChatNativeAdapter(Platform):
                             or self.state.message_status(quote["messageId"]) == "recalled"
                         ):
                             raise ValueError("Native 引用来源已失效，未提交发送")
+                    # A recall can arrive while the last Native read is in flight.
+                    check_local_source()
 
                 for index, part in enumerate(parts):
                     if self.loop_guard.blocked(thread):
                         if message_id and self.state.message_status(message_id) == "replied":
                             self.state.mark_message(message_id, "partial")
                         return bool(index)
-                    # Resolve each image with bounded memory, before recording an intent.
+                    # Resolve each media part with bounded memory before recording an intent.
                     # No later component is attempted after a failure or unknown outcome.
                     if not isinstance(part, str) and sticker is None:
-                        loader = (
-                            load_outgoing_voice if isinstance(part, Record) else load_outgoing_image
-                        )
-                        data, content_type = await loader(part)
+                        if isinstance(part, Video):
+                            data, content_type = await self.client.load_outgoing_video(part)
+                        elif isinstance(part, Record):
+                            data, content_type = await load_outgoing_voice(part)
+                        else:
+                            data, content_type = await load_outgoing_image(part)
                     key = sticker_key if sticker is not None else "astrbot-" + uuid.uuid4().hex
                     if sticker is not None and (not key or self.state.send_record(key)):
                         raise ValueError(
@@ -1502,9 +1507,9 @@ class WeChatNativeAdapter(Platform):
                             )
                         elif isinstance(part, str):
                             receipt = await self.client.send_text(
-                                thread, part, key, mentions, quote=quote
+                                thread, part, key, mentions, quote=text_quote
                             )
-                            mentions, quote = None, None
+                            mentions, text_quote = None, None
                         elif isinstance(part, Record):
                             receipt = await self.client.send_voice(
                                 thread,
@@ -1514,6 +1519,15 @@ class WeChatNativeAdapter(Platform):
                                 record_job=lambda job_id: self.state.record_send_id(key, job_id),
                                 before_send=check_current_source,
                                 record_chunks=record_voice_progress,
+                            )
+                        elif isinstance(part, Video):
+                            receipt = await self.client.send_video(
+                                thread,
+                                data,
+                                content_type,
+                                key,
+                                record_job=lambda job_id: self.state.record_send_id(key, job_id),
+                                before_send=check_current_source,
                             )
                         else:
                             receipt = await self._send_image_part(
