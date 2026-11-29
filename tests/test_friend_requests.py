@@ -1,6 +1,5 @@
 import asyncio
 import json
-import logging
 import time
 
 import pytest
@@ -359,23 +358,15 @@ async def test_friend_tool_filter_changes_only_the_current_provider_request(serv
         await adapter.terminate()
 
 
-def test_friend_log_filter_omits_sdk_tool_payloads():
-    log_filter = module("friend_requests").FriendToolLogFilter()
-    for text in (
-        "使用工具：wechat_send_friend_request，参数：private verification",
-        "Tool `wechat_list_friend_requests` Result: private verification",
-    ):
-        record = logging.LogRecord(
-            "astrbot", logging.INFO, "tool_loop_agent_runner.py", 1, text, (), None
-        )
-        assert not log_filter.filter(record)
-    other_tool = logging.LogRecord(
-        "astrbot",
-        logging.INFO,
-        "tool_loop_agent_runner.py",
-        1,
-        "Tool `wechat_list_group_members` Result: unchanged",
-        (),
-        None,
-    )
-    assert log_filter.filter(other_tool)
+async def test_plugin_lifecycle_preserves_astrbot_log_filters():
+    from astrbot.api import logger
+    from test_connection_view import plugin
+
+    instance, _ = plugin([])
+    filters = tuple(logger.filters)
+    try:
+        await instance.initialize()
+        assert tuple(logger.filters) == filters
+    finally:
+        await instance.terminate()
+    assert tuple(logger.filters) == filters

@@ -20,6 +20,9 @@ Native v2.3.0 账号未认证时，打开插件的 **WeChat Native 面板**，�
 搜索、查询及订阅使用现有的 `read` 凭据；发送和接受使用 `admin_token_file` 中对该账号有
 `admin` 权限的凭据。AstrBot 4.29.3 的主 Agent 请求钩子只在已启用功能的 WeChat Native 管理员私聊保留以下工具的 Schema。
 
+AstrBot 4.29.3 核心会在 `INFO` 级别记录工具参数和返回值，其中可能包含微信号、申请人姓名和验证消息。
+如需避免这两类日志，请在启用好友管理前将 AstrBot 的全局 `log_level` 设置为 `WARNING` 或更高。
+
 | AI 工具 | 用法 |
 | --- | --- |
 | `wechat_search_contact` | 按确切微信号搜索，返回显示名称、好友关系及可用的短时 `recipientRef` |

@@ -3,7 +3,6 @@
 import asyncio
 import hashlib
 import json
-import logging
 import time
 
 from astrbot.api import logger
@@ -20,9 +19,6 @@ FRIEND_TOOLS = {
     "wechat_list_friend_requests",
     "wechat_accept_friend_request",
 }
-_TOOL_LOG_PREFIXES = tuple(
-    prefix for name in FRIEND_TOOLS for prefix in (f"使用工具：{name}，", f"Tool `{name}` Result:")
-)
 NOT_FOUND = {"not_found", "contact_request_not_found"}
 CONTACT_RELATIONS = ("friend", "non_contact", "unknown")
 ERROR_MESSAGES = {
@@ -32,14 +28,6 @@ ERROR_MESSAGES = {
     "failed": "好友申请操作未能完成。",
     "configuration_error": "好友申请写操作需要有效的 Native Admin Token。",
 }
-
-
-class FriendToolLogFilter(logging.Filter):
-    def filter(self, record):
-        # AstrBot 4.29.3 logs tool arguments and results before and after the callback.
-        return record.module != "tool_loop_agent_runner" or not record.getMessage().startswith(
-            _TOOL_LOG_PREFIXES
-        )
 
 
 def _hash(*values):

@@ -3,7 +3,6 @@
 import asyncio
 import base64
 
-from astrbot import logger as astrbot_logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.provider import ProviderRequest
 from astrbot.api.star import Context, Star
@@ -17,7 +16,7 @@ from .config import PLUGIN_ID
 from .connection_monitor import ConnectionMonitor
 from .connection_view import ConnectionView
 from .event import PDF_CONTEXT_MARKER, WeChatNativeEvent, pdf_context_text
-from .friend_requests import FRIEND_TOOLS, FriendToolLogFilter, run_friend
+from .friend_requests import FRIEND_TOOLS, run_friend
 from .group_ranking import (
     ANALYSIS_SYSTEM_PROMPT,
     analysis_prompt,
@@ -293,7 +292,6 @@ class WeChatNativePlugin(Star):
             context, self, self.alert_bindings, AlertSender(context)
         )
         self.alert_bindings.monitor = self.connection_monitor
-        self._friend_tool_log_filter = FriendToolLogFilter()
         self.login_sessions = LoginSessionManager(self)
         view = ConnectionView(context, self.login_sessions)
         context.register_web_api(
@@ -315,11 +313,9 @@ class WeChatNativePlugin(Star):
             )
 
     async def initialize(self):
-        astrbot_logger.addFilter(self._friend_tool_log_filter)
         self.connection_monitor.start()
 
     async def terminate(self):
-        astrbot_logger.removeFilter(self._friend_tool_log_filter)
         await self.connection_monitor.stop()
 
     @filter.command("表情包同步")
