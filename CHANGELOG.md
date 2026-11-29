@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.27 — 2026-11-29
+
+- Use AstrBot's plugin logger and remove the global log filter for friend tools. AstrBot 4.29.3 logs tool arguments and results at `INFO`. Set the host's `log_level` to `WARNING` or higher to suppress those entries.
+
 ## 0.3.26 — 2026-11-29
 
 - Send AstrBot `Video` components as native WeChat videos in private chats, groups, and proactive messages. The plugin supports MP4 and MOV sources up to 25 MiB. (#26)
