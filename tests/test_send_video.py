@@ -42,6 +42,7 @@ async def native_video(serve, tmp_path):
             quoted=message(id="m0", serverId="899", threadId=thread),
             outcome="accepted",
             upload_finished=None,
+            before_quote_read=None,
             polling=asyncio.Event(),
         )
         pending_job = {
@@ -61,6 +62,8 @@ async def native_video(serve, tmp_path):
             if path == "/messages/m1":
                 return web.json_response(native.message)
             if path == "/messages/m0":
+                if native.before_quote_read and native.uploads:
+                    await native.before_quote_read()
                 return web.json_response(native.quoted)
             if path == "/capabilities":
                 return web.json_response(native.capabilities)
@@ -232,7 +235,15 @@ async def test_video_checks_running_daemon_capability(native_video):
     assert not native.uploads and not native.posts
 
 
-@pytest.mark.parametrize("data", [b"not a video", MP4[:-1], box(b"ftyp", b"isom\0\0\0\0")])
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"not a video",
+        MP4[:-1],
+        box(b"ftyp", b"isom\0\0\0\0"),
+        box(b"ftyp", b"avis\0\0\0\0avisiso8") + MOVIE_BOXES,
+    ],
+)
 async def test_invalid_video_container_is_rejected(native_video, tmp_path, data):
     _, event, native = await native_video()
     path = tmp_path / "fake.mp4"
@@ -290,6 +301,42 @@ async def test_recall_during_video_upload_blocks_video_submit(native_video, targ
 
     assert len(native.uploads) == 1
     assert all(body.get("kind") != "video" for _, body in native.posts)
+
+
+async def test_source_recall_during_final_quote_read_blocks_video(native_video):
+    adapter, event, native = await native_video()
+
+    async def recall_source():
+        await adapter.process_native_event(
+            {
+                "cursor": "2",
+                "kind": "message.recalled",
+                "data": {"messageId": "m1", "threadId": "peer", "serverId": "900"},
+            }
+        )
+
+    native.before_quote_read = recall_source
+    video = Video.fromBase64(base64.b64encode(MP4).decode())
+
+    with pytest.raises(ValueError, match="回复来源已撤回"):
+        await event.send(MessageChain([Reply(id="m0"), Plain("before"), video]))
+
+    assert len(native.uploads) == 1
+    assert [body["text"] for _, body in native.posts] == ["before"]
+    assert adapter.state.message_status("m1") == "recalled"
+
+
+async def test_video_preparation_failure_preserves_partial_reply(native_video):
+    adapter, event, native = await native_video()
+    native.capabilities["mediaSendMaxBytes"]["video"] = len(MP4) - 1
+    video = Video.fromBase64(base64.b64encode(MP4).decode())
+
+    with pytest.raises(ValueError, match="超过大小限制"):
+        await event.send(MessageChain([Plain("before"), video, Plain("after")]))
+
+    assert not native.uploads
+    assert [body["text"] for _, body in native.posts] == ["before"]
+    assert adapter.state.message_status("m1") == "partial"
 
 
 async def test_lost_video_submission_looks_up_original_key(native_video):

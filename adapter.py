@@ -1396,24 +1396,27 @@ class WeChatNativeAdapter(Platform):
 
                 text_quote = quote
 
-                async def check_current_source():
+                def check_local_source():
                     if self.loop_guard.blocked(thread):
                         raise ValueError("自动回复已静默停止")
-                    # Downloads/uploads can overlap recalls; recheck before every submission.
                     if self.stopped:
                         raise RuntimeError("WeChat Native 已停止")
+                    if source and self.state.message_status(message_id) in {
+                        "needs_review",
+                        "failed",
+                        "partial",
+                        "recalled",
+                    }:
+                        raise ValueError("回复来源已撤回或需人工检查，未提交发送")
+                    if event and event.get_extra("wechat_native_quote_invalidated"):
+                        raise ValueError("引用来源已失效，未提交发送")
+                    if records is not None and not self.summary_cache.contains(records):
+                        raise ValueError("摘要来源已失效，未提交发送")
+
+                async def check_current_source():
+                    check_local_source()
                     if source:
-                        status = self.state.message_status(message_id)
-                        if status in {"needs_review", "failed", "partial", "recalled"}:
-                            raise ValueError("回复来源已撤回或需人工检查，未提交发送")
                         latest = await self.client.message(message_id)
-                        if self.state.message_status(message_id) in {
-                            "needs_review",
-                            "failed",
-                            "partial",
-                            "recalled",
-                        }:
-                            raise ValueError("回复来源已撤回或需人工检查，未提交发送")
                         if (
                             latest.get("id") != message_id
                             or latest.get("accountId") != self.native_config.account_id
@@ -1439,10 +1442,6 @@ class WeChatNativeAdapter(Platform):
                         )
                         if original_id:
                             await self._check_quote_original(source, event, original_id)
-                    if event and event.get_extra("wechat_native_quote_invalidated"):
-                        raise ValueError("引用来源已失效，未提交发送")
-                    if records is not None and not self.summary_cache.contains(records):
-                        raise ValueError("摘要来源已失效，未提交发送")
                     if quote:
                         target = await self.client.message(quote["messageId"])
                         if (
@@ -1454,6 +1453,8 @@ class WeChatNativeAdapter(Platform):
                             or self.state.message_status(quote["messageId"]) == "recalled"
                         ):
                             raise ValueError("Native 引用来源已失效，未提交发送")
+                    # A recall can arrive while the last Native read is in flight.
+                    check_local_source()
 
                 for index, part in enumerate(parts):
                     if self.loop_guard.blocked(thread):

@@ -613,9 +613,14 @@ def _video_content_type(data: bytes) -> str:
             if content_type or payload < 8 or payload % 4:
                 break
             brand = data[offset + header : offset + header + 4]
-            if brand.startswith(b"3g") or brand in {b"mjp2", b"mj2s"}:
+            if brand == b"qt  ":
+                content_type = "video/quicktime"
+            elif brand in {b"mp41", b"mp42", b"avc1", b"av01", b"M4V ", b"MSNV", b"dash"} or (
+                re.fullmatch(rb"iso[2-9a-cm]", brand)
+            ):
+                content_type = "video/mp4"
+            else:
                 break
-            content_type = "video/quicktime" if brand == b"qt  " else "video/mp4"
         elif box == b"moov":
             has_movie = size > header
         elif box == b"mdat":

@@ -298,7 +298,7 @@ await event.send(MessageChain([
 ]))
 ```
 
-支持 MP4 和 MOV，来源可为本地路径、`file:` URI、公开 HTTP(S)、`base64://` 或视频 data URI。单个源文件最多 **25 MiB**，同时受当前 daemon 的上传和视频大小上限限制。URL 下载沿用公开地址和重定向校验。
+支持 MP4 和 MOV，来源可为本地路径、`file:` URI、公开 HTTP(S)、`base64://` 或视频 data URI。纯视频回复请使用 `Video.fromFileSystem()`、`Video.fromURL()`、`Video.fromBase64()` 或直接填写 `Video.file`，AstrBot 的回复阶段会检查这个字段。单个源文件最多 **25 MiB**，同时受当前 daemon 的上传和视频大小上限限制。URL 下载沿用公开地址和重定向校验。
 
 发送需要 daemon 的账号能力包含 `video`，并使用带 `read`、`send` 权限的现有 Token。Native 在其运行环境中通过 FFmpeg 和 FFprobe 生成播放版与缩略图。v3.3.0 的官方 Native Docker 镜像已包含 FFmpeg。[Native 视频画质说明](https://github.com/thisnick/agent-wechat/blob/v3.3.0/docs/src/content/docs/use/quality.mdx) · [Native Dockerfile](https://github.com/thisnick/agent-wechat/blob/v3.3.0/deploy/native/Dockerfile)
 
