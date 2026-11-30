@@ -216,7 +216,7 @@ async def test_quoted_sticker_uses_reply_media_and_delivers_image(serve, tmp_pat
         ("all", {}, "expired", False),
     ],
 )
-async def test_direct_group_sticker_delivers_only_available_previews(
+async def test_direct_group_sticker_delivers_previews(
     serve, tmp_path, mode, options, asset_state, delivered
 ):
     from astrbot.api.message_components import At, Image, Reply
@@ -302,18 +302,24 @@ async def test_direct_group_sticker_transfers_pending_asset_without_job(serve, t
     from astrbot.api.message_components import At, Image
 
     raw = message(threadId="room@chatroom", type=47, body=None)
-    native, adapter = await setup(serve, tmp_path, raw, group_reply_mode="probability")
+
+    async def transfer_serve(default_handler):
+        async def handler(req):
+            response = await default_handler(req)
+            if req.method == "POST" and req.path.endswith("/media-transfers"):
+                native.asset["preview"] = {
+                    "sourceSha256": native.asset["sha256"],
+                    "contentType": "image/gif",
+                    "byteLength": len(GIF),
+                    "sha256": native.asset["sha256"],
+                }
+            return response
+
+        return await serve(handler)
+
+    native, adapter = await setup(transfer_serve, tmp_path, raw, group_reply_mode="probability")
     adapter.client.poll_interval = 0.01
-    native.asset.update(
-        source="message",
-        state="pending",
-        preview={
-            "sourceSha256": native.asset["sha256"],
-            "contentType": "image/gif",
-            "byteLength": len(GIF),
-            "sha256": native.asset["sha256"],
-        },
-    )
+    native.asset.update(source="message", state="pending")
     try:
         await adapter.process_native_event(native_event(raw))
         await asyncio.gather(*list(adapter._media_tasks))
@@ -322,6 +328,7 @@ async def test_direct_group_sticker_transfers_pending_asset_without_job(serve, t
         assert any(isinstance(part, Image) for part in components)
         assert not any(isinstance(part, At) for part in components)
         assert adapter._event_queue.empty()
+        assert native.content_requests == [{"representation": "preview"}]
         assert any(
             method == "POST" and path.endswith("/media-transfers")
             for method, path, _, _ in native.calls

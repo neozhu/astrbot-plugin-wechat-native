@@ -82,8 +82,8 @@ class StickerService:
                 assets,
                 key=lambda item: (
                     item.get("state") != "available",
-                    not isinstance(item.get("preview"), dict),
                     item.get("state") != "pending",
+                    not isinstance(item.get("preview"), dict),
                 ),
             )
             if asset.get("state") == "pending":
