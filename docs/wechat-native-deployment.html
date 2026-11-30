@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WeChat Native 同机 Docker 部署图</title>
+  <style>
+    :root {
+      --paper: #f6f5f2;
+      --host: #eeefed;
+      --ink: #283044;
+      --muted: #505d71;
+      --rule: #9ca4ae;
+      --accent: #b64124;
+      --accent-tint: #faede7;
+      --link: #305a9d;
+      --sans: 'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
+      --serif: 'Instrument Serif', 'Noto Serif SC', 'Songti SC', SimSun, serif;
+      --mono: 'Geist Mono', ui-monospace, Consolas, monospace;
+    }
+
+    body { margin: 0; background: var(--paper); }
+    .diagram-container { width: 100%; max-width: 960px; margin-inline: auto; overflow-x: auto; }
+    svg { display: block; width: 100%; min-width: 960px; }
+
+    svg text { fill: var(--ink); font: 500 14px var(--sans); }
+    svg .heading { font: 600 28px var(--serif); }
+    svg .name { font: 600 16px var(--sans); }
+    svg .small { fill: var(--muted); font: 500 12px var(--sans); }
+    svg .technical { fill: var(--muted); font: 400 12px var(--mono); }
+    svg .network-label { fill: var(--link); }
+    svg .accent { fill: var(--accent); }
+
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <main class="diagram-container">
+    <svg viewBox="0 0 960 600" xmlns="http://www.w3.org/2000/svg" role="img"
+         aria-labelledby="wechat-native-deployment-title wechat-native-deployment-desc">
+      <title id="wechat-native-deployment-title">WeChat Native 同机 Docker 部署图</title>
+      <desc id="wechat-native-deployment-desc">管理端通过 6185 访问 AstrBot，插件在同一台 Linux 主机上通过 127.0.0.1:6174 连接 Native，两个容器各自保留数据卷。</desc>
+      <defs>
+        <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto-start-reverse">
+          <polygon points="0 0, 8 3, 0 6" fill="var(--muted)"/>
+        </marker>
+        <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto-start-reverse">
+          <polygon points="0 0, 8 3, 0 6" fill="var(--accent)"/>
+        </marker>
+        <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto-start-reverse">
+          <polygon points="0 0, 8 3, 0 6" fill="var(--link)"/>
+        </marker>
+      </defs>
+
+      <rect width="960" height="600" fill="var(--paper)"/>
+      <text class="heading" x="36" y="56">同一台 Linux 主机上的 Docker 部署</text>
+
+      <rect x="24" y="188" width="760" height="352" rx="8" fill="var(--host)"
+            stroke="var(--rule)" stroke-width="1.5" stroke-dasharray="4 4"/>
+      <text class="name" x="40" y="216">Linux 宿主机</text>
+      <text class="technical" x="756" y="216" text-anchor="end">Docker Compose · network_mode: host</text>
+
+      <g fill="none" stroke-width="1.5">
+        <line x1="168" y1="152" x2="168" y2="247" stroke="var(--link)" marker-end="url(#arrow-link)"/>
+        <line x1="288" y1="304" x2="487" y2="304" stroke="var(--muted)" marker-end="url(#arrow)"/>
+        <line x1="757" y1="304" x2="815" y2="304" stroke="var(--link)"
+              marker-start="url(#arrow-link)" marker-end="url(#arrow-link)"/>
+        <line x1="168" y1="372" x2="168" y2="427" stroke="var(--muted)" marker-end="url(#arrow)"/>
+        <line x1="622" y1="372" x2="622" y2="427" stroke="var(--muted)" marker-end="url(#arrow)"/>
+      </g>
+
+      <rect x="176" y="164" width="96" height="20" fill="var(--paper)"/>
+      <text class="technical network-label" x="184" y="178">HTTP:6185</text>
+      <rect x="316" y="280" width="144" height="16" fill="var(--host)"/>
+      <text class="technical" x="388" y="292" text-anchor="middle">HTTP / SSE</text>
+      <rect x="308" y="312" width="160" height="20" fill="var(--host)"/>
+      <text class="technical" x="388" y="326" text-anchor="middle">127.0.0.1:6174</text>
+      <rect x="760" y="276" width="52" height="20" fill="var(--paper)"/>
+      <text class="small network-label" x="786" y="290" text-anchor="middle">微信协议</text>
+
+      <g>
+        <rect x="48" y="88" width="240" height="64" rx="6" fill="#eef0f3" stroke="var(--muted)"/>
+        <text class="name" x="64" y="115">管理端浏览器</text>
+        <text class="small" x="64" y="137">通过管理网络访问</text>
+      </g>
+
+      <g>
+        <rect x="48" y="248" width="240" height="124" rx="6" fill="var(--accent-tint)"
+              stroke="var(--accent)" stroke-width="1.5"/>
+        <rect x="64" y="260" width="36" height="20" rx="2" fill="#f7dfd4"/>
+        <text class="small accent" x="82" y="274" text-anchor="middle">容器</text>
+        <text class="name" x="64" y="306">AstrBot</text>
+        <text class="small" x="64" y="327">进程内运行 WeChat Native 插件</text>
+        <rect x="64" y="336" width="208" height="24" rx="4" fill="#f6e1d8"/>
+        <text class="technical" x="72" y="352">soulter/astrbot</text>
+        <text class="technical" x="264" y="352" text-anchor="end">latest</text>
+      </g>
+
+      <g>
+        <rect x="488" y="248" width="268" height="124" rx="6" fill="#fff" stroke="var(--ink)"/>
+        <rect x="504" y="260" width="36" height="20" rx="2" fill="#edf0f3"/>
+        <text class="small" x="522" y="274" text-anchor="middle">容器</text>
+        <text class="name" x="504" y="306">agent-wechat-native</text>
+        <text class="small" x="504" y="327">账号登录、微信协议与媒体处理</text>
+        <rect x="504" y="336" width="236" height="24" rx="4" fill="#edf0f3"/>
+        <text class="technical" x="512" y="352">ghcr.io/thisnick</text>
+        <text class="technical" x="732" y="352" text-anchor="end">v3.4.1</text>
+      </g>
+
+      <g>
+        <rect x="816" y="268" width="120" height="72" rx="6" fill="#edf0f3" stroke="var(--muted)"/>
+        <text class="name" x="876" y="309" text-anchor="middle">微信服务</text>
+      </g>
+
+      <g>
+        <rect x="48" y="428" width="240" height="84" rx="6" fill="#e7ebee" stroke="var(--muted)"/>
+        <text class="small" x="64" y="452">数据卷</text>
+        <text class="technical" x="64" y="474">astrbot_data</text>
+        <text class="small" x="64" y="494">配置、会话和插件回执</text>
+      </g>
+
+      <g>
+        <rect x="488" y="428" width="268" height="84" rx="6" fill="#e7ebee" stroke="var(--muted)"/>
+        <text class="small" x="504" y="452">数据卷</text>
+        <text class="technical" x="504" y="474">agent_wechat_native_data</text>
+        <text class="small" x="504" y="494">微信账号和登录状态</text>
+      </g>
+
+      <line x1="24" y1="556" x2="936" y2="556" stroke="#c3c9cc"/>
+      <text x="36" y="580">API Token 在两个容器中只读挂载。管理 Token 只读挂载到 AstrBot。</text>
+    </svg>
+  </main>
+</body>
+</html>

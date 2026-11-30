@@ -202,6 +202,8 @@ AstrBot 的模型开关、全局白名单和插件权限仍需正确配置。
 两个服务都使用 **host 网络**，因此 AstrBot 可通过 `http://127.0.0.1:6174` 访问 Native，
 不配置 `ports`。Native 的默认监听地址也保持为本机地址。
 
+![同机 Docker 部署图。管理端通过 6185 访问 AstrBot，插件通过本机 6174 连接 Native，两个容器各自挂载数据卷。](docs/wechat-native-deployment.png)
+
 ### 1. 准备 Native 配置和 Token
 
 全新部署时先创建工作目录及配置目录：
