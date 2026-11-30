@@ -416,13 +416,17 @@ def _jpeg_has_end_marker(data: bytes | bytearray) -> bool:
 def _png_has_end_chunk(data: bytes | bytearray) -> bool:
     """Walk PNG chunks; allow trailing bytes after a valid zero-length IEND chunk."""
     position = 8
+    has_image_data = False
     while position + 8 <= len(data):
         length = int.from_bytes(data[position : position + 4], "big")
         end = position + 12 + length
         if end > len(data):
             return False
-        if data[position + 4 : position + 8] == b"IEND":
-            return length == 0 and data[end - 4 : end] == b"\xae\x42\x60\x82"
+        chunk_type = data[position + 4 : position + 8]
+        if chunk_type == b"IEND":
+            return has_image_data and length == 0 and data[end - 4 : end] == b"\xae\x42\x60\x82"
+        if chunk_type == b"IDAT" and length:
+            has_image_data = True
         position = end
     return False
 
@@ -447,11 +451,12 @@ def _gif_has_trailer(data: bytes | bytearray) -> bool:
         return 3 * (2 << (packed & 7)) if packed & 0x80 else 0
 
     position = 13 + palette_size(data[10])
+    has_image = False
     while position < len(data):
         block = data[position]
         position += 1
         if block == 0x3B:
-            return True
+            return has_image
         if block == 0x21:
             if position >= len(data):
                 return False
@@ -460,9 +465,10 @@ def _gif_has_trailer(data: bytes | bytearray) -> bool:
             if position + 9 > len(data):
                 return False
             position += 9 + palette_size(data[position + 8])
-            if position >= len(data):
-                return False
             position += 1  # LZW minimum code size, before data sub-blocks.
+            if position >= len(data) or data[position] == 0:
+                return False
+            has_image = True
         else:
             return False
         next_position = _gif_sub_blocks_end(data, position)
@@ -470,6 +476,21 @@ def _gif_has_trailer(data: bytes | bytearray) -> bool:
             return False
         position = next_position
     return False
+
+
+def _webp_has_complete_chunks(data: bytes | bytearray) -> bool:
+    end = int.from_bytes(data[4:8], "little") + 8
+    if end < 20 or end > len(data) or end % 2:
+        return False
+    position = 12
+    has_image_data = False
+    while position + 8 <= end:
+        chunk_type = data[position : position + 4]
+        size = int.from_bytes(data[position + 4 : position + 8], "little")
+        if size and chunk_type in (b"VP8 ", b"VP8L", b"ANMF"):
+            has_image_data = True
+        position += 8 + size + size % 2
+    return has_image_data and position == end
 
 
 def validate_image_bytes(data: bytes, *, max_bytes: int = MAX_IMAGE_BYTES) -> str:
@@ -503,14 +524,7 @@ def validate_image_bytes(data: bytes, *, max_bytes: int = MAX_IMAGE_BYTES) -> st
             raise MediaError("unavailable")
         return "image/gif"
     if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
-        encoded_len = int.from_bytes(data[4:8], "little") + 8 if len(data) >= 16 else 0
-        if (
-            len(data) < 16
-            or data[12:16] not in {b"VP8 ", b"VP8L", b"VP8X"}
-            or encoded_len < 16
-            or encoded_len > len(data)
-            or encoded_len % 2 != 0
-        ):
+        if data[12:16] not in (b"VP8 ", b"VP8L", b"VP8X") or not _webp_has_complete_chunks(data):
             raise MediaError("unavailable")
         return "image/webp"
     if data.startswith((b"\x89PNG", b"GIF8")):
