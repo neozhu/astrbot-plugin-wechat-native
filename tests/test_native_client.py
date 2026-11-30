@@ -501,6 +501,85 @@ def test_validate_jpeg_rejects_truncation_and_false_end_markers(payload):
 
 
 @pytest.mark.parametrize(
+    "payload,expected_mime",
+    [
+        (VALID_PNG, "image/png"),
+        (VALID_GIF, "image/gif"),
+        (VALID_WEBP, "image/webp"),
+    ],
+    ids=["png", "gif", "webp"],
+)
+@pytest.mark.parametrize(
+    "trailer",
+    [b"", b"\x00" * 19, b"synthetic-opaque-trailer!"],
+    ids=["none", "padding", "native-trailer"],
+)
+def test_validate_non_jpeg_formats_allow_data_after_real_end_marker(
+    payload, expected_mime, trailer
+):
+    api = module("native_client")
+    assert api.validate_image_bytes(payload + trailer) == expected_mime
+
+
+def test_validate_gif_accepts_extension_and_local_palette_before_trailer():
+    api = module("native_client")
+    # 1x1 GIF89a with a comment extension containing ';' and a local color table.
+    gif_with_local_palette = (
+        b"GIF89a\x01\x00\x01\x00\x00\x00\x00"
+        b"!\xfe\x01;\x00"
+        b",\x00\x00\x00\x00\x01\x00\x01\x00\x80"
+        b"\xff\x00\x00\x00\x00\x00"
+        b"\x02\x02\x44\x01\x00"
+        b";trailing-19-bytes!!"
+    )
+    assert api.validate_image_bytes(gif_with_local_palette) == "image/gif"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        VALID_GIF[:-1],
+        VALID_GIF[:-1] + b"\x21\xfe\x01;\x00",
+        VALID_GIF[:-1] + b"\x21\xfe\x01;",
+        VALID_GIF[:-2],
+        VALID_GIF[:-1] + b"\x99;",
+        b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00",
+        VALID_PNG[:-1],
+        VALID_PNG[:-12],
+        VALID_PNG[:-12] + b"\x00\x00\x00\x0c" + b"tEXt" + VALID_PNG[-12:],
+        VALID_PNG[:-4] + b"\x00\x00\x00\x00",
+        VALID_PNG[:-12] + b"\x00\x00\x00\x01IEND\x00\xae\x42\x60\x82",
+        VALID_WEBP[:-1],
+        b"RIFF\x04\x00\x00\x00" + VALID_WEBP[8:],
+        b"RIFF\x0f\x00\x00\x00" + VALID_WEBP[8:],
+        b"RIFF\xff\x00\x00\x00" + VALID_WEBP[8:],
+    ],
+    ids=[
+        "gif-truncated-trailer",
+        "gif-semicolon-in-comment",
+        "gif-truncated-comment",
+        "gif-truncated-subblock",
+        "gif-unknown-block",
+        "gif-truncated-gct",
+        "png-truncated-crc",
+        "png-missing-iend",
+        "png-iend-bytes-in-text-chunk",
+        "png-bad-iend-crc",
+        "png-nonzero-iend-length",
+        "webp-truncated",
+        "webp-short-riff-size",
+        "webp-odd-riff-size",
+        "webp-oversized-riff-size",
+    ],
+)
+def test_validate_non_jpeg_rejects_truncation_and_false_end_markers(payload):
+    api = module("native_client")
+    with pytest.raises(api.MediaError) as error:
+        api.validate_image_bytes(payload)
+    assert error.value.reason == "unavailable"
+
+
+@pytest.mark.parametrize(
     "payload,max_bytes,reason",
     [
         (b"", 1024, "unavailable"),
