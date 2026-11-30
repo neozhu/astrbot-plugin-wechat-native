@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.30 — 2026-12-01
+
+- Wait for pending direct group sticker downloads and reuse an existing Native job when available before passing the preview to AstrBot. (#30)
+- Accept trailing bytes after complete GIF, PNG, and WebP containers. Reject missing image data and invalid container boundaries. (#31)
+
 ## 0.3.29 — 2026-11-30
 
 - Pass direct group images and unmentioned image, PDF, voice, and sticker quotes to AstrBot in `all` and `probability` modes. Direct native stickers are included when sticker reading is enabled and a preview can be read. (#28)
