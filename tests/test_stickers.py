@@ -274,6 +274,63 @@ async def test_direct_group_sticker_rechecks_recall_after_reading_preview(serve,
         await adapter.terminate()
 
 
+@pytest.mark.parametrize("suffix", ["/media", "/content"])
+async def test_direct_group_sticker_expired_media_does_not_recall_message(serve, tmp_path, suffix):
+    raw = message(threadId="room@chatroom", type=47, body=None)
+
+    async def expired_media_serve(default_handler):
+        async def handler(req):
+            if req.path.endswith(suffix):
+                return web.json_response({"error": {"code": "media_expired"}}, status=410)
+            return await default_handler(req)
+
+        return await serve(handler)
+
+    native, adapter = await setup(
+        expired_media_serve, tmp_path, raw, group_reply_mode="probability"
+    )
+    try:
+        await adapter.process_native_event(native_event(raw))
+        await asyncio.gather(*list(adapter._media_tasks))
+        assert adapter._event_queue.empty()
+        assert adapter.state.message_status(raw["id"]) == "no_reply"
+        assert not adapter.state.is_recalled(raw["threadId"], raw["serverId"])
+        assert all(method == "GET" for method, _, _, _ in native.calls)
+    finally:
+        await adapter.terminate()
+
+
+@pytest.mark.parametrize("change", ["asset", "quote"])
+async def test_group_sticker_drops_media_or_quote_changed_during_read(serve, tmp_path, change):
+    raw = (
+        message(threadId="room@chatroom", type=47, body=None)
+        if change == "asset"
+        else group_quote()
+    )
+
+    async def changing_serve(default_handler):
+        async def handler(req):
+            response = await default_handler(req)
+            if req.path.endswith("/content"):
+                if change == "asset":
+                    native.asset["sha256"] = "0" * 64
+                else:
+                    raw["quote"] = dict(raw["quote"], state="recalled")
+            return response
+
+        return await serve(handler)
+
+    native, adapter = await setup(changing_serve, tmp_path, raw, group_reply_mode="probability")
+    try:
+        await process_quote(adapter, raw)
+        assert native.content_requests == [{}]
+        assert adapter._event_queue.empty()
+        assert adapter.state.message_status(raw["id"]) == "no_reply"
+        assert all(method == "GET" for method, _, _, _ in native.calls)
+    finally:
+        await adapter.terminate()
+
+
 @pytest.mark.parametrize(
     "change",
     [

@@ -665,6 +665,33 @@ class WeChatNativeAdapter(Platform):
         wrapped.set_extra("wechat_native_quote_original_id", original_id)
         return payload
 
+    async def _can_deliver_quote_comment(self, raw: dict, guard) -> bool:
+        quote = raw["quote"]
+        try:
+            async with asyncio.timeout(min(5, self.client.media_timeout)):
+                current = await self.client.message(raw["id"])
+            guard()
+        except (NativeAPIError, MediaError, TimeoutError):
+            return False
+        return (
+            current.get("recall") is None
+            and all(
+                current.get(key) == raw.get(key)
+                for key in (
+                    "id",
+                    "accountId",
+                    "threadId",
+                    "serverId",
+                    "senderId",
+                    "type",
+                    "appMessageType",
+                )
+            )
+            and current.get("quote") == quote
+            and quote.get("state") != "recalled"
+            and not self.state.is_recalled(raw["threadId"], quote.get("serverId"))
+        )
+
     async def _process_media_message(self, raw: dict, wrapped: WeChatNativeEvent) -> None:
         task = asyncio.current_task()
         message_id = raw["id"]
@@ -869,7 +896,7 @@ class WeChatNativeAdapter(Platform):
                 message_id,
                 error.reason,
             )
-            if error.reason == "not_pdf":
+            if error.reason == "not_pdf" and not passive_group_media:
                 # Only PDFs are handled; any other file is dropped without a reply. A
                 # text request that merely matched a recent non-PDF file stays ordinary chat.
                 if (
@@ -918,14 +945,21 @@ class WeChatNativeAdapter(Platform):
                     self.state.mark_message(message_id, "no_reply")
                 return
             if is_direct_sticker or passive_group_media:
-                if is_quote and not self.state.is_recalled(thread, raw["quote"].get("serverId")):
-                    try:
+                try:
+                    if is_quote and await self._can_deliver_quote_comment(raw, guard):
                         self.commit_event(wrapped)
-                    except Exception:
+                    elif (
+                        not self._state_closed and self.state.message_status(message_id) == "queued"
+                    ):
+                        self.state.mark_message(message_id, "no_reply")
+                except asyncio.CancelledError:
+                    if not self._state_closed and self.state.message_status(message_id) == "queued":
                         self.state.mark_message(message_id, "needs_review")
-                        logger.error("WeChat Native 队列交付失败；消息标识已保留，需人工检查")
-                else:
-                    self.state.mark_message(message_id, "no_reply")
+                    if self.stopped:
+                        raise
+                except Exception:
+                    self.state.mark_message(message_id, "needs_review")
+                    logger.error("WeChat Native 队列交付失败；消息标识已保留，需人工检查")
                 return
             try:
                 sent = await self.send_chain(

@@ -72,20 +72,36 @@ class StickerService:
 
     async def read_direct(self, raw, *, guard):
         client = self.adapter.client
+        message_id = raw["id"]
+        data = None
         try:
-            assets = await client.sticker_assets(raw["id"], quoted=False)
+            assets = await client.sticker_assets(message_id, quoted=False)
             available = [asset for asset in assets if asset.get("state") == "available"]
             if not available:
                 raise MediaError("unavailable", media_kind="sticker")
             asset = min(available, key=lambda item: not isinstance(item.get("preview"), dict))
             guard()
-            data = await client.sticker_content(asset)
+            preview = await client.sticker_content(asset)
             guard()
-            current = await client.message(raw["id"])
+            await self._check_asset(message_id, asset, quoted=False)
+            data = preview
         except NativeAPIError as error:
-            raise _map_media_code(
+            media_error = _map_media_code(
                 error.code, quoted=False, status=error.status, media_kind="sticker"
-            ) from None
+            )
+            if media_error.reason != "recalled":
+                raise media_error from None
+        except MediaError as error:
+            if error.reason != "recalled":
+                raise
+
+        # A missing or recalled asset does not establish that the source message was recalled.
+        guard()
+        try:
+            current = await client.message(message_id)
+        except NativeAPIError as error:
+            reason = "recalled" if error.code == "message_recalled" else "unavailable"
+            raise MediaError(reason, media_kind="sticker") from None
         guard()
         if any(
             current.get(key) != raw.get(key)
@@ -94,7 +110,26 @@ class StickerService:
             raise MediaError("unavailable", media_kind="sticker")
         if current.get("recall") is not None:
             raise MediaError("recalled", media_kind="sticker")
+        if data is None:
+            raise MediaError("unavailable", media_kind="sticker")
         return data
+
+    async def _check_asset(self, message_id, asset, *, quoted):
+        refreshed = await self.adapter.client.sticker_assets(message_id, quoted=quoted)
+        latest = next((item for item in refreshed if item["id"] == asset["id"]), None)
+        if not latest or any(
+            latest.get(key) != asset.get(key)
+            for key in (
+                "kind",
+                "variant",
+                "actualVariant",
+                "state",
+                "sha256",
+                "byteLength",
+                "preview",
+            )
+        ):
+            raise MediaError("unavailable", media_kind="sticker")
 
     async def _check_original_message(self, raw, original_id):
         adapter = self.adapter
@@ -217,23 +252,7 @@ class StickerService:
                     if asset is None:
                         raise MediaError("unavailable", media_kind="sticker")
                 data = await self.adapter.client.sticker_content(asset, original=original)
-                refreshed = await self.adapter.client.sticker_assets(
-                    source_message_id, quoted=is_embedded
-                )
-                latest = next((a for a in refreshed if a["id"] == asset["id"]), None)
-                if not latest or any(
-                    latest.get(k) != asset.get(k)
-                    for k in (
-                        "kind",
-                        "variant",
-                        "actualVariant",
-                        "state",
-                        "sha256",
-                        "byteLength",
-                        "preview",
-                    )
-                ):
-                    raise MediaError("unavailable", media_kind="sticker")
+                await self._check_asset(source_message_id, asset, quoted=is_embedded)
                 await self.check_quote(raw, source_message_id=source_message_id)
                 if guard:
                     guard()

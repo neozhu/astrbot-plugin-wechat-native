@@ -625,6 +625,23 @@ async def test_group_quoted_pdf_requires_a_genuine_mention(serve, tmp_path):
         await env.adapter.terminate()
 
 
+async def test_unmentioned_pdf_quote_keeps_comment_when_the_attachment_is_not_pdf(serve, tmp_path):
+    thread = "room@chatroom"
+    original = file_message(threadId=thread)
+    quote = quote_message(threadId=thread, body="看看这个文件")
+    env = await make_env(serve, tmp_path, quote, group_reply_mode="probability")
+    env.add_file(original, b"PK", "report.docx")
+    try:
+        await deliver(env, original, "1")
+        await deliver(env, quote, "2")
+        event = env.queue.get_nowait()
+        assert event.message_str == "看看这个文件"
+        assert event.get_extra("wechat_native_pdf") is None
+        assert env.sent == [] and env.content_requests == []
+    finally:
+        await env.adapter.terminate()
+
+
 async def test_quote_of_non_pdf_file_keeps_ordinary_quote_handling(serve, tmp_path):
     from astrbot.api.message_components import Reply
 
