@@ -41,6 +41,7 @@ from .config import (
 from .event import (
     WeChatNativeEvent,
     convert_message,
+    has_real_mention,
     link_card_text,
     message_timestamp,
     serialize_chain,
@@ -265,6 +266,9 @@ class WeChatNativeAdapter(Platform):
             return "red_packet" if self._check_timestamp(raw) else ignored("invalid_timestamp")
         is_direct_image = msg_type == 3
         is_direct_voice = msg_type == 34
+        is_direct_sticker = (
+            msg_type == 47 and cfg.enable_stickers and raw["threadId"].endswith("@chatroom")
+        )
         # Native exposes a file's name only through its media asset, so a direct
         # file is only a candidate here; non-PDF files are dropped after that lookup.
         is_direct_file = msg_type == 49 and raw.get("appMessageType") == 6
@@ -290,7 +294,7 @@ class WeChatNativeAdapter(Platform):
                 return ignored("media_disabled")
             if body is not None and not isinstance(body, str):
                 return ignored("invalid_image_body")
-        elif is_direct_file:
+        elif is_direct_file or is_direct_sticker:
             if not cfg.enable_media:
                 return ignored("media_disabled")
         elif is_quote or msg_type == 1:
@@ -323,31 +327,31 @@ class WeChatNativeAdapter(Platform):
             return ignored("group_reply_disabled")
         if cfg.allowed_groups and thread not in cfg.allowed_groups:
             return ignored("group_not_allowed")
+        admit_without_mention = cfg.group_reply_mode in {"all", "probability"}
         if is_direct_image:
-            return ignored("direct_group_image")
+            return "media" if admit_without_mention else ignored("direct_group_image")
+        if is_direct_sticker:
+            return "media" if admit_without_mention else ignored("direct_group_sticker")
         if is_direct_file:
             return ignored("direct_group_file")
-        mentions = raw.get("mentions")
-        mentioned = (
-            isinstance(mentions, dict)
-            and mentions.get("state") == "known"
-            and mentions.get("self") is True
-        )
+        mentioned = has_real_mention(raw)
         if mentioned and not is_link_card and isinstance(body, str):
             stripped = re.sub(r"^(?:@[^\u2005\r\n]+\u2005[ \t]*)+", "", body)
             if is_summary_command(stripped):
                 return "text"
         if is_direct_voice:
             return (
-                "media"
-                if cfg.group_reply_mode in {"all", "probability"} or mentioned
-                else ignored("voice_without_mention")
+                "media" if admit_without_mention or mentioned else ignored("voice_without_mention")
             )
         if cfg.enable_media and (
             is_quoted_image or is_quoted_pdf or is_quoted_voice or is_quoted_sticker
         ):
-            return "media" if mentioned else ignored("quoted_media_without_mention")
-        if cfg.group_reply_mode in {"all", "probability"} or mentioned:
+            return (
+                "media"
+                if admit_without_mention or mentioned
+                else ignored("quoted_media_without_mention")
+            )
+        if admit_without_mention or mentioned:
             return link_kind if is_link_card else "text"
         return ignored("group_without_mention")
 
@@ -670,6 +674,7 @@ class WeChatNativeAdapter(Platform):
         is_pdf = media_kind == "pdf"
         is_voice = media_kind == "voice"
         is_sticker = media_kind == "sticker"
+        is_direct_sticker = is_sticker and not is_quote
         is_link_card = media_kind == "link_card"
         label = {
             "pdf": "PDF",
@@ -680,6 +685,12 @@ class WeChatNativeAdapter(Platform):
             "link_card": "链接卡片",
         }[media_kind]
         recent_request = wrapped.get_extra("wechat_native_recent_image_request")
+        passive_group_media = (
+            thread.endswith("@chatroom")
+            and self.native_config.group_reply_mode in {"all", "probability"}
+            and (is_quote or raw.get("type") == 3)
+            and not has_real_mention(raw)
+        )
 
         def guard() -> None:
             if (
@@ -726,7 +737,7 @@ class WeChatNativeAdapter(Platform):
                             message_id,
                             state,
                         )
-                    if state == "recalled":
+                    if state == "recalled" or self.state.is_recalled(thread, quote.get("serverId")):
                         wrapped.set_extra("wechat_native_quote_invalidated", True)
                         wrapped.stop_event()
                         if (
@@ -754,7 +765,10 @@ class WeChatNativeAdapter(Platform):
                                 message_id, guard=guard
                             )
                         elif is_sticker:
-                            data, _ = await self.stickers.read_quote(raw, guard=guard)
+                            if is_direct_sticker:
+                                data = await self.stickers.read_direct(raw, guard=guard)
+                            else:
+                                data, _ = await self.stickers.read_quote(raw, guard=guard)
                             image_bytes = await asyncio.to_thread(sticker_preview, data)
                         elif is_voice:
                             if is_quote or recent_request:
@@ -877,7 +891,7 @@ class WeChatNativeAdapter(Platform):
             if error.reason == "recalled":
                 if not self._state_closed and self.state.message_status(message_id) == "queued":
                     if wrapped.get_extra("wechat_native_quote_invalidated") or (
-                        is_sticker and raw.get("recall") is None
+                        is_sticker and is_quote and raw.get("recall") is None
                     ):
                         self.state.mark_message(message_id, "no_reply")
                     else:
@@ -901,6 +915,16 @@ class WeChatNativeAdapter(Platform):
                     and wrapped.get_extra("wechat_native_quote_invalidated")
                     and self.state.message_status(message_id) == "queued"
                 ):
+                    self.state.mark_message(message_id, "no_reply")
+                return
+            if is_direct_sticker or passive_group_media:
+                if is_quote and not self.state.is_recalled(thread, raw["quote"].get("serverId")):
+                    try:
+                        self.commit_event(wrapped)
+                    except Exception:
+                        self.state.mark_message(message_id, "needs_review")
+                        logger.error("WeChat Native 队列交付失败；消息标识已保留，需人工检查")
+                else:
                     self.state.mark_message(message_id, "no_reply")
                 return
             try:
@@ -1175,7 +1199,8 @@ class WeChatNativeAdapter(Platform):
                     "link_card"
                     if kind == "link_card"
                     else "sticker"
-                    if self.native_config.enable_stickers and quoted_sticker_candidate(raw)
+                    if raw.get("type") == 47
+                    or (self.native_config.enable_stickers and quoted_sticker_candidate(raw))
                     else "voice"
                     if raw.get("type") == 34
                     or (isinstance(quote, dict) and quote.get("type") == 34)

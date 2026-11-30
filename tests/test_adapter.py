@@ -416,7 +416,7 @@ async def test_private_event_real_framework_lifecycle_and_reply(serve, tmp_path)
         ({"type": 47}, {}, "live"),
         (
             {"threadId": "room@chatroom", "type": 3, "body": ""},
-            {"group_reply_mode": "all"},
+            {"group_reply_mode": "mention"},
             "live",
         ),
         ({"recall": {"observedAt": "now"}}, {}, "live"),
@@ -1372,6 +1372,22 @@ async def test_private_direct_image_delivers_astrbot_image_and_default_prompt(
         await adapter.terminate()
 
 
+@pytest.mark.parametrize("mode", ["all", "probability"])
+async def test_direct_group_image_reaches_astrbot_with_mode_wake_marker(serve, tmp_path, mode):
+    from astrbot.api.message_components import At, Image
+
+    msg = message(threadId="room@chatroom", type=3, body=None)
+    adapter, queue, _, sent = await make_adapter(serve, tmp_path, msg, group_reply_mode=mode)
+    try:
+        await adapter.process_native_event(native_event(msg))
+        event = await asyncio.wait_for(queue.get(), 1)
+        assert any(isinstance(part, Image) for part in event.get_messages())
+        assert any(isinstance(part, At) for part in event.get_messages()) == (mode == "all")
+        assert sent == []
+    finally:
+        await adapter.terminate()
+
+
 @pytest.mark.parametrize(
     "status,code,expected_reply",
     [
@@ -1413,6 +1429,47 @@ async def test_media_errors_send_concise_reply_without_llm_dispatch(
         assert adapter._event_queue.empty()
         assert sent == [{"threadId": "peer", "text": expected_reply}]
         assert adapter.state.message_status("m1") == "replied"
+    finally:
+        await adapter.terminate()
+
+
+@pytest.mark.parametrize("mode", ["all", "probability"])
+@pytest.mark.parametrize("quoted", [False, True])
+async def test_unmentioned_group_media_failure_keeps_chat_silent(serve, tmp_path, mode, quoted):
+    from astrbot.api.message_components import At, Image, Reply
+
+    msg = message(threadId="room@chatroom", type=3, body=None)
+    if quoted:
+        msg.update(
+            type=49,
+            appMessageType=57,
+            body="图里是什么？",
+            quote={"type": 3, "state": "embedded", "embeddedImage": True, "serverId": "899"},
+        )
+
+    async def failing_media_serve(default_handler):
+        async def handler(req):
+            if req.path.endswith("/media"):
+                return web.json_response({"error": {"code": "image_size_limit"}}, status=413)
+            return await default_handler(req)
+
+        return await serve(handler)
+
+    adapter, queue, _, sent = await make_adapter(
+        failing_media_serve, tmp_path, msg, group_reply_mode=mode
+    )
+    try:
+        await adapter.process_native_event(native_event(msg))
+        await asyncio.gather(*list(adapter._media_tasks))
+        assert sent == []
+        if quoted:
+            event = queue.get_nowait()
+            components = event.get_messages()
+            assert event.message_str == "图里是什么？"
+            assert any(isinstance(part, Reply) for part in components)
+            assert not any(isinstance(part, Image) for part in components)
+            assert any(isinstance(part, At) for part in components) == (mode == "all")
+        assert queue.empty()
     finally:
         await adapter.terminate()
 

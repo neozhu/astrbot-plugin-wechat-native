@@ -18,6 +18,7 @@ from .native_client import (
     NativeClient,
     SendError,
     _extract_job_error_code,
+    _map_media_code,
 )
 from .state import clean_sticker_caption
 from .tool_support import ToolError, context, is_tool_error, result
@@ -68,6 +69,32 @@ def quoted_sticker_candidate(raw):
 class StickerService:
     def __init__(self, adapter):
         self.adapter = adapter
+
+    async def read_direct(self, raw, *, guard):
+        client = self.adapter.client
+        try:
+            assets = await client.sticker_assets(raw["id"], quoted=False)
+            available = [asset for asset in assets if asset.get("state") == "available"]
+            if not available:
+                raise MediaError("unavailable", media_kind="sticker")
+            asset = min(available, key=lambda item: not isinstance(item.get("preview"), dict))
+            guard()
+            data = await client.sticker_content(asset)
+            guard()
+            current = await client.message(raw["id"])
+        except NativeAPIError as error:
+            raise _map_media_code(
+                error.code, quoted=False, status=error.status, media_kind="sticker"
+            ) from None
+        guard()
+        if any(
+            current.get(key) != raw.get(key)
+            for key in ("id", "accountId", "threadId", "serverId", "senderId", "type")
+        ):
+            raise MediaError("unavailable", media_kind="sticker")
+        if current.get("recall") is not None:
+            raise MediaError("recalled", media_kind="sticker")
+        return data
 
     async def _check_original_message(self, raw, original_id):
         adapter = self.adapter
@@ -212,8 +239,6 @@ class StickerService:
                     guard()
                 return data, asset, source_message_id
         except NativeAPIError as error:
-            from .native_client import _map_media_code
-
             raise _map_media_code(
                 error.code, quoted=True, status=error.status, media_kind="sticker"
             ) from None
