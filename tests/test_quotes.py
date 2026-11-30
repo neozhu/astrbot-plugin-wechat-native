@@ -810,11 +810,12 @@ async def test_quoted_image_fallback_obeys_media_deadline(serve, tmp_path):
         ("mention", True, "@机器人\u2005", "请描述这张图片的内容。"),
         ("all", True, "@机器人\u2005看看", "看看"),
         ("mention", False, "帮我分析这张图", None),
-        ("all", False, "帮我分析这张图", None),
+        ("all", False, "帮我分析这张图", "帮我分析这张图"),
+        ("probability", False, "帮我分析这张图", "帮我分析这张图"),
         ("disabled", True, "@机器人\u2005帮我分析这张图", None),
     ],
 )
-async def test_group_quoted_image_requires_genuine_mention_even_in_all_mode(
+async def test_group_quoted_image_respects_reply_mode(
     serve, tmp_path, mode, mentioned, body, expected_prompt
 ):
     import asyncio
@@ -855,7 +856,8 @@ async def test_group_quoted_image_requires_genuine_mention_even_in_all_mode(
         else:
             event = await asyncio.wait_for(queue.get(), 1)
             assert event.message_str == expected_prompt
-            assert [type(c) for c in event.get_messages()] == [At, Reply, Plain, Image]
+            wake = [At] if mentioned or mode == "all" else []
+            assert [type(c) for c in event.get_messages()] == [*wake, Reply, Plain, Image]
             assert len(media_requests) == 2
     finally:
         await adapter.terminate()

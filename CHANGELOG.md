@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.29 — 2026-11-30
+
+- Pass direct group images and unmentioned image, PDF, voice, and sticker quotes to AstrBot in `all` and `probability` modes. Direct native stickers are included when sticker reading is enabled and a preview can be read. (#28)
+- Handle passive group media read failures quietly. If a quote is still valid, pass its comment to AstrBot even when the media cannot be read.
+
 ## 0.3.28 — 2026-11-30
 
 - Read a quoted chat record when someone mentions the bot in a group. The plugin reads the referenced forward from the same group, keeps speaker names and message order, and checks for recalls before replying.

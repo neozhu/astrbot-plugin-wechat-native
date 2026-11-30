@@ -467,16 +467,26 @@ async def test_direct_group_voice_wake_policy(serve, tmp_path, mode, mentioned, 
         await result.adapter.terminate()
 
 
-@pytest.mark.parametrize("quote", [False, True])
-async def test_group_recent_or_quoted_voice_with_real_mention(serve, tmp_path, quote):
+@pytest.mark.parametrize(
+    "quote,mode,mentioned",
+    [
+        (False, "mention", True),
+        (True, "mention", True),
+        (True, "all", False),
+        (True, "probability", False),
+    ],
+)
+async def test_group_recent_or_quoted_voice_respects_reply_mode(
+    serve, tmp_path, quote, mode, mentioned
+):
     voice = message(
         id="voice-original", serverId="800", type=34, body=None, threadId="room@chatroom"
     )
     request = message(
         id="request",
         threadId="room@chatroom",
-        body="@机器人\u2005读取语音" if not quote else "@机器人\u2005这是什么意思？",
-        mentions={"state": "known", "self": True},
+        body=("@机器人\u2005" if mentioned else "") + ("这是什么意思？" if quote else "读取语音"),
+        mentions={"state": "known", "self": mentioned},
     )
     if quote:
         request.update(
@@ -484,16 +494,23 @@ async def test_group_recent_or_quoted_voice_with_real_mention(serve, tmp_path, q
             appMessageType=57,
             quote={"serverId": "800", "senderId": "user", "type": 34, "state": "unsupported"},
         )
-    result = await env(serve, tmp_path, request)
+    result = await env(serve, tmp_path, request, group_reply_mode=mode)
     result.add_voice(voice)
     try:
         await drain_voice(result, voice)
-        assert result.queue.empty()
-        assert not any(path.endswith("/media") for _, path in result.requests)
+        if mode == "mention":
+            assert result.queue.empty()
+            assert not any(path.endswith("/media") for _, path in result.requests)
+        else:
+            direct = result.queue.get_nowait()
+            assert direct.message_obj.message_id == voice["id"]
         await drain_voice(result, request, "2")
         event = result.queue.get_nowait()
         assert event.message_str == ("读取语音" if not quote else "这是什么意思？")
         assert any(isinstance(part, Record) for part in event.get_messages())
+        assert any(isinstance(part, At) for part in event.get_messages()) == (
+            mentioned or mode == "all"
+        )
         assert event.get_extra("wechat_native_quote_original_id") == "voice-original"
     finally:
         await result.adapter.terminate()

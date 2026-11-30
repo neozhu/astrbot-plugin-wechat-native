@@ -565,8 +565,16 @@ async def test_private_pdf_obeys_media_deadline(serve, tmp_path):
 # ------------------------------------------------------------------ quotes
 
 
-@pytest.mark.parametrize("thread,mentioned", [("peer", False), ("room@chatroom", True)])
-async def test_quoted_pdf_resolves_same_chat_original(serve, tmp_path, thread, mentioned):
+@pytest.mark.parametrize(
+    "thread,mode,mentioned",
+    [
+        ("peer", "mention", False),
+        ("room@chatroom", "mention", True),
+        ("room@chatroom", "all", False),
+        ("room@chatroom", "probability", False),
+    ],
+)
+async def test_quoted_pdf_resolves_same_chat_original(serve, tmp_path, thread, mode, mentioned):
     from astrbot.api.message_components import Plain, Reply
 
     original = file_message(threadId=thread)
@@ -575,7 +583,7 @@ async def test_quoted_pdf_resolves_same_chat_original(serve, tmp_path, thread, m
         mentions={"state": "known", "self": mentioned},
         body=("@机器人\u2005" if mentioned else "") + "这份文件讲了什么？",
     )
-    env = await make_env(serve, tmp_path, quote)
+    env = await make_env(serve, tmp_path, quote, group_reply_mode=mode)
     env.add_file(original)
     try:
         # The original passes through the adapter first: a group file is only recorded,
@@ -606,13 +614,30 @@ async def test_quoted_pdf_resolves_same_chat_original(serve, tmp_path, thread, m
 async def test_group_quoted_pdf_requires_a_genuine_mention(serve, tmp_path):
     original = file_message(threadId="room@chatroom")
     quote = quote_message(threadId="room@chatroom", mentions={"state": "known", "self": False})
-    env = await make_env(serve, tmp_path, quote, group_reply_mode="all")
+    env = await make_env(serve, tmp_path, quote, group_reply_mode="mention")
     env.add_file(original)
     try:
         await deliver(env, original, "1")
         await deliver(env, quote, "2")
         assert env.queue.empty() and env.sent == []
         assert env.content_requests == []
+    finally:
+        await env.adapter.terminate()
+
+
+async def test_unmentioned_pdf_quote_keeps_comment_when_the_attachment_is_not_pdf(serve, tmp_path):
+    thread = "room@chatroom"
+    original = file_message(threadId=thread)
+    quote = quote_message(threadId=thread, body="看看这个文件")
+    env = await make_env(serve, tmp_path, quote, group_reply_mode="probability")
+    env.add_file(original, b"PK", "report.docx")
+    try:
+        await deliver(env, original, "1")
+        await deliver(env, quote, "2")
+        event = env.queue.get_nowait()
+        assert event.message_str == "看看这个文件"
+        assert event.get_extra("wechat_native_pdf") is None
+        assert env.sent == [] and env.content_requests == []
     finally:
         await env.adapter.terminate()
 

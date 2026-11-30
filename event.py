@@ -165,6 +165,15 @@ def private_contact_card_text(thread: str, summary: object) -> str:
     return "\n".join(lines) if len(lines) > 1 else ""
 
 
+def has_real_mention(raw: dict) -> bool:
+    mentions = raw.get("mentions")
+    return (
+        isinstance(mentions, dict)
+        and mentions.get("state") == "known"
+        and mentions.get("self") is True
+    )
+
+
 def convert_message(
     raw: dict,
     config,
@@ -189,13 +198,7 @@ def convert_message(
     text = link_card_text(raw) or (raw["body"] if isinstance(raw.get("body"), str) else "")
     if voice_bytes is not None and raw.get("type") == 34:
         text = ""  # Native voice metadata is not the user's transcript; AstrBot ASR fills it.
-    mentions = raw.get("mentions")
-    mentioned = (
-        group
-        and isinstance(mentions, dict)
-        and mentions.get("state") == "known"
-        and mentions.get("self") is True
-    )
+    mentioned = group and has_real_mention(raw)
     if mentioned:
         # WeChat terminates visible mention labels with U+2005. Keep the raw
         # body intact, and never treat an ordinary typed @name as metadata.

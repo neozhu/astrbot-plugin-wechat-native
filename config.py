@@ -189,9 +189,9 @@ CONFIG_METADATA = {
         "options": ["mention", "all", "probability", "disabled"],
         "labels": ["仅 @", "全部回复", "概率回复", "关闭"],
         "hint": (
-            "mention：明确 @自己；all：所有文本与直接语音都直接唤醒；"
-            "probability：所有文本与直接语音都进入 AstrBot，但只有 @ 才唤醒，"
-            "其余交给 AstrBot 的主动回复概率；disabled：关闭"
+            "mention：明确 @自己。all：支持的文本与媒体都交给 AstrBot 并唤醒。"
+            "probability：支持的文本与媒体都交给 AstrBot，真实 @ 添加唤醒标记，"
+            "其余由 AstrBot 的唤醒与主动回复设置处理。disabled：关闭群聊。"
         ),
     },
     "group_reply_style": {

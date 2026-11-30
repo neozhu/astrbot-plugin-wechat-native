@@ -24,10 +24,10 @@
 | 私聊 | 直接发送图片 | `type == 3`，`body` 为空、`None` 或附带文本 | `enable_private_reply=True` 且 `enable_media=True` | 归类为 `"media"` 并立即下载分析。无文本时自动使用 `请描述这张图片的内容。` |
 | 私聊 | 引用图片并发送文字 | `type == 49, appMessageType == 57`，`quote.type == 3`，`body` 非空 | `enable_private_reply=True` 且 `enable_media=True` | 归类为 `"media"`，按用户提问结合被引用图片分析 |
 | 私聊 | 引用图片或直接发图 | 同上 | `enable_media=False` | 直接发图归类为 `"ignore"`。带文字的引用图片退化为普通 `"text"` 引用文本处理 |
-| 群聊 | 直接发送图片 | `type == 3` | `enable_media=True`，群聊权限允许 | 不下载或回复，临时记录同群、同发送者最近图片的标识 |
+| 群聊 | 直接发送图片 | `type == 3` | `enable_media=True`，群聊权限允许 | `mention` 临时记录图片标识，`all` 和 `probability` 下载并交付给 AstrBot |
 | 群聊 | 发图后另发 `@机器人 读取图片` | `type == 1` 且真实 @机器人，正文以完整读取指令开头 | `enable_media=True`，群聊权限允许 | 读取同群、同发送者最近 120 秒内的图片；仅 @机器人不读取图片 |
-| 群聊 | 引用图片但未 `@` 机器人 | `type == 49, appMessageType == 57`，`quote.type == 3`，未真实 `@` 机器人 | 任意模式（含 `mention` 与 `all`） | 归类为 `"ignore"`，不触发媒体下载 |
-| 群聊 | 引用图片并真正 `@` 机器人 | `type == 49, appMessageType == 57`，`quote.type == 3`，`mentions.state == "known"` 且 `mentions.self is True` | `group_reply_mode` 为 `mention` 或 `all`，且 `enable_media=True` | 归类为 `"media"`。剥离前导 `@昵称\u2005` 后若文本为空，自动使用 `请描述这张图片的内容。` |
+| 群聊 | 引用图片但未 `@` 机器人 | `type == 49, appMessageType == 57`，`quote.type == 3`，未真实 `@` 机器人 | `all` 或 `probability`，且 `enable_media=True` | 归类为 `"media"`，下载并连同评论交给 AstrBot |
+| 群聊 | 引用图片并真正 `@` 机器人 | `type == 49, appMessageType == 57`，`quote.type == 3`，`mentions.state == "known"` 且 `mentions.self is True` | 群聊权限允许，且 `enable_media=True` | 归类为 `"media"`。剥离前导 `@昵称\u2005` 后若文本为空，自动使用 `请描述这张图片的内容。` |
 | 群聊 | 引用图片并 `@` 机器人发送摘要命令 | 同上，且剥离 `@` 后的文本为 `总结群聊` 或 `群聊摘要` | `group_reply_mode != "disabled"` | 优先归类为 `"text"` 执行群聊摘要，不下载被引用图片 |
 
 ## 工作流程
@@ -103,7 +103,8 @@ sequenceDiagram
 
 ### 5. 错误映射与撤回联动
 
-[`_map_media_code`](../native_client.py) 与 [`MEDIA_ERROR_MESSAGES`](../native_client.py) 将所有异常收敛为固定用户提示，由 `_process_media_message` 调用 `self.send_chain` 发送：
+[`_map_media_code`](../native_client.py) 与 [`MEDIA_ERROR_MESSAGES`](../native_client.py) 将读取错误映射成固定提示，供私聊和真正 @机器人的请求使用。
+在 `all` 和 `probability` 中，未 @ 的群图片读取失败时静默处理，有效引用仍会把附带的文字交给 AstrBot。
 
 | 内部原因标识 | 触发条件 | 用户侧行为 |
 | --- | --- | --- |

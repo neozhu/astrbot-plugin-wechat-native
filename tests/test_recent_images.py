@@ -59,15 +59,21 @@ async def test_group_image_then_mention_attaches_image(serve, tmp_path, mode, pr
     request["body"] = "@机器人\u2005" + prompt
     try:
         await adapter.process_native_event(native_event(image, "1"))
-        assert queue.empty()
-        assert not any(path.endswith("/media") for path in paths)
+        if mode == "all":
+            direct = await asyncio.wait_for(queue.get(), 1)
+            assert direct.message_obj.raw_message == image
+            assert [type(part) for part in direct.get_messages()] == [At, Plain, Image]
+        else:
+            assert queue.empty()
+            assert not any(path.endswith("/media") for path in paths)
+        seen = len(paths)
         await adapter.process_native_event(native_event(request, "2"))
         await asyncio.gather(*list(adapter._media_tasks))
         assert queue.qsize() == 1
         event = queue.get_nowait()
         assert [type(part) for part in event.get_messages()] == [At, Plain, Image]
         assert event.message_str == prompt.lstrip(" \t")
-        assert [path for path in paths if path.endswith("/media")] == [
+        assert [path for path in paths[seen:] if path.endswith("/media")] == [
             "/v1/accounts/a/messages/group-image/media"
         ]
         assert event.message_obj.raw_message == request
@@ -118,10 +124,13 @@ async def test_group_recent_image_keeps_other_text_rules(serve, tmp_path, prompt
     request["mentions"]["self"] = mentioned
     try:
         await adapter.process_native_event(native_event(image, "1"))
+        direct = await asyncio.wait_for(queue.get(), 1)
+        assert direct.message_obj.raw_message == image
+        seen = len(paths)
         await adapter.process_native_event(native_event(request, "2"))
         event = queue.get_nowait()
         assert not any(isinstance(part, Image) for part in event.get_messages())
-        assert not any(path.endswith("/media") for path in paths)
+        assert not any(path.endswith("/media") for path in paths[seen:])
     finally:
         await adapter.terminate()
 

@@ -204,6 +204,134 @@ async def test_quoted_sticker_uses_reply_media_and_delivers_image(serve, tmp_pat
 
 
 @pytest.mark.parametrize(
+    "mode,options,asset_state,delivered",
+    [
+        ("all", {}, "available", True),
+        ("probability", {}, "available", True),
+        ("mention", {}, "available", False),
+        ("disabled", {}, "available", False),
+        ("all", {"allowed_groups": ["other@chatroom"]}, "available", False),
+        ("all", {"enable_stickers": False}, "available", False),
+        ("probability", {"enable_media": False}, "available", False),
+        ("all", {}, "pending", False),
+    ],
+)
+async def test_direct_group_sticker_delivers_only_available_previews(
+    serve, tmp_path, mode, options, asset_state, delivered
+):
+    from astrbot.api.message_components import At, Image, Reply
+
+    raw = message(threadId="room@chatroom", type=47, body=None)
+    native, adapter = await setup(serve, tmp_path, raw, group_reply_mode=mode, **options)
+    native.asset.update(
+        source="message",
+        state=asset_state,
+        preview={
+            "sourceSha256": native.asset["sha256"],
+            "contentType": "image/gif",
+            "byteLength": len(GIF),
+            "sha256": native.asset["sha256"],
+        },
+    )
+    try:
+        await adapter.process_native_event(native_event(raw))
+        await asyncio.gather(*list(adapter._media_tasks))
+        if delivered:
+            event = adapter._event_queue.get_nowait()
+            components = event.get_messages()
+            assert any(isinstance(part, Image) for part in components)
+            assert not any(isinstance(part, Reply) for part in components)
+            assert any(isinstance(part, At) for part in components) == (mode == "all")
+            assert event.get_extra("wechat_native_media_kind") == "sticker"
+        assert adapter._event_queue.empty()
+        assert native.content_requests == ([{"representation": "preview"}] if delivered else [])
+        assert all(method == "GET" for method, _, _, _ in native.calls)
+    finally:
+        await adapter.terminate()
+
+
+async def test_direct_group_sticker_rechecks_recall_after_reading_preview(serve, tmp_path):
+    raw = message(threadId="room@chatroom", type=47, body=None)
+
+    async def recalling_serve(default_handler):
+        async def handler(req):
+            response = await default_handler(req)
+            if req.path.endswith("/content"):
+                raw["recall"] = {"observedAt": raw["createdAt"]}
+            return response
+
+        return await serve(handler)
+
+    native, adapter = await setup(recalling_serve, tmp_path, raw, group_reply_mode="all")
+    try:
+        await adapter.process_native_event(native_event(raw))
+        await asyncio.gather(*list(adapter._media_tasks))
+        assert native.content_requests == [{}]
+        assert adapter._event_queue.empty()
+        assert adapter.state.message_status(raw["id"]) == "recalled"
+        assert all(method == "GET" for method, _, _, _ in native.calls)
+    finally:
+        await adapter.terminate()
+
+
+@pytest.mark.parametrize("suffix", ["/media", "/content"])
+async def test_direct_group_sticker_expired_media_does_not_recall_message(serve, tmp_path, suffix):
+    raw = message(threadId="room@chatroom", type=47, body=None)
+
+    async def expired_media_serve(default_handler):
+        async def handler(req):
+            if req.path.endswith(suffix):
+                return web.json_response({"error": {"code": "media_expired"}}, status=410)
+            return await default_handler(req)
+
+        return await serve(handler)
+
+    native, adapter = await setup(
+        expired_media_serve, tmp_path, raw, group_reply_mode="probability"
+    )
+    try:
+        await adapter.process_native_event(native_event(raw))
+        await asyncio.gather(*list(adapter._media_tasks))
+        assert adapter._event_queue.empty()
+        assert adapter.state.message_status(raw["id"]) == "no_reply"
+        assert not adapter.state.is_recalled(raw["threadId"], raw["serverId"])
+        assert all(method == "GET" for method, _, _, _ in native.calls)
+    finally:
+        await adapter.terminate()
+
+
+@pytest.mark.parametrize("change", ["asset", "quote"])
+async def test_group_sticker_drops_media_or_quote_changed_during_read(serve, tmp_path, change):
+    raw = (
+        message(threadId="room@chatroom", type=47, body=None)
+        if change == "asset"
+        else group_quote()
+    )
+
+    async def changing_serve(default_handler):
+        async def handler(req):
+            response = await default_handler(req)
+            if req.path.endswith("/content"):
+                if change == "asset":
+                    native.asset["sha256"] = "0" * 64
+                else:
+                    raw["quote"] = dict(raw["quote"], state="recalled")
+            return response
+
+        return await serve(handler)
+
+    native, adapter = await setup(changing_serve, tmp_path, raw, group_reply_mode="probability")
+    try:
+        await process_quote(adapter, raw)
+        assert native.content_requests == [{}]
+        assert adapter._event_queue.empty()
+        assert adapter.state.message_status(raw["id"]) == "no_reply"
+        assert all(method == "GET" for method, _, _, _ in native.calls)
+    finally:
+        await adapter.terminate()
+
+
+@pytest.mark.parametrize(
     "change",
     [
         {"accountId": "other"},
@@ -664,24 +792,27 @@ async def process_quote(adapter, raw, *, origin="live"):
 
 
 @pytest.mark.parametrize("media", [True, False])
-@pytest.mark.parametrize("mentioned", [True, False])
-async def test_group_quote_never_saves_sticker(serve, tmp_path, media, mentioned):
-    from astrbot.api.message_components import Image
+@pytest.mark.parametrize(
+    "mode,mentioned",
+    [("mention", True), ("mention", False), ("all", False), ("probability", False)],
+)
+async def test_group_quote_never_saves_sticker(serve, tmp_path, media, mode, mentioned):
+    from astrbot.api.message_components import At, Image
 
     raw = group_quote()
     raw["mentions"]["self"] = mentioned
-    native, adapter = await setup(serve, tmp_path, raw, enable_media=media)
+    native, adapter = await setup(serve, tmp_path, raw, enable_media=media, group_reply_mode=mode)
     try:
         await process_quote(adapter, raw)
         await process_quote(adapter, raw)
         assert not any(c[0] == "POST" for c in native.calls)
         assert adapter.state.sticker_operation("a", "room@chatroom", "m1", "save") is None
-        if mentioned and media:
+        if mentioned or mode in {"all", "probability"}:
             event = adapter._event_queue.get_nowait()
-            assert any(isinstance(c, Image) for c in event.message_obj.message)
-            assert adapter._event_queue.empty()
-        elif not mentioned:
-            assert adapter._event_queue.empty()
+            components = event.get_messages()
+            assert any(isinstance(c, Image) for c in components) == media
+            assert any(isinstance(c, At) for c in components) == (mentioned or mode == "all")
+        assert adapter._event_queue.empty()
     finally:
         await adapter.terminate()
 

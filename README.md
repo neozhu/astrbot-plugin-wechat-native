@@ -25,10 +25,10 @@
 开启 `enable_history_tools` 后，私聊的最近消息和消息搜索也会展示已保存的联系人名片详情。[私聊名片读取](docs/features.md#消息引用回复)
 
 [原生表情功能](docs/features.md#原生表情native-v240)支持：
-读取引用表情，以及从已下载的 Saved/已添加官方表情包查找并发送原生表情。
+读取引用表情和群内直发表情的预览，以及从已下载的 Saved/已添加官方表情包查找并发送原生表情。
 表情包先在微信账号中添加，再由管理员私聊发送 `/表情包同步`，自动同步目录并下载所有未就绪的已添加包，完成后汇总结果。
 插件不再收藏引用表情。
-群聊引用表情的视觉问答仍遵守原有真实 @、白名单与唤醒规则。
+群聊表情的预览读取遵守群聊模式和白名单。直发表情预览适用于 `all` 和 `probability`。
 
 ### 群聊协作与运行保障
 
@@ -119,13 +119,14 @@ Native Token 需要目标账号的 **read + send + media** 权限。本文 Compo
 | `gif_sticker_compression` | `auto` | 超出表情通道限制的 GIF 如何压缩：`auto` 按源图参数直接选档，缩小画面、抽帧与减色；`conservative` 只缩小和减色、不抽帧；`none` 不压缩 |
 | `enable_stickers` | `false` | 开启原生表情读取、查找与发送及管理员私聊 `/表情包同步` 指令；视觉读取还需 `enable_media` |
 | `allowed_users` | `[]` | 私聊 senderId 白名单；空列表允许所有人，不限制群成员 |
-| `group_reply_mode` | `mention` | `mention`：真正 @机器人；`all`：全部群文本与直接语音都直接唤醒；`probability`：全部进入 AstrBot，但只有 @ 唤醒，其余交给 AstrBot 的主动回复概率；`disabled`：不回复群聊 |
+| `group_reply_mode` | `mention` | `mention`：真正 @机器人。`all`：支持的群文本和媒体进入 AstrBot 并唤醒。`probability`：同样交付，适配器只为真实 @ 添加唤醒标记，其余由 AstrBot 的唤醒与主动回复设置处理。`disabled`：关闭群聊 |
 | `group_reply_style` | `mention` | 群聊回复方式：`mention` @触发者；`quote` 引用触发消息；`plain` 直接发送 |
 | `enable_group_red_packet_reply` | `false` | 群红包自动暖场。在允许回复的群里，无需 @，同群 30 秒内最多回复一次 |
 | `allowed_groups` | `[]` | 群 threadId 白名单，通常以 `@chatroom` 结尾；空列表允许所有群 |
 | `unique_session` | `true` | 同群不同成员独立会话；关闭后同群共享会话 |
 
 用户 ID 和群 ID 可用 Native 的 `wx contacts find 名字`、`wx chats list` 查询。
+开启 `enable_media` 后，`all` 和 `probability` 会交付群内直发图片、语音和支持的媒体引用。直发原生表情还需开启 `enable_stickers`，并有可读取的预览。
 手打 `@名字` 或仅 @全体不会触发默认群回复。
 在 **机器人 → WeChat Native → 群聊回复方式** 下拉框中，可选择 **@触发者 / 引用触发消息 / 直接发送**，默认保留 @触发者。
 该设置只控制回复样式，不改变群聊的 @唤醒规则。分段回复仅首段自动 @或引用；纯图片/语音直接发送。
