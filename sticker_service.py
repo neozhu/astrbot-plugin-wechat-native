@@ -76,10 +76,24 @@ class StickerService:
         data = None
         try:
             assets = await client.sticker_assets(message_id, quoted=False)
-            available = [asset for asset in assets if asset.get("state") == "available"]
-            if not available:
+            if not assets:
                 raise MediaError("unavailable", media_kind="sticker")
-            asset = min(available, key=lambda item: not isinstance(item.get("preview"), dict))
+            asset = min(
+                assets,
+                key=lambda item: (
+                    item.get("state") != "available",
+                    item.get("state") != "pending",
+                    not isinstance(item.get("preview"), dict),
+                ),
+            )
+            if asset.get("state") == "pending":
+                guard()
+                await self.transfer(raw, asset)
+                guard()
+                assets = await client.sticker_assets(message_id, quoted=False)
+                asset = next((item for item in assets if item["id"] == asset["id"]), None)
+                if asset is None:
+                    raise MediaError("unavailable", media_kind="sticker")
             guard()
             preview = await client.sticker_content(asset)
             guard()

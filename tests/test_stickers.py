@@ -213,10 +213,10 @@ async def test_quoted_sticker_uses_reply_media_and_delivers_image(serve, tmp_pat
         ("all", {"allowed_groups": ["other@chatroom"]}, "available", False),
         ("all", {"enable_stickers": False}, "available", False),
         ("probability", {"enable_media": False}, "available", False),
-        ("all", {}, "pending", False),
+        ("all", {}, "expired", False),
     ],
 )
-async def test_direct_group_sticker_delivers_only_available_previews(
+async def test_direct_group_sticker_delivers_previews(
     serve, tmp_path, mode, options, asset_state, delivered
 ):
     from astrbot.api.message_components import At, Image, Reply
@@ -246,6 +246,109 @@ async def test_direct_group_sticker_delivers_only_available_previews(
         assert adapter._event_queue.empty()
         assert native.content_requests == ([{"representation": "preview"}] if delivered else [])
         assert all(method == "GET" for method, _, _, _ in native.calls)
+    finally:
+        await adapter.terminate()
+
+
+@pytest.mark.parametrize("mode", ["all", "probability"])
+async def test_direct_group_sticker_polls_existing_pending_job_and_delivers(serve, tmp_path, mode):
+    from astrbot.api.message_components import At, Image, Reply
+
+    raw = message(threadId="room@chatroom", type=47, body=None)
+    polls = 0
+
+    async def pending_job_serve(default_handler):
+        async def handler(req):
+            nonlocal polls
+            if req.path.endswith("/jobs/job1"):
+                polls += 1
+                if polls == 1:
+                    native.job_state = "running"
+                else:
+                    native.job_state = "available"
+                    native.asset["state"] = "available"
+                    native.asset["preview"] = {
+                        "sourceSha256": native.asset["sha256"],
+                        "contentType": "image/gif",
+                        "byteLength": len(GIF),
+                        "sha256": native.asset["sha256"],
+                    }
+                return web.json_response(native.job("download", "job1"))
+            return await default_handler(req)
+
+        return await serve(handler)
+
+    native, adapter = await setup(pending_job_serve, tmp_path, raw, group_reply_mode=mode)
+    adapter.client.poll_interval = 0.01
+    native.asset.update(source="message", state="pending", jobId="job1")
+    try:
+        await adapter.process_native_event(native_event(raw))
+        await asyncio.gather(*list(adapter._media_tasks))
+        event = adapter._event_queue.get_nowait()
+        components = event.get_messages()
+        assert any(isinstance(part, Image) for part in components)
+        assert not any(isinstance(part, Reply) for part in components)
+        assert any(isinstance(part, At) for part in components) == (mode == "all")
+        assert event.get_extra("wechat_native_media_kind") == "sticker"
+        assert adapter._event_queue.empty()
+        assert polls == 2
+        assert native.content_requests == [{"representation": "preview"}]
+        assert all(method == "GET" for method, _, _, _ in native.calls)
+    finally:
+        await adapter.terminate()
+
+
+async def test_direct_group_sticker_transfers_pending_asset_without_job(serve, tmp_path):
+    from astrbot.api.message_components import At, Image
+
+    raw = message(threadId="room@chatroom", type=47, body=None)
+
+    async def transfer_serve(default_handler):
+        async def handler(req):
+            response = await default_handler(req)
+            if req.method == "POST" and req.path.endswith("/media-transfers"):
+                native.asset["preview"] = {
+                    "sourceSha256": native.asset["sha256"],
+                    "contentType": "image/gif",
+                    "byteLength": len(GIF),
+                    "sha256": native.asset["sha256"],
+                }
+            return response
+
+        return await serve(handler)
+
+    native, adapter = await setup(transfer_serve, tmp_path, raw, group_reply_mode="probability")
+    adapter.client.poll_interval = 0.01
+    native.asset.update(source="message", state="pending")
+    try:
+        await adapter.process_native_event(native_event(raw))
+        await asyncio.gather(*list(adapter._media_tasks))
+        event = adapter._event_queue.get_nowait()
+        components = event.get_messages()
+        assert any(isinstance(part, Image) for part in components)
+        assert not any(isinstance(part, At) for part in components)
+        assert adapter._event_queue.empty()
+        assert native.content_requests == [{"representation": "preview"}]
+        assert any(
+            method == "POST" and path.endswith("/media-transfers")
+            for method, path, _, _ in native.calls
+        )
+    finally:
+        await adapter.terminate()
+
+
+async def test_direct_group_sticker_drops_failed_pending_transfer_silently(serve, tmp_path):
+    raw = message(threadId="room@chatroom", type=47, body=None)
+    native, adapter = await setup(serve, tmp_path, raw, group_reply_mode="probability")
+    adapter.client.poll_interval = 0.01
+    native.job_state = "failed"
+    native.asset.update(source="message", state="pending", jobId="job1")
+    try:
+        await adapter.process_native_event(native_event(raw))
+        await asyncio.gather(*list(adapter._media_tasks))
+        assert adapter._event_queue.empty()
+        assert adapter.state.message_status(raw["id"]) == "no_reply"
+        assert not any(path.endswith("/sends") for _, path, _, _ in native.calls)
     finally:
         await adapter.terminate()
 
