@@ -470,6 +470,35 @@ async def test_invalid_quote_never_enters_visual_chain(serve, tmp_path, change):
         await adapter.terminate()
 
 
+async def test_direct_group_gif_sticker_with_trailer_delivers_preview(serve, tmp_path):
+    from astrbot.api.message_components import Image
+
+    gif_with_trailer = GIF + b"0123456789abcdefghi"
+    raw = message(threadId="room@chatroom", type=47, body=None)
+
+    async def trailer_serve(default_handler):
+        async def handler(req):
+            if req.path.endswith("/content"):
+                return web.Response(body=gif_with_trailer, content_type="image/gif")
+            return await default_handler(req)
+
+        return await serve(handler)
+
+    native, adapter = await setup(trailer_serve, tmp_path, raw, group_reply_mode="probability")
+    native.asset.update(
+        source="message",
+        state="available",
+        byteLength=len(gif_with_trailer),
+        sha256=hashlib.sha256(gif_with_trailer).hexdigest(),
+    )
+    try:
+        event = await deliver(adapter, raw)
+        assert any(isinstance(part, Image) for part in event.get_messages())
+        assert event.get_extra("wechat_native_media_kind") == "sticker"
+    finally:
+        await adapter.terminate()
+
+
 async def test_sqlite_claim_serializes_same_content_across_connections(tmp_path):
     State = module("state").StateStore
     first, second = State(tmp_path / "shared.sqlite3"), State(tmp_path / "shared.sqlite3")
