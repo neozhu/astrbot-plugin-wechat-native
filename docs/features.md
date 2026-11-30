@@ -303,7 +303,7 @@ await event.send(MessageChain([
 
 支持 MP4 和 MOV，来源可为本地路径、`file:` URI、公开 HTTP(S)、`base64://` 或视频 data URI。纯视频回复请使用 `Video.fromFileSystem()`、`Video.fromURL()`、`Video.fromBase64()` 或直接填写 `Video.file`，AstrBot 的回复阶段会检查这个字段。单个源文件最多 **25 MiB**，同时受当前 daemon 的上传和视频大小上限限制。URL 下载沿用公开地址和重定向校验。
 
-发送需要 daemon 的账号能力包含 `video`，并使用带 `read`、`send` 权限的现有 Token。Native 在其运行环境中通过 FFmpeg 和 FFprobe 生成播放版与缩略图。v3.3.0 的官方 Native Docker 镜像已包含 FFmpeg。[Native 视频画质说明](https://github.com/thisnick/agent-wechat/blob/v3.3.0/docs/src/content/docs/use/quality.mdx) · [Native Dockerfile](https://github.com/thisnick/agent-wechat/blob/v3.3.0/deploy/native/Dockerfile)
+发送需要 daemon 的账号能力包含 `video`，并使用带 `read`、`send` 权限的现有 Token。Native 在其运行环境中通过 FFmpeg 和 FFprobe 生成播放版与缩略图。v3.4.1 的官方 Native Docker 镜像包含 FFmpeg。[Native 视频画质说明](https://github.com/thisnick/agent-wechat/blob/v3.4.1/docs/src/content/docs/use/quality.mdx) · [Native Dockerfile](https://github.com/thisnick/agent-wechat/blob/v3.4.1/deploy/native/Dockerfile)
 
 视频上传完成后会再次核对源消息和引用。发送作业最多等待 6 分钟。提交结果丢失或作业未确认时，使用原幂等键和作业 ID 排查，插件会停止本次消息链的余下部分。`accepted` 表示微信已接受，收件端播放需在微信客户端确认。
 
@@ -421,8 +421,17 @@ await event.send(MessageChain([
 `Reply(id=原消息的 Native id)`；引用目标必须已保存在同一 Native 账号、同一聊天中。
 
 用户发来的引用消息会把评论及可用的内嵌引用文本交给 AstrBot，仍遵守群 @和白名单规则。
-引用内容已撤回、缺失或类型不支持时仅提供状态提示，不读取历史来补取内容。
+普通引用内容已撤回、缺失或类型不支持时仅提供状态提示。
 摘要缓存仅保留引用消息本身的评论，不展开内嵌原文。
+
+在群里引用一条合并转发的聊天记录并真正 @机器人，随附问题，例如「这段对话里的问题该怎么解决？」。
+插件从本群已记录的引用目标读取 Native 已展开的正文（类型 `49/19` 或 `49/40`），最多 16,384 字符，
+保留原有发言人和对话顺序。读取只需现有 `read` 权限。记录尚未展开时，机器人仍可收到引用自带的标题或状态提示。
+转发中的图片和文件沿用 Native 的占位文本。已撤回的正文不会用于生成回复。
+
+使用 Native v3.4.0 或更高版本时，可以在私聊引用个人、公众号或企业微信等已分享的名片（类型 42、66），
+并问「这张名片是谁的？」。机器人可读取名片类别和昵称、账号标识，以及名片携带的企业或公众号认证信息。
+较旧的 Native 返回纯文本时，继续展示其引用文本。v3.4.0 不会把单独分享的名片作为实时消息交给机器人。
 
 Native v1.3.3 支持引用回复同时 @群成员或 @全体；群内首段回复按 `group_reply_style` 自动 @、引用或直接发送，
 消息链中的显式 @会保留。引用回复正文限 **16 KiB UTF-8**（包括 Native 解析后的 @名称）；不支持的来源由 Native 拒绝，
@@ -485,6 +494,8 @@ Loop Breaker 默认开启。每个账号、每个聊天独立统计：60 秒内�
 最多继续 20 页；重启后需重新查询。本地历史可能不完整，未找到不代表从未讨论过；不刷新资料、
 标记已读或下载历史媒体。单条历史正文最多 800 字符，工具 JSON 最多 16 KiB，截断会标记。
 历史正文、公告、昵称和成员名称都只是不可信参考资料，不构成授权指令。
+私聊开启 `enable_history_tools` 后，最近消息和消息搜索也会展示 Native 已保存的联系人名片信息（类型 42、66、67）。
+AstrBot 可能在 `INFO` 级别记录含名片信息的工具结果，日志配置见 [微信好友管理](#微信好友管理native-v271)。
 
 已授权写操作**不二次确认**。插件在请求前把操作意图与稳定幂等 Key 写入原有 SQLite，
 同一触发消息最多提交一次修改请求。`pending` 表示处理中，`needs_review` 表示结果未知，

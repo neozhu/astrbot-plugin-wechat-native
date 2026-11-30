@@ -4,7 +4,7 @@ import time
 import uuid
 from collections import OrderedDict
 
-from .event import link_card_text
+from .event import link_card_text, private_contact_card_text
 from .tool_support import ToolError, context, encode, error_result, identity, page_args, result
 
 
@@ -148,12 +148,14 @@ class HistoryTools:
                 safe.append({"messageId": item["id"], "text": "[已删除]"})
                 continue
             identity(item, ctx)
-            body = item.get("body") if isinstance(item.get("body"), str) else ""
-            text = (
-                "[已撤回]"
-                if item.get("recall") is not None
-                else link_card_text(item) or (body if item.get("type") in {1, 49} else "[媒体消息]")
-            )
+            msg_type = item.get("type")
+            if item.get("recall") is not None:
+                text = "[已撤回]"
+            elif msg_type in (42, 66, 67):
+                text = private_contact_card_text(ctx.thread, item.get("summary")) or "[媒体消息]"
+            else:
+                body = item.get("body") if isinstance(item.get("body"), str) else ""
+                text = link_card_text(item) or (body if msg_type in (1, 49) else "[媒体消息]")
             safe.append(
                 {
                     "messageId": item["id"],
@@ -166,7 +168,7 @@ class HistoryTools:
                     "direction": item.get("direction")
                     if item.get("direction") in ("incoming", "outgoing")
                     else None,
-                    "type": item.get("type") if type(item.get("type")) is int else None,
+                    "type": msg_type if type(msg_type) is int else None,
                     "text": text[:800],
                     "truncated": len(text) > 800,
                 }

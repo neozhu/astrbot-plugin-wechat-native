@@ -109,6 +109,76 @@ async def test_history_reads_link_card_text_but_hides_recalled_card(serve, tmp_p
         await adapter.terminate()
 
 
+@pytest.mark.parametrize("thread", ["peer", "room@chatroom", "room@im.chatroom"])
+async def test_history_displays_contact_cards_only_in_private_chats(serve, tmp_path, thread):
+    adapter, queue, msg, _ = await make_adapter(
+        serve, tmp_path, message(threadId=thread), enable_history_tools=True, group_reply_mode="all"
+    )
+    card = dict(
+        msg,
+        id="card",
+        type=42,
+        body="[Shared contact]\n示例公众号",
+        summary={
+            "kind": "contact_card",
+            "cardKind": "official_account",
+            "nickname": "示例公众号",
+            "username": "gh_example",
+            "alias": "example",
+            "verified": True,
+            "certInfo": "认证机构\n示例机构",
+            "antispamticket": "private-token",
+        },
+    )
+    support_card = dict(
+        card,
+        id="support",
+        type=67,
+        summary={
+            "kind": "contact_card",
+            "cardKind": "customer_support",
+            "nickname": "示例客服",
+            "organization": "示例公司",
+        },
+    )
+
+    async def history(req):
+        assert req.path == f"/accounts/a/threads/{thread}/messages"
+        return web.json_response(
+            {
+                "items": [
+                    card,
+                    support_card,
+                    dict(card, id="recalled", recall={}),
+                    dict(card, id="deleted", deleted=True),
+                    dict(card, id="older", summary=None, body="<msg antispamticket='private'/>"),
+                ]
+            }
+        )
+
+    try:
+        await adapter.process_native_event(native_event(msg))
+        event = queue.get_nowait()
+        adapter.client.api_url = await serve(history)
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        expected = ["[媒体消息]", "[媒体消息]", "[已撤回]", "[已删除]", "[媒体消息]"]
+        if thread == "peer":
+            expected[:2] = [
+                "[联系人名片] 公众号\n昵称：示例公众号\n账号标识：gh_example\n别名：example"
+                "\n认证说明：认证机构 示例机构\n认证：已认证",
+                "[联系人名片] 企业微信客服\n昵称：示例客服\n企业：示例公司",
+            ]
+        for response in (
+            await plugin.wechat_get_recent_messages(event),
+            await plugin.wechat_search_messages(event, "示例"),
+        ):
+            data = json.loads(response)
+            assert data["scope"] == "current_chat"
+            assert [item["text"] for item in data["items"]] == expected
+    finally:
+        await adapter.terminate()
+
+
 async def test_foreign_and_tampered_events_cannot_read(serve, tmp_path):
     adapter, event, msg = await tool_event(serve, tmp_path, enable_history_tools=True)
     calls = []

@@ -131,6 +131,40 @@ def link_card_text(raw: dict) -> str:
     return "\n".join(lines)
 
 
+def private_contact_card_text(thread: str, summary: object) -> str:
+    if (
+        thread.endswith(("@chatroom", "@im.chatroom"))
+        or not isinstance(summary, dict)
+        or summary.get("kind") != "contact_card"
+    ):
+        return ""
+    card_kind = summary.get("cardKind")
+    labels = {
+        "personal": "个人",
+        "official_account": "公众号",
+        "wecom": "企业微信",
+        "customer_support": "企业微信客服",
+        "photo_account": "照片号",
+    }
+    if not isinstance(card_kind, str) or card_kind not in labels:
+        return ""
+    lines = [f"[联系人名片] {labels[card_kind]}"]
+    fields = [("nickname", "昵称"), ("username", "账号标识"), ("alias", "别名")]
+    if card_kind in ("wecom", "customer_support"):
+        fields.append(("organization", "企业"))
+    if card_kind == "official_account":
+        fields.append(("certInfo", "认证说明"))
+    for key, label in fields:
+        value = summary.get(key)
+        if isinstance(value, str):
+            value = " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", value).split())
+            if value:
+                lines.append(f"{label}：{value}")
+    if card_kind == "official_account" and summary.get("verified") is True:
+        lines.append("认证：已认证")
+    return "\n".join(lines) if len(lines) > 1 else ""
+
+
 def convert_message(
     raw: dict,
     config,
@@ -201,8 +235,15 @@ def convert_message(
             quoted_text = "引用消息已撤回"
         elif state == "unsupported":
             quoted_text = "不支持此引用消息的内容"
-        elif state == "embedded" and isinstance(quote.get("embeddedText"), str):
-            quoted_text = quote["embeddedText"][:16384] or quoted_text
+        elif state == "embedded":
+            card_text = (
+                private_contact_card_text(thread, quote.get("embeddedSummary"))
+                if quote.get("type") in (42, 66)
+                else ""
+            )
+            embedded_text = quote.get("embeddedText")
+            fallback = embedded_text if isinstance(embedded_text, str) else ""
+            quoted_text = (card_text or fallback)[:16384] or quoted_text
         result.message.append(
             Reply(
                 id=quote.get("serverId") if isinstance(quote.get("serverId"), str) else "",
@@ -271,6 +312,14 @@ class WeChatNativeEvent(AstrMessageEvent):
     def __init__(self, message, adapter):
         super().__init__(message.message_str, message, adapter.meta(), message.session_id)
         self.adapter = adapter
+
+    def set_forwarded_quote(self, body: str) -> None:
+        reply = next(part for part in self.get_messages() if isinstance(part, Reply))
+        if len(body) > 16_384:
+            suffix = "\n[聊天记录已截断]"
+            body = body[: 16_384 - len(suffix)] + suffix
+        reply.message_str = body
+        reply.chain = [Plain(body)]
 
     def should_suppress_sticker_followup(self) -> bool:
         if self.get_extra("wechat_native_sticker_suppress_followup"):

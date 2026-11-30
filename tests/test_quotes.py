@@ -221,6 +221,181 @@ async def test_incoming_quote_exposes_only_available_embedded_text(
 
 
 @pytest.mark.parametrize(
+    "thread,quote_type,state,summary_kind,expected",
+    [
+        (
+            "peer", 42, "embedded", "contact_card",
+            "[联系人名片] 个人\n昵称：小林\n账号标识：wxid_lin\n别名：lin123",
+        ),
+        (
+            "peer", 66, "embedded", "contact_card",
+            "[联系人名片] 企业微信\n昵称：小林\n账号标识：lin@openim\n企业：示例公司",
+        ),
+        ("peer", 66, "embedded", None, "[Shared contact]\n小林"),
+        ("peer", 66, "embedded", "future_kind", "[Shared contact]\n小林"),
+        ("peer", 66, "recalled", "contact_card", "引用消息已撤回"),
+        ("peer", 66, "missing", "contact_card", "引用消息内容不可用"),
+        ("peer", 67, "unsupported", "contact_card", "不支持此引用消息的内容"),
+        ("room@chatroom", 66, "embedded", "contact_card", "[Shared contact]\n小林"),
+        ("room@im.chatroom", 66, "embedded", "contact_card", "[Shared contact]\n小林"),
+    ],
+)
+async def test_contact_card_quote_adds_details_only_in_private_chats(
+    serve, tmp_path, thread, quote_type, state, summary_kind, expected
+):
+    from astrbot.api.message_components import Reply
+
+    reference = {
+        "type": quote_type,
+        "state": state,
+        "serverId": "899",
+        "embeddedText": "[Shared contact]\n小林",
+    }
+    if summary_kind is not None:
+        fields = (
+            {"cardKind": "personal", "username": "wxid_lin", "alias": "lin123"}
+            if quote_type == 42
+            else {"cardKind": "wecom", "username": "lin@openim", "organization": "示例公司"}
+        )
+        reference["embeddedSummary"] = {
+            "kind": summary_kind,
+            "nickname": "小林",
+            "antispamticket": "private-token",
+            **fields,
+        }
+    msg = message(
+        threadId=thread, type=49, appMessageType=57, body="这是谁的名片？", quote=reference
+    )
+    adapter, queue, _, _ = await make_adapter(serve, tmp_path, msg, group_reply_mode="all")
+    try:
+        await adapter.process_native_event(native_event(msg))
+        event = queue.get_nowait()
+        reply = next(
+            component for component in event.get_messages() if isinstance(component, Reply)
+        )
+        assert reply.message_str == expected
+        assert reply.chain[0].text == expected
+        assert event.message_str == "这是谁的名片？"
+    finally:
+        await adapter.terminate()
+
+
+async def make_forwarded_quote_adapter(
+    serve, tmp_path, *, subtype=19, quoted_subtype=19, group_reply_mode="mention"
+):
+    original = message(
+        id="forwarded-msg",
+        threadId="room@chatroom",
+        serverId="899",
+        senderId="author",
+        type=49,
+        appMessageType=subtype,
+        body="[Chat History] 排查记录\n小林：构建失败\n" + "排查过程" * 250 + "\n小周：缺少依赖",
+    )
+    msg = message(
+        id="forwarded-reply",
+        threadId=original["threadId"],
+        type=49,
+        appMessageType=57,
+        body="@bot\u2005该怎么解决？",
+        mentions={"state": "known", "self": True},
+        quote={
+            "serverId": original["serverId"],
+            "senderId": original["senderId"],
+            "type": 49,
+            "appMessageType": quoted_subtype,
+            "state": "embedded" if subtype == 19 else "unsupported",
+            "embeddedText": "排查记录" if subtype == 19 else None,
+        },
+    )
+
+    async def custom_serve(default_handler):
+        async def handler(req):
+            if req.path.endswith("/messages/forwarded-msg"):
+                return web.json_response(original)
+            return await default_handler(req)
+
+        return await serve(handler)
+
+    adapter, queue, _, sent = await make_adapter(
+        custom_serve, tmp_path, msg, group_reply_mode=group_reply_mode
+    )
+    await adapter.process_native_event(native_event(original))
+    assert queue.empty()
+    return adapter, queue, msg, original, sent
+
+
+@pytest.mark.parametrize("subtype,quoted_subtype", [(19, 19), (40, 40), (40, None)])
+async def test_group_quote_reads_the_referenced_forwarded_chat(
+    serve, tmp_path, subtype, quoted_subtype
+):
+    from astrbot.api.message_components import Reply
+
+    adapter, queue, msg, original, _ = await make_forwarded_quote_adapter(
+        serve, tmp_path, subtype=subtype, quoted_subtype=quoted_subtype
+    )
+    try:
+        await adapter.process_native_event(native_event(msg, cursor="2"))
+        event = queue.get_nowait()
+        reply = next(part for part in event.get_messages() if isinstance(part, Reply))
+        assert reply.message_str == original["body"]
+        assert reply.chain[0].text.endswith("小周：缺少依赖")
+        assert event.get_message_str() == "该怎么解决？"
+    finally:
+        await adapter.terminate()
+
+
+@pytest.mark.parametrize(
+    "scenario", ["typed_mention", "other_group", "sender_changed", "unexpanded"]
+)
+async def test_unverified_forwarded_chat_keeps_the_embedded_quote(serve, tmp_path, scenario):
+    from astrbot.api.message_components import Reply
+
+    adapter, queue, msg, original, _ = await make_forwarded_quote_adapter(
+        serve, tmp_path, group_reply_mode="all"
+    )
+    if scenario == "typed_mention":
+        msg["mentions"] = {"state": "known", "self": False}
+    elif scenario == "other_group":
+        msg["threadId"] = "other@chatroom"
+    elif scenario == "sender_changed":
+        original["senderId"] = "other"
+    else:
+        original["body"] = "排查记录"
+    try:
+        await adapter.process_native_event(native_event(msg, cursor="2"))
+        event = queue.get_nowait()
+        reply = next(part for part in event.get_messages() if isinstance(part, Reply))
+        assert reply.message_str == "排查记录"
+    finally:
+        await adapter.terminate()
+
+
+@pytest.mark.parametrize("when", ["before_read", "before_send", "after_reinjection"])
+async def test_recalled_forwarded_chat_cannot_be_used_to_reply(serve, tmp_path, when):
+    from astrbot.api.event import MessageChain
+    from astrbot.api.message_components import Plain
+
+    adapter, queue, msg, original, sent = await make_forwarded_quote_adapter(serve, tmp_path)
+    try:
+        if when == "before_read":
+            original["recall"] = {}
+        await adapter.process_native_event(native_event(msg, cursor="2"))
+        if when == "before_read":
+            assert queue.empty()
+        else:
+            event = queue.get_nowait()
+            if when == "after_reinjection":
+                event = adapter.create_event(event.message_obj)
+            original["recall"] = {}
+            await event.send(MessageChain([Plain("请安装缺少的依赖")]))
+            assert event.is_stopped()
+        assert sent == []
+    finally:
+        await adapter.terminate()
+
+
+@pytest.mark.parametrize(
     "kind,subtype,mentioned,expected",
     [
         (49, 57, True, True),

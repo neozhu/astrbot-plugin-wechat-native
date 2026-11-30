@@ -3,7 +3,7 @@
 让 AstrBot 接入个人微信，在私聊和群聊中使用模型、语音与插件能力。
 插件通过 **agent-wechat-native /v1 API** 连接微信，运行于 AstrBot 内，无需额外 Bridge 服务。
 
-**适配版本：** AstrBot `>=4.29.3,<5` · 推荐 Native `v3.3.0`（已绑定的状态库可在 `v2.7.1`–`v2.8.0` 继续接收事件）· Python `3.12+`
+**适配版本：** AstrBot `>=4.29.3,<5` · 推荐 Native `v3.4.1`（已绑定的状态库可在 `v2.7.1`–`v2.8.0` 继续接收事件）· Python `3.12+`
 
 [功能概览](#功能概览) · [安装与配置](#安装与配置) · [Docker 部署](#docker-部署同一台-linux-主机) · [常见问题](#常见问题) · [详细用法](docs/features.md)
 
@@ -17,6 +17,12 @@
 查看[图片发送](docs/features.md#支持发送图片)、[视频发送](docs/features.md#微信原生视频发送)、[媒体读取指令](docs/features.md#图片识别)、[语音收发](docs/features.md#微信语音收发)与[引用回复](docs/features.md#消息引用回复)。
 
 可读取文章、音乐和视频分享的[链接卡片](docs/features.md#链接卡片读取)。开启 `enable_media` 时，可用的封面也会交给视觉模型。
+
+在群聊引用一条合并转发的聊天记录并**真正 @机器人**，就可以请机器人分析对话并给出解决建议。
+机器人读取本群中已保存、由 Native 展开的引用正文，保留发言人和对话顺序。[合并转发引用用法](docs/features.md#消息引用回复)
+
+在私聊可引用个人、公众号或企业微信名片，查看昵称、账号标识及名片携带的企业或认证信息。
+开启 `enable_history_tools` 后，私聊的最近消息和消息搜索也会展示已保存的联系人名片详情。[私聊名片读取](docs/features.md#消息引用回复)
 
 [原生表情功能](docs/features.md#原生表情native-v240)支持：
 读取引用表情，以及从已下载的 Saved/已添加官方表情包查找并发送原生表情。
@@ -270,7 +276,7 @@ services:
         max-file: "3"
 
   agent-wechat:
-    image: ghcr.io/thisnick/agent-wechat-native:v3.3.0
+    image: ghcr.io/thisnick/agent-wechat-native:v3.4.1
     container_name: agent-wechat
     restart: unless-stopped
     network_mode: host
@@ -333,7 +339,7 @@ docker compose exec agent-wechat wx --server-name local accounts list
 ```
 
 记下返回的账号 `id`。如需使用已有官方微信资料，按
-[Native 登录说明](https://github.com/thisnick/agent-wechat/blob/v3.3.0/docs/src/content/docs/setup/connect.mdx)
+[Native 登录说明](https://github.com/thisnick/agent-wechat/blob/v3.4.1/docs/src/content/docs/setup/connect.mdx)
 挂载资料目录；使用期间保持官方客户端关闭。
 
 #### 签发并保存管理 Token
@@ -498,8 +504,8 @@ ruff format --check .
 使用 Python 3.12 虚拟环境；生产安装由 AstrBot 处理 `requirements.txt`，无需安装开发依赖。
 
 - [AstrBot Docker 部署](https://docs.astrbot.app/deploy/astrbot/docker.html)
-- [Native Docker 部署](https://github.com/thisnick/agent-wechat/tree/v3.3.0/deploy/native)
-- [Native v3.3.0 API](https://github.com/thisnick/agent-wechat/blob/v3.3.0/docs/src/content/docs/use/api.mdx)
+- [Native Docker 部署](https://github.com/thisnick/agent-wechat/tree/v3.4.1/deploy/native)
+- [Native v3.4.1 API](https://github.com/thisnick/agent-wechat/blob/v3.4.1/docs/src/content/docs/use/api.mdx)
 
 本插件采用 [MIT 许可证](LICENSE)。仅接入有权操作的微信账号。
 

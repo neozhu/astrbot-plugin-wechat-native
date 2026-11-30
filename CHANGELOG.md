@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.28 — 2026-11-30
+
+- Read a quoted chat record when someone mentions the bot in a group. The plugin reads the referenced forward from the same group, keeps speaker names and message order, and checks for recalls before replying.
+- Show structured contact card details in private-chat quotes and history results. The history tools include saved personal, Official Account, and WeCom cards when enabled.
+- Recommend agent-wechat-native v3.4.1 and update the README Compose image.
+
 ## 0.3.27 — 2026-11-29
 
 - Use AstrBot's plugin logger and remove the global log filter for friend tools. AstrBot 4.29.3 logs tool arguments and results at `INFO`. Set the host's `log_level` to `WARNING` or higher to suppress those entries.

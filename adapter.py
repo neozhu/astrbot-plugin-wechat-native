@@ -68,6 +68,7 @@ from .sticker_service import StickerService, quoted_sticker_candidate
 from .summary import GroupSummaryCache, is_summary_command
 from .wechat_actions import WeChatActions
 
+FORWARDED_APP_TYPES = (19, 40)
 RED_PACKET_COOLDOWN = 30
 # A deployed Native instance reported a confirmed group red packet as app subtype 47.
 RED_PACKET_APP_TYPES = (47, 2001)
@@ -204,6 +205,15 @@ class WeChatNativeAdapter(Platform):
             and message.raw_message == original.message_obj.raw_message
         ):
             # Preserve trusted event ownership across framework re-injection.
+            if original.get_extra("wechat_native_forwarded_quote"):
+                event.set_extra("wechat_native_forwarded_quote", True)
+                event.set_extra(
+                    "wechat_native_quote_original_id",
+                    original.get_extra("wechat_native_quote_original_id"),
+                )
+                if original.get_extra("wechat_native_quote_invalidated"):
+                    event.set_extra("wechat_native_quote_invalidated", True)
+                    event.stop_event()
             self._events[message.message_id] = event
         return event
 
@@ -479,20 +489,35 @@ class WeChatNativeAdapter(Platform):
         return kind, sources[kind]
 
     async def _check_quote_original(
-        self, raw: dict, wrapped: WeChatNativeEvent, original_id: str
-    ) -> None:
+        self,
+        raw: dict,
+        wrapped: WeChatNativeEvent,
+        original_id: str,
+        *,
+        forwarded: bool = False,
+    ) -> dict:
+        forwarded = forwarded or wrapped.get_extra("wechat_native_forwarded_quote") is True
         media_kind = wrapped.get_extra("wechat_native_media_kind") or "image"
-        pdf = media_kind == "pdf"
         quote = wrapped.get_extra("wechat_native_recent_image") or raw["quote"]
         original = await self.client.message(original_id)
+        expected_type = 49 if forwarded else {"pdf": 49, "image": 3, "voice": 34}[media_kind]
+        subtype = original.get("appMessageType")
         if (
-            original.get("id") != original_id
+            self._state_closed
+            or original.get("id") != original_id
             or original.get("accountId") != self.native_config.account_id
             or original.get("threadId") != raw["threadId"]
             or original.get("serverId") != quote["serverId"]
             or original.get("senderId") != quote["senderId"]
-            or original.get("type") != {"pdf": 49, "image": 3, "voice": 34}[media_kind]
-            or (pdf and original.get("appMessageType") != 6)
+            or original.get("type") != expected_type
+            or (media_kind == "pdf" and subtype != 6)
+            or (
+                forwarded
+                and (
+                    subtype not in FORWARDED_APP_TYPES
+                    or quote.get("appMessageType") not in (None, subtype)
+                )
+            )
         ):
             raise MediaError("unavailable", media_kind=media_kind)
         if (
@@ -501,6 +526,58 @@ class WeChatNativeAdapter(Platform):
         ):
             wrapped.set_extra("wechat_native_quote_invalidated", True)
             raise MediaError("recalled")
+        return original
+
+    async def _expand_group_forwarded_quote(self, raw: dict, wrapped: WeChatNativeEvent) -> None:
+        thread, mentions, quote = raw["threadId"], raw.get("mentions"), raw.get("quote")
+        if (
+            not thread.endswith("@chatroom")
+            or raw.get("type") != 49
+            or raw.get("appMessageType") != 57
+            or not isinstance(mentions, dict)
+            or mentions.get("state") != "known"
+            or mentions.get("self") is not True
+            or not isinstance(quote, dict)
+            or quote.get("type") != 49
+            or quote.get("state") not in ("embedded", "missing", "unsupported")
+            or not all(
+                isinstance(quote.get(key), str) and quote[key] for key in ("serverId", "senderId")
+            )
+        ):
+            return
+        subtype = quote.get("appMessageType")
+        if subtype not in FORWARDED_APP_TYPES and (
+            subtype is not None or quote["state"] == "embedded"
+        ):
+            return
+        server_id = quote["serverId"]
+        if self.state.is_recalled(thread, server_id):
+            wrapped.set_extra("wechat_native_quote_invalidated", True)
+            return
+        original_id = self.state.find_message_id(thread, server_id)
+        if original_id is None or original_id == raw["id"]:
+            return
+        try:
+            async with asyncio.timeout(5):
+                original = await self._check_quote_original(
+                    raw, wrapped, original_id, forwarded=True
+                )
+        except NativeAPIError as error:
+            if error.status == 410 or error.code == "message_recalled":
+                wrapped.set_extra("wechat_native_quote_invalidated", True)
+            return
+        except (MediaError, TimeoutError):
+            return
+        body = original.get("body")
+        if (
+            isinstance(body, str)
+            and body.startswith("[Chat History]")
+            and "\n" in body
+            and not body.endswith("\n[Chat History unavailable]")
+        ):
+            wrapped.set_forwarded_quote(body)
+            wrapped.set_extra("wechat_native_forwarded_quote", True)
+            wrapped.set_extra("wechat_native_quote_original_id", original_id)
 
     async def _fetch_quote_original(
         self, raw: dict, wrapped: WeChatNativeEvent, guard, media_kind: str = "image"
@@ -1069,8 +1146,16 @@ class WeChatNativeAdapter(Platform):
         if fresh and cacheable and not is_summary_command(converted.message_str):
             self.summary_cache.add(raw)
         if fresh and kind == "text":
-            self.loop_guard.incoming(thread, message_id, converted.message_str)
             wrapped = WeChatNativeEvent(converted, self)
+            await self._expand_group_forwarded_quote(raw, wrapped)
+            if self.stopped or self._state_closed:
+                return
+            if self.state.message_status(message_id) != "queued":
+                return
+            if wrapped.get_extra("wechat_native_quote_invalidated"):
+                self.state.mark_message(message_id, "no_reply")
+                return
+            self.loop_guard.incoming(thread, message_id, converted.message_str)
             try:
                 self.commit_event(wrapped)
             except Exception:
