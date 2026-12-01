@@ -1,6 +1,6 @@
 -r requirements.txt
 # Exact official source revision for the supported AstrBot release.
-astrbot @ git+https://github.com/AstrBotDevs/AstrBot.git@f61a7f42696da6df25dc7a249ec9b8d54ed9da18
+astrbot @ git+https://github.com/AstrBotDevs/AstrBot.git@b6dfe22bc16042b224f9ca7ea953f822ac949340
 pytest>=8.4,<10
 pytest-asyncio>=1.1,<2
 pytest-cov>=6,<8

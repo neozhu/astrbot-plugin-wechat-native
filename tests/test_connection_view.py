@@ -215,18 +215,24 @@ async def test_each_check_reads_latest_saved_configuration(serve):
     assert calls == ["Bearer synthetic-view-token"] * 2 + ["Bearer new-synthetic-token"] * 2
 
 
-async def test_connection_view_is_discovered_by_astrbot():
+async def test_connection_view_is_listed_in_astrbot_plugin_pages():
     from types import SimpleNamespace
 
-    from astrbot.core.star.star import StarMetadata
+    from astrbot.core.star.star_manager import PluginManager
     from astrbot.dashboard.services.plugin_page_service import PluginPageService
     from conftest import ROOT
 
+    metadata = PluginManager._load_plugin_metadata(str(ROOT))
+    assert metadata is not None
+    metadata.root_dir_name = ROOT.name
     service = PluginPageService(SimpleNamespace(plugin_store_path=str(ROOT.parent)))
-    metadata = StarMetadata(name="astrbot_plugin_wechat_native", root_dir_name=ROOT.name)
-    pages = await service.discover_plugin_pages(metadata)
-    assert [page.name for page in pages] == ["connection"]
-    assert pages[0].entry_file == "index.html"
+    pages = await service.serialize_plugin_pages(metadata)
+    assert [page["name"] for page in pages] == ["connection"]
+    assert pages[0]["title"] == "WeChat Native 面板"
+    assert pages[0]["target"] == "plugin_page"
+    assert await service.resolve_plugin_page_file(metadata, "connection", "") == (
+        ROOT / "views" / "connection" / "index.html"
+    )
 
 
 async def test_panel_reads_journal_without_recovering_or_requiring_token(tmp_path, monkeypatch):

@@ -418,16 +418,21 @@ async def test_native_wav_reaches_actual_astrbot_asr_stage(serve, tmp_path):
         origins.append(origin)
         return provider
 
-    context = SimpleNamespace(
-        get_using_stt_provider_async=using_provider, get_using_stt_provider=lambda origin: provider
-    )
     try:
         await drain_voice(result, msg)
         event = result.queue.get_nowait()
+        config = {"provider_stt_settings": {"enable": True}}
+        session_configs = {event.unified_msg_origin: config}
+        context = SimpleNamespace(
+            get_config=lambda umo: session_configs[umo],
+            get_using_stt_provider_async=using_provider,
+        )
         stage = PreProcessStage()
-        stage.config, stage.stt_settings, stage.platform_settings = {}, {"enable": True}, {}
-        stage.plugin_manager = SimpleNamespace(context=context)
+        await stage.initialize(
+            SimpleNamespace(astrbot_config=config, plugin_manager=SimpleNamespace(context=context))
+        )
         await stage.process(event)
+        assert origins == [event.unified_msg_origin]
         assert audio_paths
         assert event.message_str == "今天有什么安排"
         assert any(

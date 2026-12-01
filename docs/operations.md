@@ -44,8 +44,7 @@ Plugin KV 保存绑定、登录幂等 Key/Operation 标识和事故状态。不�
 | 测试通知尝试失败 | 检查目标实例是否仍启用且类型未改变，及平台主动发送权限、配额和上下文有效期 |
 | 发送调用完成但没有收到 | 在实际平台核实送达；成功返回仅代表适配器调用完成，不代表接收或已读 |
 
-Dashboard 授权兼容性基于开发依赖固定的 AstrBot 提交
-`f61a7f42696da6df25dc7a249ec9b8d54ed9da18`：其 `AuthService.login()` 认证唯一配置的
+在 AstrBot 4.29.3 和 4.30.0 中，`AuthService.login()` 认证唯一配置的
 `dashboard.username`，Plugin Web API 从认证路由取得 `PluginRequest.username`。
 插件严格匹配二者；配置缺失、非匹配用户或无认证信息均拒绝登录 API。
 升级为多角色 Dashboard 后，应先核对宿主授权接口并更新契约测试。

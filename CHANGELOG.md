@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0 — 2026-12-02
+
+- Adapt to AstrBot v4.30.0. Declare the connection panel as a standalone plugin view, set the marketplace category to Platform Adapters, and add project links and contributors.
+- Pin development and CI tests to AstrBot v4.30.0. AstrBot v4.29.3 remains supported through automatic panel discovery.
+
 ## 0.3.30 — 2026-12-01
 
 - Wait for pending direct group sticker downloads and reuse an existing Native job when available before passing the preview to AstrBot. (#30)
