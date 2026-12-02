@@ -408,6 +408,49 @@ async def test_private_event_real_framework_lifecycle_and_reply(serve, tmp_path)
 
 
 @pytest.mark.parametrize(
+    "body,wake_prefixes,expected_text",
+    [
+        ("kafka你好", ["kafka"], "你好"),
+        ("kafka你好", ["/"], None),
+        ("你好kafka", ["kafka"], None),
+    ],
+)
+async def test_group_probability_uses_astrbot_session_wake_prefix(
+    serve, tmp_path, body, wake_prefixes, expected_text
+):
+    from astrbot.core.pipeline.context import PipelineContext
+    from astrbot.core.pipeline.waking_check.stage import WakingCheckStage
+
+    msg = message(threadId="room@chatroom", body=body)
+    adapter, queue, msg, _ = await make_adapter(
+        serve, tmp_path, msg, group_reply_mode="probability"
+    )
+    try:
+        await adapter.process_native_event(native_event(msg))
+        event = queue.get_nowait()
+
+        default_config = {"platform_settings": {}, "admins_id": [], "wake_prefix": ["/"]}
+        session_configs = {
+            "native-a:GroupMessage:a|group|room%40chatroom|user": {
+                **default_config,
+                "wake_prefix": wake_prefixes,
+            }
+        }
+        plugin_manager = SimpleNamespace(
+            context=SimpleNamespace(get_config=lambda umo: session_configs.get(umo, default_config))
+        )
+        stage = WakingCheckStage()
+        await stage.initialize(PipelineContext(default_config, plugin_manager, "default"))
+        await stage.process(event)
+
+        assert event.is_at_or_wake_command is (expected_text is not None)
+        assert event.is_stopped() is (expected_text is None)
+        assert event.message_str == (body if expected_text is None else expected_text)
+    finally:
+        await adapter.terminate()
+
+
+@pytest.mark.parametrize(
     "updates,options,origin",
     [
         ({"direction": "outgoing"}, {}, "live"),
@@ -791,6 +834,9 @@ def test_plugin_registers_config_in_real_astrbot():
     assert "start_from_latest_event" not in metadata.config_metadata
     assert metadata.config_metadata["token_file"]["type"] == "string"
     assert metadata.default_config_tmpl["group_reply_mode"] == "mention"
+    group_mode = metadata.config_metadata["group_reply_mode"]
+    group_labels = dict(zip(group_mode["options"], group_mode["labels"], strict=True))
+    assert group_labels["probability"] == "由 AstrBot 判断是否回复"
 
 
 async def test_platform_icon_is_served_through_astrbot_file_api():
