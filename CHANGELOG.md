@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.2 — 2026-12-02
+
+- Allow pypdf 7 so the plugin can update when AstrBot Core protects an installed pypdf 7 release.
+
 ## 0.4.1 — 2026-12-02
 
 - Rename the group trigger option for `probability` to clarify that AstrBot applies the group's effective wake prefixes and proactive reply settings. Document the setup and verify prefix matching against AstrBot's wake stage. (#32)
