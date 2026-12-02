@@ -388,6 +388,7 @@ def test_compact_panel_chart_config_and_mobile_dark_mode(page):
     expect(page.locator("#metric-received")).to_have_text("63")
     expect(page.locator("#metric-replied")).to_have_text("21")
     expect(page.locator("#metric-health-badge")).to_have_text("2 待核对 · 7 失败")
+    expect(page.locator("#panel-note")).to_be_hidden()
     expect(page.locator("#daily-chart [data-day]")).to_have_count(7)
     last = page.locator("#daily-chart [data-day]").last
     last.focus()

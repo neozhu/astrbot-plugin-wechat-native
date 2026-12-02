@@ -767,9 +767,12 @@ function renderPanel(result, message = "") {
   detail.textContent = chartHint;
   renderChart();
 
-  document.getElementById("panel-note").textContent = message || (available
-    ? `按消息接收日汇总 · 时区 ${stats.timezone} · 开始采集 ${stats.since.slice(0, 16).replace("T", " ")} · 首日可能不足全天`
+  const noteEl = document.getElementById("panel-note");
+  const noteText = message || (available
+    ? ""
     : "暂无统计，请先启动升级后的机器人。已采集数据会在重启后保留。");
+  noteEl.textContent = noteText;
+  noteEl.hidden = !noteText;
 
   const config = result?.config || {};
   const mode = {mention: "仅 @回复", all: "全部回复", probability: "概率回复", disabled: "关闭"};
