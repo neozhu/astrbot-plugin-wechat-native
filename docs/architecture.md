@@ -38,7 +38,7 @@
 
 * **撤回事件 `message.recalled`**。`process_native_event` 调用 `state.recall()` 写入撤回墓碑并将对应消息标为 `recalled`，同时从 `summary_cache.recall()` 中剔除该记录。随后遍历当前活跃的 `_events` 弱引用字典。若正在处理的事件本身被撤回，直接调用 `active.stop_event()` 并取消在途媒体下载任务。若正在处理的事件引用了这封被撤回的消息，则设置 `wechat_native_quote_invalidated = True`、终止事件、取消在途媒体下载任务并将 `queued` 状态标为 `no_reply`。
 * **新消息事件 `message.committed`**。由于 SSE 帧不包含消息正文，`process_native_event` 调用 `client.message(message_id)` 拉取完整消息并校验 `id`、`accountId` 与 `threadId`。随后通过 `_classify` 分类。准入条件要求满足 `origin == "live"`、`direction == "incoming"`、未被撤回、非机器人自身发送、时间戳偏差在 `-60s` 至 `+300s` 之间，且符合私聊或群聊白名单与触发模式。开启 `enable_media` 后，群聊 `mention` 模式要求媒体引用真正 @机器人。`all` 和 `probability` 也接收群内直发图片、语音及未 @ 的媒体引用。直发原生表情还需开启 `enable_stickers` 并有可读取的预览。
-* **格式转换与入队移交**。`convert_message`（[`event.py`](../event.py)）将原始字典转为 `AstrBotMessage`。当群消息明确 `@` 机器人时，即 `mentions.state == "known"` 且 `mentions.self is True`，正则会剥离正文前导的 `@昵称\u2005` 标签。同时在组件列表头部注入合成的 `At(qq=self_id)`：`all` 模式下对所有群消息注入，以便通过 AstrBot 核心的唤醒检查；`probability` 模式下只对真正 `@` 机器人的消息注入，其余消息不唤醒，交给 AstrBot 的主动回复概率处理。接着 `state.accept()` 在单个 SQLite 事务中检查 `recalls` 墓碑、写入 `messages` 状态并推进 `checkpoint` 游标。若是 `"text"` 消息则立即通过 `self.commit_event` 提交 `WeChatNativeEvent` 给 AstrBot。若是 `"media"` 消息则在 `_media_semaphore` 限流下异步调用 `client.fetch_image` 拉取并校验图片字节，再构造带顶层 `Image` 组件的事件提交给 AstrBot。
+* **格式转换与入队移交**。`convert_message`（[`event.py`](../event.py)）将原始字典转为 `AstrBotMessage`。当群消息明确 `@` 机器人时，即 `mentions.state == "known"` 且 `mentions.self is True`，正则会剥离正文前导的 `@昵称\u2005` 标签。`all` 模式在所有群消息的组件列表头部注入合成的 `At(qq=self_id)`，以通过 AstrBot 的唤醒检查。`probability` 模式只为真正 `@` 机器人的消息注入标记，其余消息交给 AstrBot 按该会话生效的唤醒词和主动回复设置处理。接着 `state.accept()` 在单个 SQLite 事务中检查 `recalls` 墓碑、写入 `messages` 状态并推进 `checkpoint` 游标。若是 `"text"` 消息则立即通过 `self.commit_event` 提交 `WeChatNativeEvent` 给 AstrBot。若是 `"media"` 消息则在 `_media_semaphore` 限流下异步调用 `client.fetch_image` 拉取并校验图片字节，再构造带顶层 `Image` 组件的事件提交给 AstrBot。
 
 ### 3. 出站发送管线与群聊摘要
 
@@ -100,7 +100,7 @@ sequenceDiagram
 ## Gotchas
 
 * **连接测试绝不能实例化 `WeChatNativeAdapter`**。`ConnectionView._robots` 直接从 `self.context.get_config()` 读取原始字典并临时创建 `NativeClient` 测试连接。如果实例化 `WeChatNativeAdapter`，会打开线上机器人的 `StateStore` 并触发 `StateStore.__init__` 的启动恢复逻辑，把正在排队处理的 `queued` 消息错误篡改为 `needs_review`。
-* **合成 `At(qq=self_id)` 与真实 `@` 的区分**。为了兼容 AstrBot 核心的群聊唤醒过滤，`convert_message` 会无条件向所有群消息注入 `At(qq=self_id)`。因此插件内部需要判断用户是否在微信里真正 `@` 了机器人时，例如 `summarize_group`，不能检查 `AstrBotMessage.message` 中的 `At` 组件，必须检查 `event.message_obj.raw_message.get("mentions")` 是否满足 `state == "known"` 且 `self is True`。
+* **合成 `At(qq=self_id)` 与真实 `@` 的区分**。`all` 模式会向所有群消息注入 `At(qq=self_id)` 以唤醒 AstrBot。插件内部需要确认微信里的真实 `@` 时（例如 `summarize_group`），使用 `event.message_obj.raw_message.get("mentions")` 检查 `state == "known"` 且 `self is True`。
 * **微信 `@` 标签的专用分隔符是 `U+2005`**。微信客户端生成的真实 `@昵称` 后方紧跟四分之一空格 `\u2005`，而非普通 ASCII 空格。`convert_message` 仅在 `mentions.self is True` 时按 `\u2005` 剥离前缀，普通手打的 `@名字 ` 不会被当成元数据剥离。
 * **多段发送的部分失败锁定**。如果一次回复包含多次 `send` 调用，当第一段成功变为 `replied` 而后续分段失败时，`StateStore.mark_message` 会将消息状态锁定为不可逆的 `partial`。一旦进入 `needs_review`、`failed` 或 `partial` 状态，后续任何针对该消息的 `send_chain` 调用都会抛出 `RuntimeError` 拒绝重发。
 * **流式输出被降级为单次拼接发送**。个人微信不支持流式编辑。`WeChatNativeEvent.send_streaming` 会消费完整个异步生成器，将所有分段拼接为一个完整 `MessageChain` 后调用一次 `self.send(chain)`。

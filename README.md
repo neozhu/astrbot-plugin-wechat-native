@@ -121,11 +121,16 @@ Native Token 需要目标账号的 **read + send + media** 权限。本文 Compo
 | `gif_sticker_compression` | `auto` | 超出表情通道限制的 GIF 如何压缩：`auto` 按源图参数直接选档，缩小画面、抽帧与减色；`conservative` 只缩小和减色、不抽帧；`none` 不压缩 |
 | `enable_stickers` | `false` | 开启原生表情读取、查找与发送及管理员私聊 `/表情包同步` 指令；视觉读取还需 `enable_media` |
 | `allowed_users` | `[]` | 私聊 senderId 白名单；空列表允许所有人，不限制群成员 |
-| `group_reply_mode` | `mention` | `mention`：真正 @机器人。`all`：支持的群文本和媒体进入 AstrBot 并唤醒。`probability`：同样交付，适配器只为真实 @ 添加唤醒标记，其余由 AstrBot 的唤醒与主动回复设置处理。`disabled`：关闭群聊 |
+| `group_reply_mode` | `mention` | `mention` 要求真正 @ 机器人。`all` 会交付支持的群消息并唤醒。`probability` 显示为「由 AstrBot 判断是否回复」，支持真实 @ 和群会话生效的唤醒词与主动回复设置。`disabled` 关闭群聊 |
 | `group_reply_style` | `mention` | 群聊回复方式：`mention` @触发者；`quote` 引用触发消息；`plain` 直接发送 |
 | `enable_group_red_packet_reply` | `false` | 群红包自动暖场。在允许回复的群里，无需 @，同群 30 秒内最多回复一次 |
 | `allowed_groups` | `[]` | 群 threadId 白名单，通常以 `@chatroom` 结尾；空列表允许所有群 |
 | `unique_session` | `true` | 同群不同成员独立会话；关闭后同群共享会话 |
+
+要在群里用唤醒词，将 **群聊触发模式** 设为 **由 AstrBot 判断是否回复**。
+在该群会话使用的 AstrBot 配置文件中，进入 **平台与消息 → 基本 → 唤醒词** 并添加 `kafka`，
+然后在群里发送 `kafka你好` 即可唤醒。无需 @ 机器人或启用主动回复。
+如果该会话单独覆盖了唤醒词，以会话设置为准。 [AstrBot 会话配置映射](https://docs.astrbot.app/use/custom-rules.html)
 
 用户 ID 和群 ID 可用 Native 的 `wx contacts find 名字`、`wx chats list` 查询。
 开启 `enable_media` 后，`all` 和 `probability` 会交付群内直发图片、语音和支持的媒体引用。直发原生表情还需开启 `enable_stickers`，并有可读取的预览。

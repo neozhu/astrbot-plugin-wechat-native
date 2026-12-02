@@ -187,11 +187,12 @@ CONFIG_METADATA = {
         "type": "string",
         "description": "群聊触发模式",
         "options": ["mention", "all", "probability", "disabled"],
-        "labels": ["仅 @", "全部回复", "概率回复", "关闭"],
+        "labels": ["仅 @", "全部回复", "由 AstrBot 判断是否回复", "关闭"],
         "hint": (
-            "mention：明确 @自己。all：支持的文本与媒体都交给 AstrBot 并唤醒。"
-            "probability：支持的文本与媒体都交给 AstrBot，真实 @ 添加唤醒标记，"
-            "其余由 AstrBot 的唤醒与主动回复设置处理。disabled：关闭群聊。"
+            "「仅 @」要求真正 @ 机器人。「全部回复」会交付支持的群消息并唤醒。"
+            "「由 AstrBot 判断是否回复」会交付支持的文本与媒体，真实 @ 可唤醒，"
+            "其余消息按该群会话生效的 AstrBot 唤醒词和主动回复设置处理。"
+            "「关闭」停用群聊。"
         ),
     },
     "group_reply_style": {

@@ -209,10 +209,9 @@ def convert_message(
         text = DEFAULT_PDF_PROMPT
     result.message_str = text
     result.message = []
-    # "all" mode injects a policy wake marker for every group message. Other
-    # modes only inject it for real mentions, so non-@ messages reach AstrBot
-    # without is_at_or_wake_command and can go through its proactive reply
-    # probability instead of being treated as an explicit wake.
+    # "all" adds a wake marker to every group message. In "probability",
+    # AstrBot applies the session's wake prefixes and proactive reply settings
+    # to messages without a real mention.
     if group and (mentioned or getattr(config, "group_reply_mode", "mention") == "all"):
         result.message.append(At(qq=self_id))
     quote = raw.get("quote")

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1 — 2026-12-02
+
+- Rename the group trigger option for `probability` to clarify that AstrBot applies the group's effective wake prefixes and proactive reply settings. Document the setup and verify prefix matching against AstrBot's wake stage. (#32)
+
 ## 0.4.0 — 2026-12-02
 
 - Adapt to AstrBot v4.30.0. Declare the connection panel as a standalone plugin view, set the marketplace category to Platform Adapters, and add project links and contributors.
