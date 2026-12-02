@@ -270,3 +270,198 @@ async def test_panel_empty_wrong_robot_and_invalid_config_are_safe(tmp_path, mon
     assert (await api(context, "panel", "bot_id=other"))["reason"]
     context._config["platform"][0]["server_url"] = "invalid"
     assert (await api(context, "panel", "bot_id=native-1"))["reason"]
+
+
+async def test_panel_token_attribution_and_name_resolution_with_cache(serve, tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    from astrbot.api.star import StarTools
+    from astrbot.core.db.po import ChatRequestStat, UmoAlias
+    from astrbot.core.db.sqlite import SQLiteDatabase
+
+    state_module = module("state")
+    event_module = module("event")
+    monkeypatch.setattr(StarTools, "get_data_dir", lambda _: tmp_path)
+
+    native_calls = []
+
+    async def handler(req):
+        native_calls.append((req.method, req.path))
+        if req.path == "/v1/accounts/acct-1/groups/g2@chatroom":
+            return web.json_response(
+                {
+                    "roomId": "g2@chatroom",
+                    "accountId": "acct-1",
+                    "displayName": "产品研发群",
+                }
+            )
+        if req.path == "/v1/accounts/acct-1/contacts":
+            return web.json_response(
+                {
+                    "items": [
+                        {
+                            "id": "wxid_bob",
+                            "username": "wxid_bob",
+                            "accountId": "acct-1",
+                            "relation": "friend",
+                            "displayName": "鲍勃备注",
+                        }
+                    ],
+                    "nextCursor": None,
+                }
+            )
+        return web.Response(status=404)
+
+    url = await serve(handler)
+    robot = saved_robot(
+        url,
+        account_id="acct-1",
+        allowed_groups=["g1@chatroom"],
+        unique_session=True,
+    )
+    _, context = plugin([robot])
+    db = SQLiteDatabase(str(tmp_path / "astrbot.db"))
+    await db.initialize()
+    context._db = db
+
+    class FakeStar:
+        def __init__(self, plugin_id, name, display_name):
+            self.plugin_id = plugin_id
+            self.name = name
+            self.display_name = display_name
+
+    context.get_all_stars = lambda: [
+        FakeStar("author/weather", "weather", "天气插件"),
+    ]
+
+    path = state_module.state_path(tmp_path, url + "/v1", "acct-1", "native-1")
+    state = state_module.StateStore(path)
+    try:
+        state.accept("1", "m1", "g1@chatroom", "s1", "replied")
+        state.accept("2", "m2", "g2@chatroom", "s2", "ignored")
+        state.accept("3", "m3", "wxid_bob", "s3", "replied")
+
+        now_utc = datetime.now(UTC).replace(tzinfo=None)
+        g1_sid = event_module.session_id("acct-1", "g1@chatroom", "wxid_u1")
+        g1_umo_user = f"native-1:GroupMessage:{g1_sid}"
+        g1_umo_base = f"native-1:GroupMessage:{event_module.session_id('acct-1', 'g1@chatroom')}"
+        bob_umo = f"native-1:FriendMessage:{event_module.session_id('acct-1', 'wxid_bob')}"
+        other_bot_umo = f"native-2:FriendMessage:{event_module.session_id('acct-1', 'wxid_bob')}"
+        other_acct_sid = event_module.session_id("acct-other", "wxid_bob")
+        other_acct_umo = f"native-1:FriendMessage:{other_acct_sid}"
+
+        async with db.get_db() as session, session.begin():
+            session.add_all(
+                [
+                    UmoAlias(
+                        umo=g1_umo_base,
+                        creator_sender_id="admin",
+                        auto_name="g1@chatroom",
+                        user_alias="核心测试群",
+                    ),
+                    UmoAlias(
+                        umo=g1_umo_user,
+                        creator_sender_id="wxid_u1",
+                        auto_name="林工",
+                        user_alias="",
+                    ),
+                    ChatRequestStat(
+                        created_at=now_utc,
+                        provider_id="p1",
+                        provider_model="m",
+                        umo=g1_umo_user,
+                        plugin_id=None,
+                        status="completed",
+                        token_input_other=600,
+                        token_input_cached=400,
+                        token_output=200,
+                        duration=0.5,
+                    ),
+                    ChatRequestStat(
+                        created_at=now_utc,
+                        provider_id="p1",
+                        provider_model="m",
+                        umo=g1_umo_base,
+                        plugin_id="neozhu/astrbot_plugin_wechat_native",
+                        status="completed",
+                        token_input_other=300,
+                        token_input_cached=0,
+                        token_output=100,
+                        duration=0.4,
+                    ),
+                    ChatRequestStat(
+                        created_at=now_utc,
+                        provider_id="p1",
+                        provider_model="m",
+                        umo=bob_umo,
+                        plugin_id="author/weather",
+                        status="completed",
+                        token_input_other=150,
+                        token_input_cached=50,
+                        token_output=50,
+                        duration=0.2,
+                    ),
+                    # Cross-bot and cross-account rows MUST be excluded.
+                    ChatRequestStat(
+                        created_at=now_utc,
+                        provider_id="p1",
+                        provider_model="m",
+                        umo=other_bot_umo,
+                        plugin_id=None,
+                        status="completed",
+                        token_input_other=99999,
+                        token_input_cached=0,
+                        token_output=1,
+                        duration=0.1,
+                    ),
+                    ChatRequestStat(
+                        created_at=now_utc,
+                        provider_id="p1",
+                        provider_model="m",
+                        umo=other_acct_umo,
+                        plugin_id=None,
+                        status="completed",
+                        token_input_other=88888,
+                        token_input_cached=0,
+                        token_output=1,
+                        duration=0.1,
+                    ),
+                ]
+            )
+
+        res1 = await api(context, "panel", "bot_id=native-1&days=1")
+        tokens = res1["tokens"]
+        assert tokens["available"] is True
+        assert tokens["range_days"] == 1
+        assert tokens["total_tokens"] == 1850
+        assert tokens["calls"] == 3
+        assert tokens["by_scene"] == {
+            "group": {"tokens": 1600, "calls": 2},
+            "private": {"tokens": 250, "calls": 1},
+        }
+        assert [p["label"] for p in tokens["by_plugin"]] == [
+            "主对话 Agent",
+            "WeChat Native 内置能力",
+            "天气插件",
+        ]
+
+        threads = {t["thread"]: t for t in res1["statistics"]["threads"]}
+        assert threads["g1@chatroom"]["name"] == "核心测试群"
+        assert threads["g1@chatroom"]["whitelisted"] is True
+        assert threads["g1@chatroom"]["tokens"] == 1600
+        assert threads["g1@chatroom"]["sessions"][0]["label"] == "林工"
+        assert threads["g2@chatroom"]["name"] == "产品研发群"
+        assert threads["wxid_bob"]["name"] == "鲍勃备注"
+        assert threads["wxid_bob"]["tokens"] == 250
+
+        calls_after_first = list(native_calls)
+        assert ("GET", "/v1/accounts/acct-1/groups/g2@chatroom") in calls_after_first
+        assert ("GET", "/v1/accounts/acct-1/contacts") in calls_after_first
+
+        # Second call within TTL must reuse in-memory name cache (no repeat HTTP calls).
+        await api(context, "panel", "bot_id=native-1&days=7")
+        assert native_calls == calls_after_first
+        assert "synthetic-view-token" not in json.dumps(res1)
+    finally:
+        state.close()
+        await db.engine.dispose()

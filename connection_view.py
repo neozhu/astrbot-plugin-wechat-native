@@ -8,6 +8,12 @@ from astrbot.api.web import json_response, request
 from .config import PLUGIN_ID, NativeConfig
 from .connection_probe import probe_connection, saved_robots
 from .login_session import LoginError
+from .panel_analytics import (
+    ThreadNameCache,
+    merge_panel_data,
+    read_token_usage,
+    resolve_thread_names,
+)
 from .state import read_statistics, state_path
 
 
@@ -29,6 +35,7 @@ class ConnectionView:
     def __init__(self, context, login_sessions=None):
         self.context = context
         self.login_sessions = login_sessions
+        self._name_cache = ThreadNameCache()
 
     def _robots(self):
         # Read saved settings, including disabled/unstartable robots. Never use
@@ -47,13 +54,48 @@ class ConnectionView:
             config = NativeConfig.from_dict(robot)
         except (TypeError, ValueError):
             return _json({"reason": "配置无效，请检查机器人配置"})
+        raw_days = request.query.get("days", "7")
+        range_days = int(raw_days) if raw_days in {"1", "7", "30"} else 7
         path = state_path(
             StarTools.get_data_dir(PLUGIN_ID), config.api_url, config.account_id, bot_id
         )
-        statistics = await asyncio.to_thread(read_statistics, path)
+        journal_stats, token_stats = await asyncio.gather(
+            asyncio.to_thread(read_statistics, path, range_days=range_days),
+            read_token_usage(
+                self.context, bot_id, config.account_id, range_days=range_days
+            ),
+        )
+        candidate_threads = list(
+            dict.fromkeys(
+                [
+                    *(item["thread"] for item in journal_stats.get("threads", [])),
+                    *token_stats.get("by_thread", {}).keys(),
+                ]
+            )
+        )
+        sub_umos: list[str] = []
+        for thread_entry in token_stats.get("by_thread", {}).values():
+            for umo in thread_entry.get("sessions", {}):
+                sub_umos.append(umo)
+                if len(sub_umos) >= 30:
+                    break
+            if len(sub_umos) >= 30:
+                break
+        thread_names, umo_names = await resolve_thread_names(
+            self.context,
+            config,
+            bot_id,
+            candidate_threads,
+            sub_umos,
+            self._name_cache,
+        )
+        statistics, tokens = merge_panel_data(
+            journal_stats, token_stats, config, thread_names, umo_names
+        )
         return _json(
             {
                 "statistics": statistics,
+                "tokens": tokens,
                 "config": {
                     **{
                         key: getattr(config, key)

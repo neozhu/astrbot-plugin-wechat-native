@@ -8,24 +8,85 @@ const chart = document.getElementById("daily-chart");
 const detail = document.getElementById("chart-detail");
 const number = new Intl.NumberFormat("zh-CN");
 const chartHint = "将指针移到柱形上或用 Tab 查看每日数量";
+
+const loginPanel = document.getElementById("login-panel");
+const loginStatus = document.getElementById("login-status");
+const loginQr = document.getElementById("login-qr");
+const loginQrMeta = document.getElementById("login-qr-meta");
+const loginRetry = document.getElementById("login-retry");
+const loginSteps = [
+  document.getElementById("login-step-1"),
+  document.getElementById("login-step-2"),
+  document.getElementById("login-step-3"),
+];
+
+const rangeButtons = Array.from(document.querySelectorAll("#range-picker button"));
+const filterButtons = Array.from(document.querySelectorAll("#thread-filters button"));
+const sortButtons = Array.from(document.querySelectorAll("#thread-sorts button"));
+const breakdownButtons = Array.from(document.querySelectorAll("#breakdown-tabs button"));
+const privacyButton = document.getElementById("toggle-privacy");
+const expandThreadsButton = document.getElementById("threads-expand");
+
+const loginEntries = new Map();
 let checking = false;
 let botsLoaded = false;
 let chartDays = [];
 let viewRevision = 0;
-const loginPanel = document.getElementById("login-panel");
-const loginStatus = document.getElementById("login-status");
-const loginQr = document.getElementById("login-qr");
-const loginRetry = document.getElementById("login-retry");
-const loginEntries = new Map();
+
+let selectedDays = 7;
+let threadFilter = "all";
+let threadSort = "received";
+let breakdownMode = "plugin";
+let privacyMasked = false;
+let showAllThreads = false;
+const expandedSessionThreads = new Set();
+let lastPanelResult = null;
+let lastPanelMessage = "";
+
+const RANGE_LABELS = {1: "今日", 7: "近 7 天", 30: "近 30 天"};
 
 function currentView(botId, revision) {
   return select.value === botId && revision === viewRevision;
+}
+
+function formatTokens(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "—";
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
+  return number.format(value);
+}
+
+function formatRelativeTime(epochSeconds, fallbackDay) {
+  if (typeof epochSeconds === "number" && Number.isFinite(epochSeconds) && epochSeconds > 0) {
+    const diff = Math.max(0, Math.floor(Date.now() / 1000 - epochSeconds));
+    if (diff < 60) return "刚刚";
+    if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+    if (typeof fallbackDay === "string" && fallbackDay.length >= 10) {
+      return fallbackDay.slice(5).replace("-", "/");
+    }
+    return `${Math.floor(diff / 86400)} 天前`;
+  }
+  if (typeof fallbackDay === "string" && fallbackDay.length >= 10) {
+    return fallbackDay.slice(5).replace("-", "/");
+  }
+  return "—";
+}
+
+function setLoginStep(step) {
+  for (const [index, el] of loginSteps.entries()) {
+    const n = index + 1;
+    el.classList.toggle("is-done", n < step);
+    el.classList.toggle("is-current", n === step);
+  }
 }
 
 function clearQr() {
   loginQr.hidden = true;
   loginQr.removeAttribute("src");
   delete loginQr.dataset.generation;
+  loginQrMeta.hidden = true;
+  loginQrMeta.textContent = "";
 }
 
 async function renderLogin(entry, result, botId, revision) {
@@ -56,6 +117,10 @@ async function renderLogin(entry, result, botId, revision) {
       && Number.isInteger(result.service_code)) {
     loginStatus.textContent += ` 微信服务：${result.service} (${result.service_code})`;
   }
+  if (entry.verify) setLoginStep(3);
+  else if (result.state === "awaiting_approval" || result.state === "authenticating") setLoginStep(2);
+  else setLoginStep(1);
+
   if (result.state !== "awaiting_scan" || result.qr_available !== true) {
     clearQr();
     return;
@@ -73,6 +138,8 @@ async function renderLogin(entry, result, botId, revision) {
   loginQr.src = qr.image;
   loginQr.dataset.generation = String(generation);
   loginQr.hidden = false;
+  loginQrMeta.textContent = `二维码代次 #${generation} · 有效`;
+  loginQrMeta.hidden = false;
 }
 
 function loginFailure(entry, botId, revision) {
@@ -81,6 +148,7 @@ function loginFailure(entry, botId, revision) {
   entry.error = true;
   entry.verify = false;
   clearQr();
+  setLoginStep(1);
   loginPanel.hidden = false;
   loginStatus.textContent = "登录请求失败，请检查管理员权限、Admin Token 与 Native 服务后重试。";
   loginRetry.hidden = false;
@@ -94,6 +162,7 @@ async function beginLogin(botId, revision, retry = false) {
   entry.terminal = entry.verify = false;
   entry.error = false;
   clearQr();
+  setLoginStep(1);
   loginPanel.hidden = false;
   loginStatus.textContent = "正在准备登录…";
   loginRetry.disabled = true;
@@ -162,6 +231,7 @@ function updateLogin(result, botId, revision) {
   if (entry) entry.allowed = result.health === "offline" && entry.verify;
   loginPanel.hidden = !entry?.allowed;
   if (entry?.allowed) {
+    setLoginStep(3);
     loginStatus.textContent = "登录已完成，等待微信连接上线…";
     loginRetry.hidden = true;
   }
@@ -186,6 +256,35 @@ function svgElement(name, attributes, text) {
   return element;
 }
 
+function buildSparkbars(values) {
+  const series = Array.isArray(values) && values.length ? values : [0, 0, 0, 0, 0, 0, 0];
+  const maxVal = Math.max(1, ...series);
+  const width = 74;
+  const height = 24;
+  const barW = 7;
+  const gap = 4;
+  const svg = svgElement("svg", {
+    viewBox: `0 0 ${width} ${height}`,
+    width: String(width),
+    height: String(height),
+    "aria-hidden": "true",
+    class: "spark-svg",
+  });
+  for (const [index, val] of series.slice(-7).entries()) {
+    const h = val > 0 ? Math.max(3, Math.round((val / maxVal) * (height - 2))) : 2;
+    const cls = index === series.length - 1 ? "spark-bar is-today" : "spark-bar";
+    svg.append(svgElement("rect", {
+      x: String(index * (barW + gap)),
+      y: String(height - h),
+      width: String(barW),
+      height: String(h),
+      rx: "1.5",
+      class: cls,
+    }));
+  }
+  return svg;
+}
+
 function renderChart() {
   const focusedDate = chart.contains(document.activeElement)
     ? document.activeElement.getAttribute("data-day") : null;
@@ -194,7 +293,7 @@ function renderChart() {
   const populated = chartDays.some(day => day.received !== null);
   document.getElementById("chart-empty").hidden = populated;
   if (!chartDays.length) return;
-  const width = Math.max(240, chart.clientWidth);
+  const width = Math.max(220, chart.clientWidth);
   const height = 180;
   const left = 34;
   const plotHeight = 140;
@@ -211,9 +310,16 @@ function renderChart() {
   }
   for (const [index, day] of chartDays.entries()) {
     const center = left + step * (index + 0.5);
+    const splitInfo = day._split;
+    const splitText = splitInfo && splitInfo.group_received !== null
+      ? ` · 群 ${number.format(splitInfo.group_received)} / 私 ${number.format(splitInfo.private_received)}`
+      : "";
+    const tokText = splitInfo && typeof splitInfo.tokens === "number" && splitInfo.tokens > 0
+      ? ` · Token ${formatTokens(splitInfo.tokens)}`
+      : "";
     const label = day.received === null
       ? `${day.date} · 未采集`
-      : `${day.date} · 接收 ${number.format(day.received)} · 已回复 ${number.format(day.replied)} · 失败 ${number.format(day.failed)} · 部分发送 ${number.format(day.partial)}`;
+      : `${day.date} · 接收 ${number.format(day.received)} · 已回复 ${number.format(day.replied)} · 失败 ${number.format(day.failed)} · 部分发送 ${number.format(day.partial)}${splitText}${tokText}`;
     const group = svgElement("g", {"data-day": day.date, tabindex: "0", role: "img", "aria-label": label});
     group.append(svgElement("title", {}, label));
     group.append(svgElement("rect", {x: center - step / 2 + 2, y: 4, width: step - 4, height: 148, rx: 4, class: "day-hit"}));
@@ -233,23 +339,438 @@ function renderChart() {
   focusedGroup?.focus({preventScroll: true});
 }
 
-function renderPanel(result, message = "") {
-  const stats = result?.statistics;
+function deriveSummary(stats) {
+  if (stats?.summary) return stats.summary;
+  const days = Array.isArray(stats?.days) ? stats.days : [];
+  const source = selectedDays === 1
+    ? (stats?.today ? [stats.today] : [])
+    : days.filter(d => d && d.received !== null);
+  const sum = key => source.reduce((acc, item) => acc + (Number(item?.[key]) || 0), 0);
+  return {
+    received: sum("received"),
+    replied: sum("replied"),
+    failed: sum("failed"),
+    partial: sum("partial"),
+    pending_review: Number.isInteger(stats?.pending_review) ? stats.pending_review : 0,
+    group_received: 0,
+    private_received: 0,
+    active_threads: Array.isArray(stats?.threads) ? stats.threads.length : null,
+    active_groups: null,
+    active_privates: null,
+  };
+}
+
+function renderMetrics(stats, tokens) {
   const available = stats?.available === true;
-  for (const [id, value] of [
-    ["today-received", stats?.today?.received],
-    ["today-replied", stats?.today?.replied],
-    ["today-failed", stats?.today?.failed],
-    ["pending-review", stats?.pending_review],
-  ]) {
-    document.getElementById(id).textContent = available && Number.isInteger(value) ? number.format(value) : "—";
+  const tokAvailable = tokens?.available === true;
+  document.getElementById("metric-range-badge").textContent = RANGE_LABELS[selectedDays] || "近 7 天";
+
+  const summary = available ? deriveSummary(stats) : null;
+  const activeThreads = document.getElementById("metric-active-threads");
+  const activeSplit = document.getElementById("metric-active-split");
+  const receivedEl = document.getElementById("metric-received");
+  const receivedSplit = document.getElementById("metric-received-split");
+  const groupShareEl = document.getElementById("metric-group-share");
+  const barGroup = document.getElementById("split-bar-group");
+  const barPrivate = document.getElementById("split-bar-private");
+  const repliedEl = document.getElementById("metric-replied");
+  const replyRateEl = document.getElementById("metric-reply-rate");
+  const healthBadge = document.getElementById("metric-health-badge");
+
+  if (!available || !summary) {
+    activeThreads.textContent = "—";
+    activeSplit.textContent = "";
+    receivedEl.textContent = "—";
+    receivedSplit.textContent = "";
+    groupShareEl.textContent = "—";
+    barGroup.style.width = "0%";
+    barPrivate.style.width = "0%";
+    repliedEl.textContent = "—";
+    replyRateEl.textContent = "";
+    healthBadge.className = "badge badge-neutral mono";
+    healthBadge.textContent = "—";
+  } else {
+    activeThreads.textContent = Number.isInteger(summary.active_threads) ? number.format(summary.active_threads) : "—";
+    activeSplit.textContent = Number.isInteger(summary.active_groups) && Number.isInteger(summary.active_privates)
+      ? `群聊 ${number.format(summary.active_groups)} · 私聊 ${number.format(summary.active_privates)}`
+      : "";
+
+    receivedEl.textContent = number.format(summary.received);
+    const hasSplit = (summary.group_received + summary.private_received) > 0;
+    if (hasSplit) {
+      const totalSplit = summary.group_received + summary.private_received;
+      const gPct = (summary.group_received / totalSplit) * 100;
+      const pPct = 100 - gPct;
+      groupShareEl.textContent = `群 ${gPct.toFixed(1)}%`;
+      receivedSplit.textContent = `群 ${number.format(summary.group_received)} · 私 ${number.format(summary.private_received)}`;
+      barGroup.style.width = `${gPct.toFixed(1)}%`;
+      barPrivate.style.width = `${pPct.toFixed(1)}%`;
+    } else {
+      groupShareEl.textContent = "总入站";
+      receivedSplit.textContent = "";
+      barGroup.style.width = summary.received > 0 ? "100%" : "0%";
+      barPrivate.style.width = "0%";
+    }
+
+    repliedEl.textContent = number.format(summary.replied);
+    const rate = summary.received > 0 ? ((summary.replied / summary.received) * 100).toFixed(1) : "0.0";
+    replyRateEl.textContent = `互动率 ${rate}%`;
+
+    const pending = summary.pending_review || 0;
+    const failed = summary.failed || 0;
+    if (failed > 0) {
+      healthBadge.className = "badge badge-danger mono";
+      healthBadge.textContent = `${number.format(pending)} 待核对 · ${number.format(failed)} 失败`;
+    } else if (pending > 0) {
+      healthBadge.className = "badge badge-amber mono";
+      healthBadge.textContent = `${number.format(pending)} 待核对 · 0 失败`;
+    } else {
+      healthBadge.className = "badge badge-neutral mono";
+      healthBadge.textContent = "0 异常";
+    }
   }
-  chartDays = available ? stats.days : [];
+
+  const tokensEl = document.getElementById("metric-tokens");
+  const tokenCallsEl = document.getElementById("metric-token-calls");
+  const cacheBadge = document.getElementById("metric-cache-badge");
+  const tokenIo = document.getElementById("metric-token-io");
+  if (!tokAvailable) {
+    tokensEl.textContent = "—";
+    tokenCallsEl.textContent = "";
+    cacheBadge.textContent = "待接入";
+    tokenIo.textContent = "暂无 AstrBot Token 记录";
+  } else {
+    tokensEl.textContent = formatTokens(tokens.total_tokens);
+    tokenCallsEl.textContent = `${number.format(tokens.calls)} 次调用`;
+    cacheBadge.textContent = typeof tokens.cache_hit_rate === "number"
+      ? `缓存 ${(tokens.cache_hit_rate * 100).toFixed(0)}%`
+      : "无缓存";
+    tokenIo.textContent = `输入 ${formatTokens(tokens.input_tokens)} · 输出 ${formatTokens(tokens.output_tokens)}`;
+  }
+}
+
+function renderThreads(stats, tokens) {
+  const body = document.getElementById("threads-body");
+  const empty = document.getElementById("threads-empty");
+  const summaryEl = document.getElementById("threads-summary");
+  body.replaceChildren();
+
+  const rawThreads = stats?.available === true && Array.isArray(stats.threads) ? stats.threads : [];
+  const counts = {
+    all: rawThreads.length,
+    group: rawThreads.filter(t => t.kind === "group").length,
+    private: rawThreads.filter(t => t.kind === "private").length,
+  };
+  for (const btn of filterButtons) {
+    const key = btn.dataset.filter;
+    const base = {all: "全部", group: "群聊", private: "私聊"}[key];
+    btn.textContent = `${base} ${number.format(counts[key] || 0)}`;
+    const active = key === threadFilter;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  }
+  for (const btn of sortButtons) {
+    const active = btn.dataset.sort === threadSort;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  }
+
+  let filtered = threadFilter === "all"
+    ? [...rawThreads]
+    : rawThreads.filter(t => t.kind === threadFilter);
+
+  filtered.sort((a, b) => {
+    if (threadSort === "replied") return (b.replied - a.replied) || (b.received - a.received);
+    if (threadSort === "tokens") return ((b.tokens || 0) - (a.tokens || 0)) || (b.received - a.received);
+    if (threadSort === "recent") return ((b.last_active_at || 0) - (a.last_active_at || 0)) || (b.received - a.received);
+    return (b.received - a.received) || ((b.tokens || 0) - (a.tokens || 0));
+  });
+
+  if (!filtered.length) {
+    empty.hidden = false;
+    expandThreadsButton.hidden = true;
+    summaryEl.textContent = stats?.available === true ? "当前筛选暂无活跃会话" : "等待统计数据…";
+    return;
+  }
+
+  empty.hidden = true;
+  const maxVisible = showAllThreads ? filtered.length : 8;
+  const visible = filtered.slice(0, maxVisible);
+  const maxHeat = Math.max(1, ...rawThreads.map(t => Math.max(t.received || 0, t.replied || 0)));
+  const totalTokens = tokens?.available && tokens.total_tokens > 0 ? tokens.total_tokens : 0;
+
+  let groupIndex = 0;
+  let privateIndex = 0;
+  for (const item of visible) {
+    const isGroup = item.kind === "group";
+    if (isGroup) groupIndex += 1;
+    else privateIndex += 1;
+
+    const tr = document.createElement("tr");
+    const th = document.createElement("th");
+    th.scope = "row";
+    const cell = document.createElement("div");
+    cell.className = "chat-cell";
+
+    const nameRow = document.createElement("div");
+    nameRow.className = "chat-name-row";
+    const typeTag = document.createElement("span");
+    typeTag.className = `type-tag ${isGroup ? "type-group" : "type-private"}`;
+    typeTag.textContent = isGroup ? "群聊" : "私聊";
+
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "chat-name truncate";
+    if (privacyMasked) {
+      nameSpan.textContent = isGroup ? `群聊 #${groupIndex}` : `私聊 #${privateIndex}`;
+    } else {
+      nameSpan.textContent = item.name || item.short_id || item.thread;
+    }
+    nameRow.append(typeTag, nameSpan);
+
+    const idRow = document.createElement("div");
+    idRow.className = "chat-id-row";
+    const idText = document.createElement("span");
+    idText.className = "mono truncate";
+    idText.textContent = privacyMasked ? (isGroup ? "***@chatroom" : "wxid_***") : (item.short_id || item.thread);
+    idRow.append(idText);
+
+    if (item.whitelisted) {
+      const chip = document.createElement("span");
+      chip.className = "flag-chip";
+      chip.textContent = "白名单";
+      idRow.append(chip);
+    }
+
+    const sessions = Array.isArray(item.sessions) ? item.sessions : [];
+    const hasSubSessions = isGroup && sessions.length > 0;
+    const isExpanded = expandedSessionThreads.has(item.thread);
+    if (hasSubSessions) {
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "session-toggle";
+      toggleBtn.setAttribute("aria-expanded", String(isExpanded));
+      toggleBtn.textContent = isExpanded ? `收起会话 (${sessions.length})` : `${sessions.length} 独立会话`;
+      toggleBtn.addEventListener("click", () => {
+        if (expandedSessionThreads.has(item.thread)) expandedSessionThreads.delete(item.thread);
+        else expandedSessionThreads.add(item.thread);
+        renderThreads(stats, tokens);
+      });
+      idRow.append(toggleBtn);
+    }
+
+    cell.append(nameRow, idRow);
+    th.append(cell);
+
+    // Activity cell
+    const tdAct = document.createElement("td");
+    const actCell = document.createElement("div");
+    actCell.className = "activity-cell";
+    const actNums = document.createElement("div");
+    actNums.className = "activity-nums mono";
+    const recSpan = document.createElement("span");
+    const strongNum = document.createElement("span");
+    strongNum.className = "strong";
+    strongNum.textContent = number.format(item.received || 0);
+    recSpan.append(strongNum, " 条消息");
+    const repSpan = document.createElement("span");
+    repSpan.className = "reply-meta";
+    const pct = item.received > 0 ? ((item.replied / item.received) * 100).toFixed(1) : "0.0";
+    repSpan.textContent = `${number.format(item.replied || 0)} 回复 · ${pct}%`;
+    actNums.append(recSpan, repSpan);
+
+    const track = document.createElement("div");
+    track.className = "dual-track";
+    track.setAttribute("aria-hidden", "true");
+    const incBar = document.createElement("span");
+    incBar.className = "dual-incoming";
+    incBar.style.width = `${Math.min(100, Math.round(((item.received || 0) / maxHeat) * 100))}%`;
+    const repBar = document.createElement("span");
+    repBar.className = "dual-replied";
+    const repW = item.replied > 0 ? Math.max(3, Math.round((item.replied / maxHeat) * 100)) : 0;
+    repBar.style.width = `${Math.min(100, repW)}%`;
+    track.append(incBar, repBar);
+    actCell.append(actNums, track);
+    tdAct.append(actCell);
+
+    // Sparkline cell
+    const tdSpark = document.createElement("td");
+    tdSpark.append(buildSparkbars(item.spark));
+
+    // Tokens cell
+    const tdTok = document.createElement("td");
+    const tokCell = document.createElement("div");
+    tokCell.className = "token-cell mono";
+    const tokMain = document.createElement("span");
+    tokMain.className = "token-main";
+    tokMain.textContent = item.tokens > 0 ? formatTokens(item.tokens) : "—";
+    const tokShare = document.createElement("span");
+    tokShare.className = "token-share";
+    tokShare.textContent = item.tokens > 0 && totalTokens > 0
+      ? `${((item.tokens / totalTokens) * 100).toFixed(1)}%`
+      : (item.calls > 0 ? `${number.format(item.calls)} 次` : "—");
+    tokCell.append(tokMain, tokShare);
+    tdTok.append(tokCell);
+
+    // Last active & status cell
+    const tdTime = document.createElement("td");
+    const timeCell = document.createElement("div");
+    timeCell.className = "active-time-cell";
+    const timeText = document.createElement("span");
+    timeText.className = "mono";
+    timeText.textContent = formatRelativeTime(item.last_active_at, item.last_active_day);
+    timeCell.append(timeText);
+    if ((item.pending_review || 0) > 0) {
+      const warn = document.createElement("span");
+      warn.className = "badge badge-amber mono";
+      warn.textContent = `${number.format(item.pending_review)} 待核对`;
+      timeCell.append(warn);
+    } else if ((item.failed || 0) > 0) {
+      const err = document.createElement("span");
+      err.className = "badge badge-danger mono";
+      err.textContent = `${number.format(item.failed)} 失败`;
+      timeCell.append(err);
+    }
+    tdTime.append(timeCell);
+
+    tr.append(th, tdAct, tdSpark, tdTok, tdTime);
+    body.append(tr);
+
+    if (hasSubSessions && isExpanded) {
+      const subTr = document.createElement("tr");
+      subTr.className = "sub-session-row";
+      const subTd = document.createElement("td");
+      subTd.colSpan = 5;
+      const inner = document.createElement("div");
+      inner.className = "sub-session-inner";
+      const label = document.createElement("span");
+      label.textContent = "↳ 群内独立会话 (UMO) 消耗：";
+      const pills = document.createElement("div");
+      pills.className = "sub-session-pills mono";
+      for (const [sIdx, sess] of sessions.entries()) {
+        const chip = document.createElement("span");
+        chip.className = "sub-session-chip";
+        const sName = privacyMasked ? `成员 #${sIdx + 1}` : (sess.label || sess.short_id || `成员 #${sIdx + 1}`);
+        chip.textContent = `${sName} · ${formatTokens(sess.tokens)} (${number.format(sess.calls)} 次)`;
+        pills.append(chip);
+      }
+      inner.append(label, pills);
+      subTd.append(inner);
+      subTr.append(subTd);
+      body.append(subTr);
+    }
+  }
+
+  summaryEl.textContent = `显示 ${number.format(visible.length)} / 共 ${number.format(filtered.length)} 个对话`;
+  if (filtered.length > 8) {
+    expandThreadsButton.hidden = false;
+    expandThreadsButton.textContent = showAllThreads ? "收起列表" : `查看全部 (${number.format(filtered.length)})`;
+  } else {
+    expandThreadsButton.hidden = true;
+  }
+}
+
+function renderBreakdown(tokens) {
+  const container = document.getElementById("breakdown-list");
+  const empty = document.getElementById("breakdown-empty");
+  container.replaceChildren();
+
+  for (const btn of breakdownButtons) {
+    const active = btn.dataset.breakdown === breakdownMode;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  }
+
+  if (!tokens?.available || (tokens.calls || 0) === 0) {
+    empty.hidden = false;
+    return;
+  }
+
+  const total = Math.max(1, tokens.total_tokens || 0);
+  const items = [];
+  if (breakdownMode === "scene") {
+    const group = tokens.by_scene?.group || {tokens: 0, calls: 0};
+    const priv = tokens.by_scene?.private || {tokens: 0, calls: 0};
+    items.push(
+      {label: "群聊场景", tokens: group.tokens, meta: `${number.format(group.calls)} 次模型调用`, cls: ""},
+      {label: "私聊场景", tokens: priv.tokens, meta: `${number.format(priv.calls)} 次模型调用`, cls: "is-secondary"},
+    );
+  } else {
+    for (const [idx, p] of (tokens.by_plugin || []).entries()) {
+      items.push({
+        label: p.label || p.plugin_id,
+        tokens: p.tokens || 0,
+        meta: `群聊 ${number.format(p.group_calls || 0)} 次 · 私聊 ${number.format(p.private_calls || 0)} 次`,
+        cls: idx === 0 ? "" : idx < 3 ? "is-secondary" : "is-muted",
+      });
+    }
+  }
+
+  if (!items.length) {
+    empty.hidden = false;
+    return;
+  }
+  empty.hidden = true;
+
+  for (const item of items) {
+    const pct = total > 0 ? (item.tokens / total) * 100 : 0;
+    const row = document.createElement("div");
+    row.className = "plugin-item";
+
+    const top = document.createElement("div");
+    top.className = "plugin-top";
+    const name = document.createElement("span");
+    name.className = "plugin-name truncate";
+    name.textContent = item.label;
+    const val = document.createElement("span");
+    val.className = "plugin-tokens mono";
+    val.textContent = formatTokens(item.tokens);
+    top.append(name, val);
+
+    const barBg = document.createElement("div");
+    barBg.className = "plugin-bar-bg";
+    const barFill = document.createElement("div");
+    barFill.className = `plugin-bar-fill ${item.cls}`.trim();
+    barFill.style.width = `${Math.min(100, pct).toFixed(1)}%`;
+    barBg.append(barFill);
+
+    const meta = document.createElement("div");
+    meta.className = "plugin-meta mono";
+    const leftMeta = document.createElement("span");
+    leftMeta.textContent = item.meta;
+    const rightMeta = document.createElement("span");
+    rightMeta.textContent = `${pct.toFixed(1)}%`;
+    meta.append(leftMeta, rightMeta);
+
+    row.append(top, barBg, meta);
+    container.append(row);
+  }
+}
+
+function renderPanel(result, message = "") {
+  lastPanelResult = result;
+  lastPanelMessage = message;
+
+  const stats = result?.statistics;
+  const tokens = result?.tokens;
+  const available = stats?.available === true;
+
+  renderMetrics(stats, tokens);
+  renderThreads(stats, tokens);
+  renderBreakdown(tokens);
+
+  const splitByDate = new Map(
+    (Array.isArray(stats?.daily_split) ? stats.daily_split : []).map(item => [item.date, item]),
+  );
+  chartDays = available
+    ? (stats.days || []).map(day => ({...day, _split: splitByDate.get(day.date) || null}))
+    : [];
   detail.textContent = chartHint;
   renderChart();
+
   document.getElementById("panel-note").textContent = message || (available
-    ? `按消息接收日汇总当前状态 · 时区 ${stats.timezone} · 开始采集 ${stats.since.slice(0, 16).replace("T", " ")} · 首日可能不足全天`
+    ? `按消息接收日汇总 · 时区 ${stats.timezone} · 开始采集 ${stats.since.slice(0, 16).replace("T", " ")} · 首日可能不足全天`
     : "暂无统计，请先启动升级后的机器人。已采集数据会在重启后保留。");
+
   const config = result?.config || {};
   const mode = {mention: "仅 @回复", all: "全部回复", probability: "概率回复", disabled: "关闭"};
   const fields = [
@@ -260,13 +781,18 @@ function renderPanel(result, message = "") {
     ["私聊白名单", "allowed_users"], ["群聊白名单", "allowed_groups"],
   ];
   const content = document.getElementById("config-content");
+  const chips = document.getElementById("config-chips");
   content.replaceChildren();
+  chips.replaceChildren();
+
+  const summaryKeys = new Set(["enable_private_reply", "group_reply_mode", "enable_media", "unique_session"]);
   for (const [label, key] of fields) {
     const value = config[key];
     let text = "—";
     if (typeof value === "boolean") text = value ? "开启" : "关闭";
     else if (key === "group_reply_mode") text = mode[value] || "—";
     else if (Number.isInteger(value)) text = value === 0 ? "不限" : `${value} ${key === "allowed_users" ? "人" : "个群"}`;
+
     const row = document.createElement("div");
     const term = document.createElement("dt");
     const description = document.createElement("dd");
@@ -274,12 +800,20 @@ function renderPanel(result, message = "") {
     description.textContent = text;
     row.append(term, description);
     content.append(row);
+
+    if (summaryKeys.has(key) && text !== "—") {
+      const chip = document.createElement("span");
+      chip.className = "config-chip";
+      chip.textContent = `${label}：${text}`;
+      chips.append(chip);
+    }
   }
 }
 
 async function loadPanel(botId, revision) {
   try {
-    const result = await bridge.apiGet("connection/panel", {bot_id: botId});
+    const params = selectedDays === 7 ? {bot_id: botId} : {bot_id: botId, days: selectedDays};
+    const result = await bridge.apiGet("connection/panel", params);
     if (!currentView(botId, revision)) return;
     renderPanel(result, result.reason || result.statistics?.reason || "");
   } catch {
@@ -344,10 +878,60 @@ async function checkConnection({background = false} = {}) {
   }
 }
 
+for (const btn of rangeButtons) {
+  btn.addEventListener("click", () => {
+    const days = Number(btn.dataset.days);
+    if (![1, 7, 30].includes(days) || days === selectedDays) return;
+    selectedDays = days;
+    for (const b of rangeButtons) {
+      const active = Number(b.dataset.days) === selectedDays;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-pressed", String(active));
+    }
+    if (select.value) void loadPanel(select.value, viewRevision);
+  });
+}
+
+for (const btn of filterButtons) {
+  btn.addEventListener("click", () => {
+    threadFilter = btn.dataset.filter;
+    showAllThreads = false;
+    if (lastPanelResult) renderPanel(lastPanelResult, lastPanelMessage);
+  });
+}
+
+for (const btn of sortButtons) {
+  btn.addEventListener("click", () => {
+    threadSort = btn.dataset.sort;
+    if (lastPanelResult) renderPanel(lastPanelResult, lastPanelMessage);
+  });
+}
+
+for (const btn of breakdownButtons) {
+  btn.addEventListener("click", () => {
+    breakdownMode = btn.dataset.breakdown;
+    if (lastPanelResult) renderPanel(lastPanelResult, lastPanelMessage);
+  });
+}
+
+privacyButton.addEventListener("click", () => {
+  privacyMasked = !privacyMasked;
+  privacyButton.setAttribute("aria-pressed", String(privacyMasked));
+  privacyButton.querySelector("span").textContent = privacyMasked ? "显示昵称" : "隐藏昵称";
+  if (lastPanelResult) renderPanel(lastPanelResult, lastPanelMessage);
+});
+
+expandThreadsButton.addEventListener("click", () => {
+  showAllThreads = !showAllThreads;
+  if (lastPanelResult) renderPanel(lastPanelResult, lastPanelMessage);
+});
+
 button.addEventListener("click", checkConnection);
 select.addEventListener("change", () => {
   viewRevision++;
   clearQr();
+  expandedSessionThreads.clear();
+  showAllThreads = false;
   loginPanel.hidden = true;
   renderPanel(null, "统计加载中…");
   checkConnection();

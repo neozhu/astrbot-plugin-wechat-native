@@ -109,7 +109,7 @@ def test_four_states_single_automatic_check_and_manual_retry(page):
     expect(page.get_by_role("button", name="刷新")).to_be_disabled()
     complete(page, {"state": "connected", "wechat_online": True, "reason": ""})
     expect(page.locator("#connection-status")).to_have_text("已连接")
-    expect(page.locator("#connection-status")).to_have_css("color", "rgb(21, 128, 61)")
+    expect(page.locator("#connection-status")).to_have_css("color", "rgb(37, 99, 235)")
     expect(page.locator("#wechat-status")).to_have_text("在线")
     expect(page.locator("#failure-reason")).to_be_hidden()
     expect(page.locator("#robot-picker")).to_be_hidden()
@@ -125,7 +125,7 @@ def test_four_states_single_automatic_check_and_manual_retry(page):
         page, {"state": "failed", "wechat_online": None, "reason": "Native Token 无效或已过期"}, 1
     )
     expect(page.locator("#connection-status")).to_have_text("连接失败")
-    expect(page.locator("#connection-status")).to_have_css("color", "rgb(185, 28, 28)")
+    expect(page.locator("#connection-status")).to_have_css("color", "rgb(220, 38, 38)")
     expect(page.locator("#wechat-status")).to_have_text("未检测")
     expect(page.locator("#failure-reason")).to_have_text("Native Token 无效或已过期")
     expect(page.get_by_role("button", name="刷新")).to_be_enabled()
@@ -341,7 +341,7 @@ def test_native_connected_and_wechat_offline_are_shown_separately(page, reason):
     start_check(page)
     complete(page, {"state": "connected", "wechat_online": False, "reason": reason})
     expect(page.locator("#connection-status")).to_have_text("已连接")
-    expect(page.locator("#connection-status")).to_have_css("color", "rgb(21, 128, 61)")
+    expect(page.locator("#connection-status")).to_have_css("color", "rgb(37, 99, 235)")
     expect(page.locator("#wechat-status")).to_have_text("离线")
     expect(page.locator("#failure-reason")).to_be_visible()
     expect(page.locator("#failure-reason")).to_have_text(reason)
@@ -385,10 +385,9 @@ def test_compact_panel_chart_config_and_mobile_dark_mode(page):
     page.evaluate("value => window.panelResult = value", panel_result())
     start_check(page)
     complete(page, {"state": "connected", "wechat_online": True})
-    expect(page.locator("#today-received")).to_have_text("12")
-    expect(page.locator("#today-replied")).to_have_text("6")
-    expect(page.locator("#today-failed")).to_have_text("1")
-    expect(page.locator("#pending-review")).to_have_text("2")
+    expect(page.locator("#metric-received")).to_have_text("63")
+    expect(page.locator("#metric-replied")).to_have_text("21")
+    expect(page.locator("#metric-health-badge")).to_have_text("2 待核对 · 7 失败")
     expect(page.locator("#daily-chart [data-day]")).to_have_count(7)
     last = page.locator("#daily-chart [data-day]").last
     last.focus()
@@ -402,7 +401,7 @@ def test_compact_panel_chart_config_and_mobile_dark_mode(page):
         page.set_viewport_size({"width": width, "height": 720})
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.evaluate("document.documentElement.dataset.theme = 'dark'")
-    expect(page.locator("body")).to_have_css("background-color", "rgb(20, 27, 23)")
+    expect(page.locator("body")).to_have_css("background-color", "rgb(11, 17, 32)")
 
 
 def test_statistics_failure_clears_previous_bot_and_keeps_connection(page):
@@ -410,12 +409,12 @@ def test_statistics_failure_clears_previous_bot_and_keeps_connection(page):
     page.evaluate("value => window.panelResult = value", panel_result())
     start_check(page)
     complete(page, {"state": "connected", "wechat_online": True})
-    expect(page.locator("#today-received")).to_have_text("12")
+    expect(page.locator("#metric-received")).to_have_text("63")
     page.evaluate("window.panelError = true")
     page.get_by_label("机器人").select_option("native-2")
     page.wait_for_function("window.pendingChecks.length === 2")
     complete(page, {"state": "connected", "wechat_online": True}, 1)
-    expect(page.locator("#today-received")).to_have_text("—")
+    expect(page.locator("#metric-received")).to_have_text("—")
     expect(page.locator("#panel-note")).to_contain_text("统计请求失败")
     expect(page.locator("#daily-chart [data-day]")).to_have_count(0)
     expect(page.locator("#connection-status")).to_have_text("已连接")
@@ -431,7 +430,7 @@ def test_zero_counts_and_uncollected_days_are_distinct(page):
     page.evaluate("value => window.panelResult = value", result)
     start_check(page)
     complete(page, {"state": "failed", "wechat_online": None, "reason": "服务不可达"})
-    expect(page.locator("#today-received")).to_have_text("0")
+    expect(page.locator("#metric-received")).to_have_text("0")
     expect(page.locator("#daily-chart [data-day]")).to_have_count(7)
     page.locator("#daily-chart [data-day]").first.focus()
     expect(page.locator("#chart-detail")).to_contain_text("未采集")
@@ -450,7 +449,7 @@ def test_unreadable_statistics_has_an_explicit_error_state(page):
     start_check(page)
     complete(page, {"state": "connected", "wechat_online": True})
     expect(page.locator("#panel-note")).to_have_text(message)
-    expect(page.locator("#today-received")).to_have_text("—")
+    expect(page.locator("#metric-received")).to_have_text("—")
 
 
 def test_automatic_refresh_is_non_overlapping_and_pauses_when_hidden(page):
@@ -541,3 +540,193 @@ def test_post_login_checks_preserve_offline_status_until_online(page):
     expect(page.locator("#wechat-status")).to_have_text("在线")
     expect(page.locator("#failure-reason")).to_be_hidden()
     expect(page.locator("#login-panel")).to_be_hidden()
+
+
+def rich_panel_result():
+    import time
+
+    base = panel_result()
+    now = time.time()
+    base["statistics"]["summary"] = {
+        "received": 195,
+        "replied": 62,
+        "failed": 0,
+        "partial": 0,
+        "pending_review": 1,
+        "group_received": 165,
+        "private_received": 30,
+        "group_replied": 34,
+        "private_replied": 28,
+        "active_threads": 3,
+        "active_groups": 2,
+        "active_privates": 1,
+    }
+    base["statistics"]["threads"] = [
+        {
+            "thread": "g1@chatroom",
+            "kind": "group",
+            "name": "产品群 <script>alert(1)</script>",
+            "short_id": "g1@chatroom",
+            "whitelisted": True,
+            "received": 120,
+            "admitted": 40,
+            "replied": 20,
+            "failed": 0,
+            "partial": 0,
+            "pending_review": 0,
+            "last_active_at": now - 120,
+            "last_active_day": base["statistics"]["days"][-1]["date"],
+            "spark": [10, 15, 20, 18, 12, 22, 23],
+            "tokens": 6000,
+            "calls": 8,
+            "sessions": [],
+        },
+        {
+            "thread": "g2@chatroom",
+            "kind": "group",
+            "name": "内测交流群",
+            "short_id": "g2@chatroom",
+            "whitelisted": False,
+            "received": 45,
+            "admitted": 20,
+            "replied": 14,
+            "failed": 0,
+            "partial": 0,
+            "pending_review": 1,
+            "last_active_at": now - 600,
+            "last_active_day": base["statistics"]["days"][-1]["date"],
+            "spark": [5, 6, 7, 6, 7, 7, 7],
+            "tokens": 16000,
+            "calls": 18,
+            "sessions": [
+                {"label": "林工", "short_id": "wxid_lin", "tokens": 10000, "calls": 10},
+                {"label": "陈同学", "short_id": "wxid_chen", "tokens": 6000, "calls": 8},
+            ],
+        },
+        {
+            "thread": "wxid_alice",
+            "kind": "private",
+            "name": "Alice",
+            "short_id": "wxid_alice",
+            "whitelisted": True,
+            "received": 30,
+            "admitted": 30,
+            "replied": 28,
+            "failed": 0,
+            "partial": 0,
+            "pending_review": 0,
+            "last_active_at": now - 1800,
+            "last_active_day": base["statistics"]["days"][-1]["date"],
+            "spark": [4, 4, 4, 5, 3, 5, 5],
+            "tokens": 3400,
+            "calls": 12,
+            "sessions": [],
+        },
+    ]
+    base["tokens"] = {
+        "available": True,
+        "range_days": 7,
+        "total_tokens": 25400,
+        "input_other": 12000,
+        "input_cached": 8000,
+        "input_tokens": 20000,
+        "output_tokens": 5400,
+        "calls": 38,
+        "unknown_usage_calls": 0,
+        "cache_hit_rate": 0.4,
+        "by_scene": {
+            "group": {"tokens": 22000, "calls": 26},
+            "private": {"tokens": 3400, "calls": 12},
+        },
+        "by_plugin": [
+            {
+                "plugin_id": "__agent__",
+                "label": "主对话 Agent",
+                "tokens": 18000,
+                "calls": 28,
+                "group_tokens": 14600,
+                "private_tokens": 3400,
+                "group_calls": 16,
+                "private_calls": 12,
+            },
+            {
+                "plugin_id": "astrbot_plugin_wechat_native",
+                "label": "WeChat Native 内置能力",
+                "tokens": 7400,
+                "calls": 10,
+                "group_tokens": 7400,
+                "private_tokens": 0,
+                "group_calls": 10,
+                "private_calls": 0,
+            },
+        ],
+    }
+    return base
+
+
+def test_scheme_a_threads_tokens_plugins_filters_and_xss_safety(page):
+    page.set_viewport_size({"width": 1280, "height": 900})
+    open_view(page, [{"id": "native-1"}])
+    page.evaluate("value => window.panelResult = value", rich_panel_result())
+    start_check(page)
+    complete(page, {"state": "connected", "wechat_online": True})
+
+    expect(page.locator("#metric-active-threads")).to_have_text("3")
+    expect(page.locator("#metric-received")).to_have_text("195")
+    expect(page.locator("#metric-replied")).to_have_text("62")
+    expect(page.locator("#metric-tokens")).to_have_text("25.4k")
+    expect(page.locator("#metric-cache-badge")).to_have_text("缓存 40%")
+    expect(page.locator("#threads-body tr")).to_have_count(3)
+    expect(page.locator("#threads-body tr").first).to_contain_text("<script>alert(1)</script>")
+    assert page.locator("#threads-body script").count() == 0
+
+    # Filter group / private / all
+    page.locator('#thread-filters [data-filter="private"]').click()
+    expect(page.locator("#threads-body tr")).to_have_count(1)
+    expect(page.locator("#threads-body")).to_contain_text("Alice")
+
+    page.locator('#thread-filters [data-filter="group"]').click()
+    expect(page.locator("#threads-body tr")).to_have_count(2)
+
+    # Sort by tokens -> g2 (16k) appears first
+    page.locator('#thread-sorts [data-sort="tokens"]').click()
+    expect(page.locator("#threads-body tr").first).to_contain_text("内测交流群")
+
+    # Expand UMO sub-sessions
+    page.get_by_role("button", name="2 独立会话").click()
+    expect(page.locator("#threads-body .sub-session-row")).to_contain_text("林工 · 10k (10 次)")
+
+    # Privacy mask toggle
+    page.locator("#toggle-privacy").click()
+    expect(page.locator("#threads-body")).not_to_contain_text("内测交流群")
+    expect(page.locator("#threads-body")).not_to_contain_text("林工")
+    page.locator("#toggle-privacy").click()
+    expect(page.locator("#threads-body")).to_contain_text("内测交流群")
+
+    # Plugin vs scene breakdown toggle
+    expect(page.locator("#breakdown-list")).to_contain_text("主对话 Agent")
+    page.locator('#breakdown-tabs [data-breakdown="scene"]').click()
+    expect(page.locator("#breakdown-list")).to_contain_text("群聊场景")
+    expect(page.locator("#breakdown-list")).to_contain_text("22k")
+
+    # Time range switch requests updated days param
+    page.locator('#range-picker [data-days="1"]').click()
+    assert page.evaluate(
+        "window.calls.filter(c => c[0] === 'connection/panel').at(-1)"
+    ) == ["connection/panel", {"bot_id": "native-1", "days": 1}]
+
+    for width in (320, 420, 1280):
+        page.set_viewport_size({"width": width, "height": 800})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_qr_login_shows_three_step_progress_and_generation_meta(page):
+    open_view(page, [{"id": "native-1"}])
+    start_check(page)
+    complete(page, offline_result())
+    expect(page.locator("#login-step-1")).to_have_class("step-chip is-current")
+    expect(page.locator("#login-qr-meta")).to_have_text("二维码代次 #1 · 有效")
+    page.evaluate("window.loginStatusResult = {state:'awaiting_approval', qr_available:false}")
+    expect(page.locator("#login-step-2")).to_have_class("step-chip is-current", timeout=4000)
+    expect(page.locator("#login-step-1")).to_have_class("step-chip is-done")
+    expect(page.locator("#login-qr-meta")).to_be_hidden()

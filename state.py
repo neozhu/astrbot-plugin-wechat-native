@@ -17,9 +17,16 @@ def state_path(root: Path, api_url: str, account_id: str, bot_id: str) -> Path:
     return Path(root) / (hashlib.sha256(identity.encode()).hexdigest() + ".sqlite3")
 
 
-def read_statistics(path: Path) -> dict:
+def read_statistics(path: Path, *, range_days: int = 7) -> dict:
     """Read a snapshot without running journal migration or crash recovery."""
-    unavailable = {"available": False, "days": [], "today": None, "pending_review": None}
+    range_days = range_days if range_days in (1, 7, 30) else 7
+    unavailable = {
+        "available": False,
+        "range_days": range_days,
+        "days": [],
+        "today": None,
+        "pending_review": None,
+    }
     try:
         if not path.exists():
             return unavailable
@@ -40,15 +47,24 @@ def read_statistics(path: Path) -> dict:
             dates = [(now.date() - timedelta(days=i)).isoformat() for i in reversed(range(7))]
             rows = db.execute(
                 "SELECT d.day, COUNT(*) AS received, SUM(m.status='replied') AS replied, "
-                "SUM(m.status='failed') AS failed, SUM(m.status='partial') AS partial "
+                "SUM(m.status='failed') AS failed, SUM(m.status='partial') AS partial, "
+                "SUM(CASE WHEN m.thread GLOB '*@chatroom' THEN 1 ELSE 0 END) AS group_received, "
+                "SUM(CASE WHEN m.thread NOT GLOB '*@chatroom' THEN 1 ELSE 0 END) "
+                "AS private_received, "
+                "SUM(CASE WHEN m.thread GLOB '*@chatroom' AND m.status='replied' "
+                "THEN 1 ELSE 0 END) AS group_replied, "
+                "SUM(CASE WHEN m.thread NOT GLOB '*@chatroom' AND m.status='replied' "
+                "THEN 1 ELSE 0 END) AS private_replied "
                 "FROM message_days d JOIN messages m ON m.id=d.message_id "
                 "WHERE d.day BETWEEN ? AND ? GROUP BY d.day",
                 (dates[0], dates[-1]),
             ).fetchall()
             counts = {row["day"]: dict(row) for row in rows}
             days = []
+            daily_split = []
+            since_day = since[0][:10]
             for day in dates:
-                empty = None if day < since[0][:10] else 0
+                empty = None if day < since_day else 0
                 row = counts.get(day, {})
                 days.append(
                     {
@@ -59,14 +75,123 @@ def read_statistics(path: Path) -> dict:
                         },
                     }
                 )
+                daily_split.append(
+                    {
+                        "date": day,
+                        **{
+                            key: row.get(key, empty)
+                            for key in (
+                                "group_received",
+                                "private_received",
+                                "group_replied",
+                                "private_replied",
+                            )
+                        },
+                    }
+                )
             pending = db.execute(
                 "SELECT COUNT(*) FROM messages WHERE status IN ('needs_review','partial')"
             ).fetchone()[0]
+
+            range_start = (now.date() - timedelta(days=range_days - 1)).isoformat()
+            range_end = now.date().isoformat()
+            summary_row = db.execute(
+                "SELECT COUNT(*) AS received, "
+                "COALESCE(SUM(m.status='replied'), 0) AS replied, "
+                "COALESCE(SUM(m.status='failed'), 0) AS failed, "
+                "COALESCE(SUM(m.status='partial'), 0) AS partial, "
+                "COALESCE(SUM(CASE WHEN m.thread GLOB '*@chatroom' THEN 1 ELSE 0 END), 0) "
+                "AS group_received, "
+                "COALESCE(SUM(CASE WHEN m.thread NOT GLOB '*@chatroom' THEN 1 ELSE 0 END), 0) "
+                "AS private_received, "
+                "COALESCE(SUM(CASE WHEN m.thread GLOB '*@chatroom' AND m.status='replied' "
+                "THEN 1 ELSE 0 END), 0) AS group_replied, "
+                "COALESCE(SUM(CASE WHEN m.thread NOT GLOB '*@chatroom' AND m.status='replied' "
+                "THEN 1 ELSE 0 END), 0) AS private_replied, "
+                "COUNT(DISTINCT m.thread) AS active_threads, "
+                "COUNT(DISTINCT CASE WHEN m.thread GLOB '*@chatroom' THEN m.thread END) "
+                "AS active_groups, "
+                "COUNT(DISTINCT CASE WHEN m.thread NOT GLOB '*@chatroom' THEN m.thread END) "
+                "AS active_privates "
+                "FROM message_days d JOIN messages m ON m.id=d.message_id "
+                "WHERE d.day BETWEEN ? AND ?",
+                (range_start, range_end),
+            ).fetchone()
+            summary = {**dict(summary_row), "pending_review": pending}
+
+            thread_rows = db.execute(
+                "SELECT m.thread, COUNT(*) AS received, "
+                "COALESCE(SUM(m.status != 'ignored'), 0) AS admitted, "
+                "COALESCE(SUM(m.status='replied'), 0) AS replied, "
+                "COALESCE(SUM(m.status='failed'), 0) AS failed, "
+                "COALESCE(SUM(m.status='partial'), 0) AS partial, "
+                "MAX(d.day) AS last_active_day "
+                "FROM message_days d JOIN messages m ON m.id=d.message_id "
+                "WHERE d.day BETWEEN ? AND ? "
+                "GROUP BY m.thread ORDER BY received DESC, replied DESC, m.thread ASC LIMIT 50",
+                (range_start, range_end),
+            ).fetchall()
+
+            threads = []
+            if thread_rows:
+                thread_ids = [row["thread"] for row in thread_rows]
+                placeholders = ",".join("?" for _ in thread_ids)
+                pending_by_thread = {
+                    row["thread"]: row["cnt"]
+                    for row in db.execute(
+                        f"SELECT thread, COUNT(*) AS cnt FROM messages "
+                        f"WHERE status IN ('needs_review','partial') "
+                        f"AND thread IN ({placeholders}) GROUP BY thread",
+                        thread_ids,
+                    ).fetchall()
+                }
+                spark_map: dict[str, dict[str, int]] = {}
+                for row in db.execute(
+                    f"SELECT m.thread, d.day, COUNT(*) AS cnt "
+                    f"FROM message_days d JOIN messages m ON m.id=d.message_id "
+                    f"WHERE d.day BETWEEN ? AND ? AND m.thread IN ({placeholders}) "
+                    f"GROUP BY m.thread, d.day",
+                    [dates[0], dates[-1], *thread_ids],
+                ).fetchall():
+                    spark_map.setdefault(row["thread"], {})[row["day"]] = row["cnt"]
+
+                activity_map: dict[str, float] = {}
+                if "thread_activity" in tables:
+                    for row in db.execute(
+                        f"SELECT thread, last_active_at FROM thread_activity "
+                        f"WHERE thread IN ({placeholders})",
+                        thread_ids,
+                    ).fetchall():
+                        activity_map[row["thread"]] = row["last_active_at"]
+
+                for row in thread_rows:
+                    thread = row["thread"]
+                    thread_sparks = spark_map.get(thread, {})
+                    threads.append(
+                        {
+                            "thread": thread,
+                            "kind": "group" if thread.endswith("@chatroom") else "private",
+                            "received": row["received"],
+                            "admitted": row["admitted"],
+                            "replied": row["replied"],
+                            "failed": row["failed"],
+                            "partial": row["partial"],
+                            "pending_review": pending_by_thread.get(thread, 0),
+                            "last_active_at": activity_map.get(thread),
+                            "last_active_day": row["last_active_day"],
+                            "spark": [thread_sparks.get(day, 0) for day in dates],
+                        }
+                    )
+
             return {
                 "available": True,
+                "range_days": range_days,
                 "days": days,
+                "daily_split": daily_split,
                 "today": days[-1],
                 "pending_review": pending,
+                "summary": summary,
+                "threads": threads,
                 "since": since[0],
                 "timezone": now.tzname(),
             }
@@ -131,6 +256,8 @@ class StateStore:
             CREATE TABLE IF NOT EXISTS message_days (
                 message_id TEXT PRIMARY KEY, day TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS message_days_day ON message_days(day);
+            CREATE TABLE IF NOT EXISTS thread_activity (
+                thread TEXT PRIMARY KEY, last_active_at REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS sends (
                 key TEXT PRIMARY KEY, message_id TEXT, thread TEXT NOT NULL,
                 state TEXT NOT NULL, send_id TEXT);
@@ -552,9 +679,16 @@ class StateStore:
                 (message_id, thread, server_id, "recalled" if recalled else status),
             )
             if result.rowcount == 1 and received:
+                now_dt = datetime.now().astimezone()
                 self.db.execute(
                     "INSERT INTO message_days VALUES (?, ?)",
-                    (message_id, datetime.now().astimezone().date().isoformat()),
+                    (message_id, now_dt.date().isoformat()),
+                )
+                self.db.execute(
+                    "INSERT INTO thread_activity VALUES (?, ?) "
+                    "ON CONFLICT(thread) DO UPDATE SET "
+                    "last_active_at=MAX(last_active_at, excluded.last_active_at)",
+                    (thread, now_dt.timestamp()),
                 )
             self._advance(cursor)
             return result.rowcount == 1 and not recalled

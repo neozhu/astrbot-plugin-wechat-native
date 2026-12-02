@@ -104,3 +104,82 @@ def test_upgrade_keeps_old_messages_out_of_new_daily_totals(tmp_path):
         assert result["today"]["replied"] == 0
     finally:
         state.close()
+
+
+def test_range_days_thread_ranking_split_and_legacy_db(tmp_path, monkeypatch):
+    state_module = module("state")
+    base = datetime.now().astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
+    current = base - timedelta(days=15)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return current
+
+    monkeypatch.setattr(state_module, "datetime", Clock, raising=False)
+    path = tmp_path / "state.sqlite3"
+    state = state_module.StateStore(path)
+    try:
+        # 15 days ago: visible in 30d window only
+        assert state.accept("1", "old_g1", "g1@chatroom", "s1", "replied")
+        current = base - timedelta(days=3)
+        # 3 days ago: visible in 7d and 30d windows
+        assert state.accept("2", "d3_g1_1", "g1@chatroom", "s2", "ignored")
+        assert state.accept("3", "d3_g1_2", "g1@chatroom", "s3", "replied")
+        assert state.accept("4", "d3_p1", "wxid_alice", "s4", "failed")
+        current = base
+        # Today: visible in 1d, 7d, 30d windows
+        assert state.accept("5", "t_g2_1", "g2@chatroom", "s5", "ignored")
+        assert state.accept("6", "t_g2_2", "g2@chatroom", "s6", "queued")
+        assert state.accept("7", "t_p1", "wxid_alice", "s7", "replied")
+        assert state.accept("8", "out_only", "g2@chatroom", "s8", "ignored", received=False)
+        state.mark_message("t_g2_2", "needs_review")
+
+        day1 = state_module.read_statistics(path, range_days=1)
+        assert day1["range_days"] == 1
+        assert day1["summary"] == {
+            "received": 3,
+            "replied": 1,
+            "failed": 0,
+            "partial": 0,
+            "pending_review": 1,
+            "group_received": 2,
+            "private_received": 1,
+            "group_replied": 0,
+            "private_replied": 1,
+            "active_threads": 2,
+            "active_groups": 1,
+            "active_privates": 1,
+        }
+        assert [t["thread"] for t in day1["threads"]] == ["g2@chatroom", "wxid_alice"]
+        assert day1["threads"][0]["pending_review"] == 1
+        assert day1["threads"][0]["admitted"] == 1
+
+        day7 = state_module.read_statistics(path, range_days=7)
+        assert day7["summary"]["received"] == 6
+        assert day7["summary"]["active_threads"] == 3
+        assert day7["summary"]["active_groups"] == 2
+        assert day7["summary"]["active_privates"] == 1
+        by_thread = {t["thread"]: t for t in day7["threads"]}
+        assert by_thread["g1@chatroom"]["received"] == 2
+        assert by_thread["g1@chatroom"]["replied"] == 1
+        assert by_thread["g1@chatroom"]["kind"] == "group"
+        assert len(by_thread["g1@chatroom"]["spark"]) == 7
+        assert isinstance(by_thread["g1@chatroom"]["last_active_at"], float)
+        assert by_thread["wxid_alice"]["kind"] == "private"
+        assert by_thread["wxid_alice"]["failed"] == 1
+
+        day30 = state_module.read_statistics(path, range_days=30)
+        assert day30["summary"]["received"] == 7
+        assert day30["daily_split"][-1]["group_received"] == 2
+        assert day30["daily_split"][-1]["private_received"] == 1
+        assert day30["daily_split"][-1]["private_replied"] == 1
+
+        # Legacy DB without thread_activity table still reads cleanly.
+        state.db.execute("DROP TABLE thread_activity")
+        state.db.commit()
+        legacy_ok = state_module.read_statistics(path, range_days=7)
+        assert legacy_ok["available"] is True
+        assert all(t["last_active_at"] is None for t in legacy_ok["threads"])
+    finally:
+        state.close()
