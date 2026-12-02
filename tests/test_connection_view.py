@@ -465,3 +465,73 @@ async def test_panel_token_attribution_and_name_resolution_with_cache(serve, tmp
     finally:
         state.close()
         await db.engine.dispose()
+
+
+async def test_panel_today_and_calendar_month_follow_server_local_dates(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    from astrbot.api.star import StarTools
+    from astrbot.core.db.po import ChatRequestStat
+    from astrbot.core.db.sqlite import SQLiteDatabase
+
+    state_module = module("state")
+    event_module = module("event")
+    local_times = [
+        (datetime(2026, 11, 30, 23, 59, 59), 1000),
+        (datetime(2026, 12, 1), 100),
+        (datetime(2026, 12, 2, 8), 20),
+        (datetime(2026, 12, 31, 8), 3),
+        (datetime(2027, 1, 1), 10000),
+    ]
+    current = local_times[0][0]
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls):
+            return current
+
+    monkeypatch.setattr(state_module, "datetime", Clock)
+    monkeypatch.setattr(module("connection_view"), "datetime", Clock, raising=False)
+    monkeypatch.setattr(StarTools, "get_data_dir", lambda _: tmp_path)
+    url = "http://native.example"
+    _, context = plugin([saved_robot(url, token_file=str(tmp_path / "missing-token"))])
+    db = SQLiteDatabase(str(tmp_path / "astrbot.db"))
+    await db.initialize()
+    context._db = db
+    state = state_module.StateStore(state_module.state_path(tmp_path, url + "/v1", "a", "native-1"))
+    try:
+        umo = f"native-1:FriendMessage:{event_module.session_id('a', 'wxid_alice')}"
+        async with db.get_db() as session, session.begin():
+            for i, (current, tokens) in enumerate(local_times, start=1):
+                state.accept(str(i), f"m{i}", "wxid_alice", "wxid_alice", "replied")
+                session.add(
+                    ChatRequestStat(
+                        created_at=current.astimezone(UTC).replace(tzinfo=None),
+                        provider_id="p1",
+                        provider_model="m",
+                        umo=umo,
+                        status="completed",
+                        token_input_other=tokens,
+                        duration=0.1,
+                    )
+                )
+
+        current = datetime(2026, 12, 2, 12)
+        month = await api(context, "panel", "bot_id=native-1&period=month")
+        assert month["tokens"]["total_tokens"] == 120
+        assert month["statistics"]["summary"]["received"] == 2
+        trend = {day["date"]: day for day in month["statistics"]["daily_split"]}
+        assert trend["2026-11-30"]["tokens"] == 1000
+
+        today = await api(context, "panel", "bot_id=native-1&period=today")
+        assert today["tokens"]["total_tokens"] == 20
+        assert today["statistics"]["summary"]["received"] == 1
+
+        current = datetime(2026, 12, 31, 12)
+        month = await api(context, "panel", "bot_id=native-1&period=month")
+        assert month["tokens"]["total_tokens"] == 123
+        assert month["statistics"]["summary"]["received"] == 3
+        assert month["statistics"]["threads"][0]["tokens"] == 123
+    finally:
+        state.close()
+        await db.engine.dispose()

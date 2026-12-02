@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.4 — 2026-12-03
+
+- Show Today or This Month in the usage overview. The panel defaults to the current calendar month in the AstrBot server's local time and puts the full token count first for easier comparison with monthly plan limits.
+- Simplify offline notices with a status icon and an even border. When sign-in is required, show the QR code, status and sign-in steps in one card.
+
 ## 0.4.2 — 2026-12-02
 
 - Allow pypdf 7 so the plugin can update when AstrBot Core protects an installed pypdf 7 release.

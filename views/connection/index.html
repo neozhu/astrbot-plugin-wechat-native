@@ -38,11 +38,6 @@
               <dd id="wechat-status">未检测</dd>
             </div>
           </dl>
-          <div id="range-picker" class="segmented" role="group" aria-label="统计时间范围">
-            <button type="button" data-days="1" aria-pressed="false">今日</button>
-            <button type="button" data-days="7" aria-pressed="true" class="active">近 7 天</button>
-            <button type="button" data-days="30" aria-pressed="false">近 30 天</button>
-          </div>
           <button id="test-connection" class="refresh-btn" type="button" disabled>
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
@@ -55,53 +50,70 @@
       </header>
 
       <div class="connection-notice" aria-label="连接提示">
-        <p id="failure-reason" class="connection-reason error" role="alert" hidden></p>
+        <div id="connection-reason" class="connection-reason" hidden>
+          <svg class="notice-icon" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M12 8v4m0 4h.01"/>
+          </svg>
+          <p id="failure-reason" role="alert"></p>
+        </div>
         <section id="login-panel" class="login-card" aria-labelledby="login-title" hidden>
           <div class="login-info">
-            <span class="login-kicker">
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-                <path d="m9 12 2 2 4-4"/>
-              </svg>
-              管理员安全认证
-            </span>
-            <h2 id="login-title">微信扫码登录</h2>
-            <p id="login-status" role="status" aria-live="polite">正在准备登录…</p>
+            <div class="login-heading">
+              <span class="login-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M8 12h8"/>
+                </svg>
+              </span>
+              <div>
+                <h2 id="login-title">微信扫码登录</h2>
+                <p id="login-status" role="status" aria-live="polite">正在准备登录…</p>
+              </div>
+            </div>
             <ol class="login-steps" aria-label="登录步骤">
-              <li id="login-step-1" class="step-chip is-current">
+              <li id="login-step-1" aria-current="step">
                 <span class="step-num mono" aria-hidden="true">1</span>
                 <span>扫描二维码</span>
               </li>
-              <li class="step-arrow" aria-hidden="true">→</li>
-              <li id="login-step-2" class="step-chip">
+              <li id="login-step-2">
                 <span class="step-num mono" aria-hidden="true">2</span>
                 <span>手机端确认</span>
               </li>
-              <li class="step-arrow" aria-hidden="true">→</li>
-              <li id="login-step-3" class="step-chip">
+              <li id="login-step-3">
                 <span class="step-num mono" aria-hidden="true">3</span>
-                <span>自动恢复上线</span>
+                <span>恢复上线</span>
               </li>
             </ol>
-            <div class="login-actions">
-              <button id="login-retry" type="button" hidden>重新获取二维码</button>
-              <span class="login-hint">仅已验证的 Dashboard 管理员可见 · 切至后台自动暂停轮询</span>
-            </div>
+            <button id="login-retry" type="button" hidden>重新获取二维码</button>
           </div>
-          <div class="qr-frame">
-            <div class="qr-pad">
-              <img id="login-qr" alt="请使用手机微信扫描此登录二维码" width="184" height="184" hidden />
-            </div>
-            <span id="login-qr-meta" class="qr-meta mono" hidden></span>
-          </div>
+          <img id="login-qr" alt="请使用手机微信扫描此登录二维码" width="184" height="184" hidden />
         </section>
+      </div>
+
+      <div class="overview-header">
+        <h2>用量概览</h2>
+        <div id="range-picker" class="segmented" role="group" aria-label="统计时间范围">
+          <button type="button" data-period="today" aria-pressed="false">今日</button>
+          <button type="button" data-period="month" aria-pressed="true" class="active">本月</button>
+        </div>
       </div>
 
       <dl class="metrics" aria-label="核心概览指标">
         <div class="metric">
           <div class="metric-head">
+            <dt>Token 消耗总计</dt>
+            <span id="metric-cache-badge" class="badge badge-accent mono">—</span>
+          </div>
+          <div class="metric-row">
+            <dd id="metric-tokens" class="mono">—</dd>
+            <span id="metric-token-calls" class="metric-delta mono"></span>
+          </div>
+          <span id="metric-token-io" class="metric-sub mono">统计加载中…</span>
+        </div>
+
+        <div class="metric">
+          <div class="metric-head">
             <dt>活跃对话与群组</dt>
-            <span id="metric-range-badge" class="badge badge-accent mono">近 7 天</span>
           </div>
           <div class="metric-row">
             <dd id="metric-active-threads" class="mono">—</dd>
@@ -135,18 +147,6 @@
             <span id="metric-reply-rate" class="metric-delta mono"></span>
           </div>
           <span class="metric-sub">按原消息去重 · 含主对话与插件回复</span>
-        </div>
-
-        <div class="metric">
-          <div class="metric-head">
-            <dt>Token 消耗总计</dt>
-            <span id="metric-cache-badge" class="badge badge-accent mono">—</span>
-          </div>
-          <div class="metric-row">
-            <dd id="metric-tokens" class="mono">—</dd>
-            <span id="metric-token-calls" class="metric-delta mono"></span>
-          </div>
-          <span id="metric-token-io" class="metric-sub mono">统计加载中…</span>
         </div>
       </dl>
 

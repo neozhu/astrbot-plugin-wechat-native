@@ -4,6 +4,7 @@ import asyncio
 import time
 from collections import OrderedDict, defaultdict
 from datetime import UTC, datetime, timedelta
+from datetime import time as dt_time
 from urllib.parse import unquote
 
 from astrbot.api import logger
@@ -15,7 +16,6 @@ from .connection_probe import identity_hash
 from .event import session_id, session_target
 from .native_client import NativeAPIError, NativeClient
 
-_RANGE_DAYS = (1, 7, 30)
 _MAX_RESOLVED_THREADS = 15
 _MAX_NATIVE_GROUPS = 10
 _MAX_NATIVE_CONTACT_PAGES = 2
@@ -101,9 +101,10 @@ async def read_token_usage(
     account_id: str,
     *,
     range_days: int = 7,
+    now: datetime | None = None,
 ) -> dict:
     """Aggregate read-only LLM token & plugin usage from AstrBot's chat_usage ledger."""
-    range_days = range_days if range_days in _RANGE_DAYS else 7
+    range_days = range_days if range_days in range(1, 32) else 7
     unavailable = {
         "available": False,
         "range_days": range_days,
@@ -127,18 +128,21 @@ async def read_token_usage(
     if db is None or not hasattr(db, "get_db"):
         return unavailable
 
-    local_tz = datetime.now().astimezone().tzinfo or UTC
-    now_local = datetime.now(local_tz)
-    today_start = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
-    range_start = today_start - timedelta(days=range_days - 1)
-    seven_day_start = today_start - timedelta(days=6)
-    query_start_utc = min(range_start, seven_day_start).astimezone(UTC).replace(tzinfo=None)
+    today = (now or datetime.now().astimezone()).date()
+    range_start = today - timedelta(days=range_days - 1)
+    seven_day_start = today - timedelta(days=6)
+    query_start = datetime.combine(min(range_start, seven_day_start), dt_time.min)
+    query_end = datetime.combine(today + timedelta(days=1), dt_time.min)
+    # Naive midnights use the server's offset at each boundary, including DST changes.
+    query_start_utc = query_start.astimezone(UTC).replace(tzinfo=None)
+    query_end_utc = query_end.astimezone(UTC).replace(tzinfo=None)
 
     try:
         async with db.get_db() as session:
             result = await session.execute(
                 select(chat_usage).where(
                     chat_usage.c.created_at >= query_start_utc,
+                    chat_usage.c.created_at < query_end_utc,
                     chat_usage.c.umo.startswith(f"{bot_id}:", autoescape=True),
                 )
             )
@@ -164,18 +168,18 @@ async def read_token_usage(
             continue
         thread, kind, sender = parsed
         created_utc = _ensure_aware_utc(record.created_at)
-        created_local = created_utc.astimezone(local_tz)
+        created_day = created_utc.astimezone().date()
         cached = record.token_input_cached or 0
         other = record.token_input_other or 0
         output = record.token_output or 0
         total = other + cached + output
 
-        if created_local >= seven_day_start:
-            day_key = created_local.date().isoformat()
+        day_key = created_day.isoformat()
+        if created_day >= seven_day_start:
             daily_tokens[day_key]["tokens"] += total
             daily_tokens[day_key]["calls"] += 1
 
-        if created_local < range_start:
+        if created_day < range_start:
             continue
 
         input_other += other
@@ -208,7 +212,6 @@ async def read_token_usage(
         pentry[f"{kind}_calls"] += 1
 
         ts = created_utc.timestamp()
-        day_iso = created_local.date().isoformat()
         tentry = by_thread.setdefault(
             thread,
             {
@@ -216,7 +219,7 @@ async def read_token_usage(
                 "tokens": 0,
                 "calls": 0,
                 "last_active_at": ts,
-                "last_active_day": day_iso,
+                "last_active_day": day_key,
                 "sessions": {},
             },
         )
@@ -224,7 +227,7 @@ async def read_token_usage(
         tentry["calls"] += 1
         if ts > tentry["last_active_at"]:
             tentry["last_active_at"] = ts
-            tentry["last_active_day"] = day_iso
+            tentry["last_active_day"] = day_key
 
         if kind == "group" and sender:
             sentry = tentry["sessions"].setdefault(

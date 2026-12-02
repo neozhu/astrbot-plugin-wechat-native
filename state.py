@@ -17,9 +17,9 @@ def state_path(root: Path, api_url: str, account_id: str, bot_id: str) -> Path:
     return Path(root) / (hashlib.sha256(identity.encode()).hexdigest() + ".sqlite3")
 
 
-def read_statistics(path: Path, *, range_days: int = 7) -> dict:
+def read_statistics(path: Path, *, range_days: int = 7, now: datetime | None = None) -> dict:
     """Read a snapshot without running journal migration or crash recovery."""
-    range_days = range_days if range_days in (1, 7, 30) else 7
+    range_days = range_days if range_days in range(1, 32) else 7
     unavailable = {
         "available": False,
         "range_days": range_days,
@@ -43,7 +43,7 @@ def read_statistics(path: Path, *, range_days: int = 7) -> dict:
             since = db.execute("SELECT value FROM settings WHERE key='statistics_since'").fetchone()
             if since is None:
                 return unavailable
-            now = datetime.now().astimezone()
+            now = now or datetime.now().astimezone()
             dates = [(now.date() - timedelta(days=i)).isoformat() for i in reversed(range(7))]
             rows = db.execute(
                 "SELECT d.day, COUNT(*) AS received, SUM(m.status='replied') AS replied, "

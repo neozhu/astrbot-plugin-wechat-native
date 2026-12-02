@@ -16,7 +16,6 @@
   --heat: #0284c7;
   --heat-bar: #94a3b8;
   --amber: #b45309;
-  --amber-border-strong: #d97706;
   --amber-soft: #fffbeb;
   --amber-border: #fde68a;
   --danger: #dc2626;
@@ -45,7 +44,6 @@
   --heat: #38bdf8;
   --heat-bar: #475569;
   --amber: #fbbf24;
-  --amber-border-strong: #fbbf24;
   --amber-soft: rgba(251, 191, 36, 0.14);
   --amber-border: rgba(251, 191, 36, 0.30);
   --danger: #f87171;
@@ -353,15 +351,32 @@ dl, dd { margin: 0; }
 }
 
 .connection-reason {
-  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
   padding: 12px 16px;
-  border: 1px solid var(--danger-border);
-  border-left: 4px solid var(--danger);
+  border: 1px solid var(--border);
   border-radius: 12px;
-  background: var(--danger-soft);
-  color: var(--danger);
-  font-weight: 500;
+  background: var(--surface);
+  color: var(--ink-secondary);
   overflow-wrap: anywhere;
+}
+
+.connection-reason p {
+  margin: 0;
+}
+
+.notice-icon {
+  flex: none;
+  color: var(--danger);
+}
+
+.connection-reason[data-state="offline"] .notice-icon {
+  color: var(--amber);
+}
+
+.connection-notice:has(.login-card:not([hidden])) .connection-reason[data-state="offline"] {
+  display: none;
 }
 
 .login-card {
@@ -369,32 +384,34 @@ dl, dd { margin: 0; }
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 24px;
-  padding: 20px 24px;
+  padding: 18px 20px;
   background: var(--surface);
-  border: 1px solid var(--amber-border);
-  border-left: 4px solid var(--amber-border-strong);
+  border: 1px solid var(--border);
   border-radius: 14px;
   box-shadow: var(--shadow-card);
 }
 
 .login-info {
   display: grid;
-  gap: 10px;
+  gap: 14px;
   min-inline-size: 0;
+  max-inline-size: 480px;
 }
 
-.login-kicker {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  width: fit-content;
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: var(--amber-soft);
-  border: 1px solid var(--amber-border);
-  color: var(--amber);
-  font-size: 11.5px;
-  font-weight: 600;
+.login-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.login-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 36px;
+  height: 36px;
+  border-radius: 8px;
+  background: var(--subtle);
+  color: var(--ink-secondary);
 }
 
 .login-card h2 {
@@ -405,39 +422,32 @@ dl, dd { margin: 0; }
 }
 
 #login-status {
-  margin: 0;
+  margin: 3px 0 0;
   font-size: 13px;
   color: var(--ink-secondary);
   overflow-wrap: anywhere;
 }
 
 .login-steps {
-  margin: 2px 0 0;
-  padding: 0;
+  margin: 0;
+  padding: 12px 0 0;
+  border-top: 1px solid var(--border);
   list-style: none;
   display: flex;
-  align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 8px 14px;
 }
 
-.step-chip {
+.login-steps li {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 10px;
-  border-radius: 8px;
-  background: var(--subtle);
-  border: 1px solid var(--border);
+  gap: 5px;
   font-size: 12px;
   color: var(--muted);
 }
 
-.step-chip.is-current,
-.step-chip.is-done {
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
-  color: var(--accent);
+.login-steps [aria-current="step"] {
+  color: var(--accent-deep);
   font-weight: 600;
 }
 
@@ -449,67 +459,47 @@ dl, dd { margin: 0; }
   place-items: center;
   font-size: 11px;
   font-weight: 700;
-  background: var(--border-strong);
-  color: var(--ink);
-}
-
-.step-chip.is-current .step-num,
-.step-chip.is-done .step-num {
-  background: #2563eb;
-  color: #ffffff;
-}
-
-.step-arrow {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.login-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin-top: 2px;
-}
-
-.login-hint {
-  font-size: 11.5px;
-  color: var(--muted);
-}
-
-.qr-frame {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  padding: 10px;
-  border-radius: 12px;
   background: var(--subtle);
-  border: 1px solid var(--border);
+  color: var(--muted);
 }
 
-.qr-frame:has(#login-qr[hidden]) {
-  display: none;
+.login-steps [aria-current="step"] .step-num {
+  background: var(--accent-soft);
+  color: var(--accent-deep);
 }
 
-.qr-pad {
-  padding: 8px;
-  border-radius: 10px;
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  line-height: 0;
+.login-steps .is-done {
+  color: var(--ink-secondary);
+}
+
+#login-retry {
+  justify-self: start;
 }
 
 #login-qr {
   display: block;
-  width: 184px;
+  justify-self: center;
+  width: 202px;
   max-width: 100%;
   height: auto;
+  padding: 8px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid var(--border);
 }
 
-.qr-meta {
-  font-size: 11px;
-  color: var(--muted);
+.overview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.overview-header h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
 }
 
 /* KPI Metrics */
@@ -558,6 +548,10 @@ dl, dd { margin: 0; }
   letter-spacing: -0.03em;
   line-height: 1.1;
   color: var(--ink);
+}
+
+#metric-tokens {
+  overflow-wrap: anywhere;
 }
 
 .metric-delta {
@@ -1355,12 +1349,6 @@ footer {
   .metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .login-card {
-    grid-template-columns: 1fr;
-  }
-  .qr-frame {
-    justify-self: center;
-  }
 }
 
 @media (max-width: 560px) {
@@ -1371,6 +1359,7 @@ footer {
     padding: 12px;
   }
   .login-card {
+    grid-template-columns: 1fr;
     padding: 16px 14px;
     gap: 16px;
   }
@@ -1417,6 +1406,7 @@ footer {
   .card,
   .topbar,
   .config-card,
+  .connection-reason,
   .login-card,
   .status-pill,
   .badge,

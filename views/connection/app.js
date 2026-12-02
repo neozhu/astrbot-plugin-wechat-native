@@ -1,6 +1,7 @@
 const bridge = window.AstrBotPluginView;
 const status = document.getElementById("connection-status");
 const online = document.getElementById("wechat-status");
+const notice = document.getElementById("connection-reason");
 const reason = document.getElementById("failure-reason");
 const button = document.getElementById("test-connection");
 const select = document.getElementById("robot-select");
@@ -12,7 +13,6 @@ const chartHint = "将指针移到柱形上或用 Tab 查看每日数量";
 const loginPanel = document.getElementById("login-panel");
 const loginStatus = document.getElementById("login-status");
 const loginQr = document.getElementById("login-qr");
-const loginQrMeta = document.getElementById("login-qr-meta");
 const loginRetry = document.getElementById("login-retry");
 const loginSteps = [
   document.getElementById("login-step-1"),
@@ -33,7 +33,8 @@ let botsLoaded = false;
 let chartDays = [];
 let viewRevision = 0;
 
-let selectedDays = 7;
+let selectedPeriod = "month";
+let panelRequest = 0;
 let threadFilter = "all";
 let threadSort = "received";
 let breakdownMode = "plugin";
@@ -42,8 +43,6 @@ let showAllThreads = false;
 const expandedSessionThreads = new Set();
 let lastPanelResult = null;
 let lastPanelMessage = "";
-
-const RANGE_LABELS = {1: "今日", 7: "近 7 天", 30: "近 30 天"};
 
 function currentView(botId, revision) {
   return select.value === botId && revision === viewRevision;
@@ -77,7 +76,8 @@ function setLoginStep(step) {
   for (const [index, el] of loginSteps.entries()) {
     const n = index + 1;
     el.classList.toggle("is-done", n < step);
-    el.classList.toggle("is-current", n === step);
+    if (n === step) el.setAttribute("aria-current", "step");
+    else el.removeAttribute("aria-current");
   }
 }
 
@@ -85,8 +85,6 @@ function clearQr() {
   loginQr.hidden = true;
   loginQr.removeAttribute("src");
   delete loginQr.dataset.generation;
-  loginQrMeta.hidden = true;
-  loginQrMeta.textContent = "";
 }
 
 async function renderLogin(entry, result, botId, revision) {
@@ -138,8 +136,6 @@ async function renderLogin(entry, result, botId, revision) {
   loginQr.src = qr.image;
   loginQr.dataset.generation = String(generation);
   loginQr.hidden = false;
-  loginQrMeta.textContent = `二维码代次 #${generation} · 有效`;
-  loginQrMeta.hidden = false;
 }
 
 function loginFailure(entry, botId, revision) {
@@ -245,7 +241,8 @@ function render(state, wechatOnline = null, failureReason = "") {
   }[state];
   online.dataset.state = wechatOnline === true ? "online" : wechatOnline === false ? "offline" : "unknown";
   online.textContent = wechatOnline === true ? "在线" : wechatOnline === false ? "离线" : "未检测";
-  reason.hidden = !failureReason;
+  notice.hidden = !failureReason;
+  notice.dataset.state = wechatOnline === false ? "offline" : state;
   reason.textContent = failureReason;
 }
 
@@ -339,33 +336,9 @@ function renderChart() {
   focusedGroup?.focus({preventScroll: true});
 }
 
-function deriveSummary(stats) {
-  if (stats?.summary) return stats.summary;
-  const days = Array.isArray(stats?.days) ? stats.days : [];
-  const source = selectedDays === 1
-    ? (stats?.today ? [stats.today] : [])
-    : days.filter(d => d && d.received !== null);
-  const sum = key => source.reduce((acc, item) => acc + (Number(item?.[key]) || 0), 0);
-  return {
-    received: sum("received"),
-    replied: sum("replied"),
-    failed: sum("failed"),
-    partial: sum("partial"),
-    pending_review: Number.isInteger(stats?.pending_review) ? stats.pending_review : 0,
-    group_received: 0,
-    private_received: 0,
-    active_threads: Array.isArray(stats?.threads) ? stats.threads.length : null,
-    active_groups: null,
-    active_privates: null,
-  };
-}
-
 function renderMetrics(stats, tokens) {
-  const available = stats?.available === true;
   const tokAvailable = tokens?.available === true;
-  document.getElementById("metric-range-badge").textContent = RANGE_LABELS[selectedDays] || "近 7 天";
-
-  const summary = available ? deriveSummary(stats) : null;
+  const summary = stats?.available === true ? stats.summary : null;
   const activeThreads = document.getElementById("metric-active-threads");
   const activeSplit = document.getElementById("metric-active-split");
   const receivedEl = document.getElementById("metric-received");
@@ -377,7 +350,7 @@ function renderMetrics(stats, tokens) {
   const replyRateEl = document.getElementById("metric-reply-rate");
   const healthBadge = document.getElementById("metric-health-badge");
 
-  if (!available || !summary) {
+  if (!summary) {
     activeThreads.textContent = "—";
     activeSplit.textContent = "";
     receivedEl.textContent = "—";
@@ -440,7 +413,7 @@ function renderMetrics(stats, tokens) {
     cacheBadge.textContent = "待接入";
     tokenIo.textContent = "暂无 AstrBot Token 记录";
   } else {
-    tokensEl.textContent = formatTokens(tokens.total_tokens);
+    tokensEl.textContent = number.format(tokens.total_tokens);
     tokenCallsEl.textContent = `${number.format(tokens.calls)} 次调用`;
     cacheBadge.textContent = typeof tokens.cache_hit_rate === "number"
       ? `缓存 ${(tokens.cache_hit_rate * 100).toFixed(0)}%`
@@ -814,13 +787,13 @@ function renderPanel(result, message = "") {
 }
 
 async function loadPanel(botId, revision) {
+  const requestId = ++panelRequest;
   try {
-    const params = selectedDays === 7 ? {bot_id: botId} : {bot_id: botId, days: selectedDays};
-    const result = await bridge.apiGet("connection/panel", params);
-    if (!currentView(botId, revision)) return;
+    const result = await bridge.apiGet("connection/panel", {bot_id: botId, period: selectedPeriod});
+    if (!currentView(botId, revision) || requestId !== panelRequest) return;
     renderPanel(result, result.reason || result.statistics?.reason || "");
   } catch {
-    if (!currentView(botId, revision)) return;
+    if (!currentView(botId, revision) || requestId !== panelRequest) return;
     renderPanel(null, "统计请求失败，请刷新重试");
   }
 }
@@ -883,15 +856,18 @@ async function checkConnection({background = false} = {}) {
 
 for (const btn of rangeButtons) {
   btn.addEventListener("click", () => {
-    const days = Number(btn.dataset.days);
-    if (![1, 7, 30].includes(days) || days === selectedDays) return;
-    selectedDays = days;
+    const period = btn.dataset.period;
+    if (period === selectedPeriod) return;
+    selectedPeriod = period;
     for (const b of rangeButtons) {
-      const active = Number(b.dataset.days) === selectedDays;
+      const active = b === btn;
       b.classList.toggle("active", active);
       b.setAttribute("aria-pressed", String(active));
     }
-    if (select.value) void loadPanel(select.value, viewRevision);
+    if (select.value) {
+      renderPanel(null, "统计加载中…");
+      void loadPanel(select.value, viewRevision);
+    }
   });
 }
 

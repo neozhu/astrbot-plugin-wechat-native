@@ -1,6 +1,7 @@
 """Read-only connection checks and statistics for the AstrBot Plugin View."""
 
 import asyncio
+from datetime import datetime
 
 from astrbot.api.star import StarTools
 from astrbot.api.web import json_response, request
@@ -54,15 +55,22 @@ class ConnectionView:
             config = NativeConfig.from_dict(robot)
         except (TypeError, ValueError):
             return _json({"reason": "配置无效，请检查机器人配置"})
-        raw_days = request.query.get("days", "7")
-        range_days = int(raw_days) if raw_days in {"1", "7", "30"} else 7
+        now = datetime.now().astimezone()
+        period = request.query.get("period")
+        if period == "today":
+            range_days = 1
+        elif period == "month":
+            range_days = now.day
+        else:
+            raw_days = request.query.get("days", "7")
+            range_days = int(raw_days) if raw_days in {"1", "7", "30"} else 7
         path = state_path(
             StarTools.get_data_dir(PLUGIN_ID), config.api_url, config.account_id, bot_id
         )
         journal_stats, token_stats = await asyncio.gather(
-            asyncio.to_thread(read_statistics, path, range_days=range_days),
+            asyncio.to_thread(read_statistics, path, range_days=range_days, now=now),
             read_token_usage(
-                self.context, bot_id, config.account_id, range_days=range_days
+                self.context, bot_id, config.account_id, range_days=range_days, now=now
             ),
         )
         candidate_threads = list(

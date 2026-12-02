@@ -44,6 +44,7 @@ def open_view(page, bots):
         window.calls = [];
         window.pendingChecks = [];
         window.pendingQrs = [];
+        window.pendingPanels = [];
         window.AstrBotPluginView = {
             ready: () => new Promise(resolve => { window.releaseReady = resolve; }),
             apiPost: (endpoint, params) => {
@@ -73,6 +74,9 @@ def open_view(page, bots):
                 if (endpoint === 'connection/bots') return Promise.resolve({bots: BOTS});
                 if (endpoint === 'connection/panel') {
                     if (window.panelError) return Promise.reject(new Error('PRIVATE DETAILS'));
+                    if (window.deferPanel) {
+                        return new Promise(resolve => window.pendingPanels.push(resolve));
+                    }
                     return Promise.resolve(window.panelResult || {
                         statistics: {available: false}, config: {}
                     });
@@ -116,7 +120,7 @@ def test_four_states_single_automatic_check_and_manual_retry(page):
     page.wait_for_timeout(100)
     assert page.evaluate("window.calls") == [
         ["connection/bots", {}],
-        ["connection/panel", {"bot_id": "native-1"}],
+        ["connection/panel", {"bot_id": "native-1", "period": "month"}],
         ["connection/check", {"bot_id": "native-1"}],
     ]
     page.get_by_role("button", name="刷新").click()
@@ -345,6 +349,7 @@ def test_native_connected_and_wechat_offline_are_shown_separately(page, reason):
     expect(page.locator("#wechat-status")).to_have_text("离线")
     expect(page.locator("#failure-reason")).to_be_visible()
     expect(page.locator("#failure-reason")).to_have_text(reason)
+    expect(page.locator(".connection-reason")).to_have_css("border-left-width", "1px")
     expect(page.get_by_role("button", name="刷新")).to_be_enabled()
 
 
@@ -366,6 +371,10 @@ def panel_result():
             "available": True,
             "days": days,
             "today": days[-1],
+            "summary": {
+                **{key: sum(day[key] for day in days) for key in ("received", "replied", "failed")},
+                "pending_review": 2,
+            },
             "pending_review": 2,
             "since": days[0]["date"] + "T12:00:00+08:00",
             "timezone": "CST",
@@ -428,6 +437,7 @@ def test_zero_counts_and_uncollected_days_are_distinct(page):
     for day in result["statistics"]["days"]:
         day.update(received=None, replied=None, failed=None, partial=None)
     result["statistics"]["days"][-1].update(received=0, replied=0, failed=0, partial=0)
+    result["statistics"]["summary"].update(received=0, replied=0, failed=0)
     page.evaluate("value => window.panelResult = value", result)
     start_check(page)
     complete(page, {"state": "failed", "wechat_online": None, "reason": "服务不可达"})
@@ -485,9 +495,13 @@ def test_automatic_refresh_preserves_offline_status_and_layout(page, result):
     start_check(page)
     complete(page, result)
     expect(page.get_by_role("button", name="刷新", exact=True)).to_be_enabled()
-    expect(page.locator("#failure-reason")).to_have_text(result["reason"])
     if result.get("health") == "offline":
         expect(page.locator("#login-qr")).to_be_visible()
+        notice = page.locator("#login-panel")
+        expect(page.locator("#failure-reason")).to_be_hidden()
+    else:
+        notice = page.locator("#failure-reason")
+        expect(notice).to_have_text(result["reason"])
     connection_status = page.locator("#connection-status").inner_text()
     wechat_status = page.locator("#wechat-status").inner_text()
     metrics_top = page.locator(".metrics").bounding_box()["y"]
@@ -497,8 +511,7 @@ def test_automatic_refresh_preserves_offline_status_and_layout(page, result):
         page.wait_for_function(f"window.pendingChecks.length === {index + 1}")
         expect(page.locator("#connection-status")).to_have_text(connection_status)
         expect(page.locator("#wechat-status")).to_have_text(wechat_status)
-        expect(page.locator("#failure-reason")).to_be_visible()
-        expect(page.locator("#failure-reason")).to_have_text(result["reason"])
+        expect(notice).to_be_visible()
         assert page.locator(".metrics").bounding_box()["y"] == metrics_top
         complete(page, result, index)
         expect(page.get_by_role("button", name="刷新", exact=True)).to_be_enabled()
@@ -529,8 +542,8 @@ def test_post_login_checks_preserve_offline_status_until_online(page):
         page.wait_for_function(f"window.pendingChecks.length === {index + 1}")
         expect(page.locator("#connection-status")).to_have_text("已连接")
         expect(page.locator("#wechat-status")).to_have_text("离线")
-        expect(page.locator("#failure-reason")).to_have_text("微信账号尚未登录")
-        expect(page.locator("#failure-reason")).to_be_visible()
+        expect(page.locator("#failure-reason")).to_be_hidden()
+        expect(page.locator("#login-status")).to_contain_text("登录任务已完成")
         assert page.locator(".metrics").bounding_box()["y"] == metrics_top
         complete(page, offline_result(), index)
         expect(page.get_by_role("button", name="刷新", exact=True)).to_be_enabled()
@@ -675,7 +688,7 @@ def test_scheme_a_threads_tokens_plugins_filters_and_xss_safety(page):
     expect(page.locator("#metric-active-threads")).to_have_text("3")
     expect(page.locator("#metric-received")).to_have_text("195")
     expect(page.locator("#metric-replied")).to_have_text("62")
-    expect(page.locator("#metric-tokens")).to_have_text("25.4k")
+    expect(page.locator("#metric-tokens")).to_have_text("25,400")
     expect(page.locator("#metric-cache-badge")).to_have_text("缓存 40%")
     expect(page.locator("#threads-body tr")).to_have_count(3)
     expect(page.locator("#threads-body tr").first).to_contain_text("<script>alert(1)</script>")
@@ -710,24 +723,61 @@ def test_scheme_a_threads_tokens_plugins_filters_and_xss_safety(page):
     expect(page.locator("#breakdown-list")).to_contain_text("群聊场景")
     expect(page.locator("#breakdown-list")).to_contain_text("22k")
 
-    # Time range switch requests updated days param
-    page.locator('#range-picker [data-days="1"]').click()
-    assert page.evaluate(
-        "window.calls.filter(c => c[0] === 'connection/panel').at(-1)"
-    ) == ["connection/panel", {"bot_id": "native-1", "days": 1}]
-
     for width in (320, 420, 1280):
         page.set_viewport_size({"width": width, "height": 800})
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
-def test_qr_login_shows_three_step_progress_and_generation_meta(page):
+def test_switching_usage_periods_displays_exact_tokens_and_ignores_old_responses(page):
+    month = rich_panel_result()
+    today = rich_panel_result()
+    today["tokens"]["total_tokens"] = 1234
+    open_view(page, [{"id": "native-1"}])
+    page.evaluate("value => window.panelResult = value", month)
+    start_check(page)
+    complete(page, {"state": "connected", "wechat_online": True})
+    picker = page.get_by_role("group", name="统计时间范围")
+    today_button = picker.get_by_role("button", name="今日")
+    month_button = picker.get_by_role("button", name="本月")
+    expect(picker.get_by_role("button")).to_have_count(2)
+    expect(month_button).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#metric-tokens")).to_have_text("25,400")
+
+    page.evaluate("value => window.panelResult = value", today)
+    today_button.click()
+    expect(today_button).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#metric-tokens")).to_have_text("1,234")
+    expect(page.locator("#daily-chart [data-day]")).to_have_count(7)
+
+    page.evaluate("window.deferPanel = true")
+    month_button.click()
+    expect(page.locator("#metric-tokens")).to_have_text("—")
+    today_button.click()
+    page.wait_for_function("window.pendingPanels.length === 2")
+    assert page.evaluate(
+        "window.calls.filter(c => c[0] === 'connection/panel').slice(-2)"
+    ) == [
+        ["connection/panel", {"bot_id": "native-1", "period": "month"}],
+        ["connection/panel", {"bot_id": "native-1", "period": "today"}],
+    ]
+    page.evaluate("value => window.pendingPanels[1](value)", today)
+    expect(page.locator("#metric-tokens")).to_have_text("1,234")
+    page.evaluate("value => window.pendingPanels[0](value)", month)
+    expect(page.locator("#metric-tokens")).to_have_text("1,234")
+
+
+def test_qr_login_shows_progress_in_a_single_card(page):
     open_view(page, [{"id": "native-1"}])
     start_check(page)
     complete(page, offline_result())
-    expect(page.locator("#login-step-1")).to_have_class("step-chip is-current")
-    expect(page.locator("#login-qr-meta")).to_have_text("二维码代次 #1 · 有效")
+    expect(page.locator("#login-step-1")).to_have_attribute("aria-current", "step")
+    expect(page.locator("#login-qr")).to_be_visible()
+    expect(page.locator("#failure-reason")).to_be_hidden()
+    expect(page.locator("#login-panel")).to_have_css("border-left-width", "1px")
+    for width in (320, 375, 900, 1280):
+        page.set_viewport_size({"width": width, "height": 640})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.evaluate("window.loginStatusResult = {state:'awaiting_approval', qr_available:false}")
-    expect(page.locator("#login-step-2")).to_have_class("step-chip is-current", timeout=4000)
-    expect(page.locator("#login-step-1")).to_have_class("step-chip is-done")
-    expect(page.locator("#login-qr-meta")).to_be_hidden()
+    expect(page.locator("#login-step-2")).to_have_attribute("aria-current", "step", timeout=4000)
+    expect(page.locator("#login-step-1")).not_to_have_attribute("aria-current", "step")
+    expect(page.locator("#login-qr")).to_be_hidden()
