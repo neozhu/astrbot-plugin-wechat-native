@@ -21,6 +21,8 @@ from .contact_card_tools import (
     READ_CARD,
     SEND_CARD,
     card_context,
+    card_result,
+    is_self_card_request,
     run_card,
 )
 from .event import PDF_CONTEXT_MARKER, WeChatNativeEvent, pdf_context_text
@@ -236,6 +238,8 @@ class WeChatNativePlugin(Star):
         self, event: AstrMessageEvent, contact_id: str = "self"
     ) -> str:
         """按当前用户请求向当前会话发送原生微信名片。
+
+        用户只要求发送名片时，直接调用工具。成功后省略文字确认，失败时说明结果。
 
         Args:
             contact_id(str): self 发送自己的名片。管理员可传已确认的 wxid_ 或 gh_ ID；
@@ -462,6 +466,21 @@ class WeChatNativePlugin(Star):
         if hidden:
             tools = [tool for tool in req.func_tool.tools if tool.name not in hidden]
             req.func_tool = ToolSet(tools) if tools else None
+        send_tool = req.func_tool.get_tool(SEND_CARD) if req.func_tool else None
+        if (
+            send_tool
+            and send_tool.active
+            and send_tool.handler_module_path == __name__
+            and is_self_card_request(event)
+        ):
+            outcome = await card_result(event, SEND_CARD, contact_id="self")
+            if event.is_stopped():
+                return
+            if outcome["status"] == "accepted":
+                event.adapter.state.mark_message(event.message_obj.message_id, "replied")
+            else:
+                await event.send(MessageChain().message(outcome["message"]))
+            event.stop_event()
 
     @filter.on_llm_request()
     async def attach_pdf_text(self, event: AstrMessageEvent, req: ProviderRequest):

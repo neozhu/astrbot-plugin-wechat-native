@@ -343,3 +343,85 @@ async def test_expired_recent_card_requires_explicit_reference(serve, tmp_path):
         assert json.loads(await plugin.wechat_read_contact_card(event, "card"))["status"] == "ok"
     finally:
         await adapter.terminate()
+
+
+@pytest.mark.parametrize(
+    "text,enabled,expected",
+    [
+        ("发一下你的微信名片，", True, True),
+        ("把你的微信名片发给我", True, True),
+        ("发一下你的微信名片", False, False),
+        ("发一下你的微信名片，再介绍一下你自己", True, False),
+        ("如果我说发一下你的微信名片，你会怎么回复？", True, False),
+    ],
+)
+async def test_plain_self_card_request_sends_only_one_card(
+    serve, tmp_path, text, enabled, expected
+):
+    raw = message(body=text)
+    adapter, queue, _, posts = await make_adapter(serve, tmp_path, raw)
+    plugin = object.__new__(module("main").WeChatNativePlugin)
+    try:
+        event = await deliver(adapter, queue, {"m1": raw})
+        req = self_card_request(enabled)
+        await plugin.scope_contact_card_tools(event, req)
+        assert event.is_stopped() is expected
+        if expected:
+            assert event.get_result().chain == []
+            assert [payload for _, payload in posts] == [
+                {"kind": "contact_card", "threadId": "peer", "contactId": "self"}
+            ]
+        else:
+            assert not posts
+    finally:
+        await adapter.terminate()
+
+
+def self_card_request(enabled=True):
+    from dataclasses import replace
+
+    from astrbot.api.provider import ProviderRequest
+    from astrbot.core.agent.tool import ToolSet
+    from astrbot.core.provider.register import llm_tools
+
+    tool = replace(
+        llm_tools.get_func("wechat_send_contact_card"),
+        handler_module_path=module("main").__name__,
+    )
+    return ProviderRequest(func_tool=ToolSet([tool]) if enabled else None)
+
+
+@pytest.mark.parametrize("card_status", [200, 503])
+async def test_plain_self_card_failure_has_one_feedback_message(serve, tmp_path, card_status):
+    raw = message(body="发一下你的微信名片")
+    adapter, queue, _, _ = await make_adapter(serve, tmp_path, raw)
+    plugin = object.__new__(module("main").WeChatNativePlugin)
+    posts = []
+
+    async def handler(req):
+        if req.method == "GET":
+            assert req.path.endswith("/sends/by-idempotency-key")
+            return web.json_response({}, status=404)
+        payload = await req.json()
+        posts.append(payload)
+        card_send = payload.get("kind") == "contact_card"
+        return web.json_response(
+            {
+                "id": "card-send" if card_send else "feedback",
+                "state": "failed" if card_send else "accepted",
+                "accountId": "a",
+                "destination": "peer",
+            },
+            status=card_status if card_send else 200,
+        )
+
+    try:
+        event = await deliver(adapter, queue, {"m1": raw})
+        adapter.client.api_url = await serve(handler) + "/v1"
+        await plugin.scope_contact_card_tools(event, self_card_request())
+        assert event.is_stopped()
+        assert posts[0] == {"kind": "contact_card", "threadId": "peer", "contactId": "self"}
+        expected = "操作结果暂时无法确认，请勿重复提交" if card_status == 503 else "操作未能完成"
+        assert posts[1:] == [{"threadId": "peer", "text": expected}]
+    finally:
+        await adapter.terminate()

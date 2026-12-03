@@ -15,7 +15,20 @@ CARD_TOOLS = {READ_CARD, SEND_CARD, ADD_FROM_CARD}
 CARD_TYPES = (42, 66, 67)
 CARD_KINDS = {"personal", "official_account", "wecom", "customer_support", "photo_account"}
 SHAREABLE_ID = re.compile(r"(?:wxid|gh)_[a-zA-Z0-9_-]{1,250}")
+SELF_CARD_REQUEST = re.compile(
+    r"(?:请)?(?:(?:给我)?(?:发送|发)(?:一下|一张)?(?:你自己的|你的)(?:微信)?名片(?:给我)?"
+    r"|把(?:你自己的|你的)(?:微信)?名片(?:发送|发)(?:一下)?给我)[，。！？,.!?]*"
+)
 MAX_RECENT_CARDS = 512
+
+
+def is_self_card_request(event):
+    raw = event.message_obj.raw_message
+    return (
+        isinstance(raw, dict)
+        and raw.get("type") == 1
+        and SELF_CARD_REQUEST.fullmatch(event.message_str.strip()) is not None
+    )
 
 
 def card_summary(raw):
@@ -298,16 +311,18 @@ class ContactCards:
             return result(SEND_CARD, status, sendId=send_id)
 
 
-async def run_card(event, action, **args):
+async def card_result(event, action, **args):
     try:
         ctx = card_context(event, add=action == ADD_FROM_CARD)
         cards = ctx.adapter.contact_cards
         if action == SEND_CARD:
-            output = await cards.send(ctx, **args)
-        elif action == READ_CARD:
-            output = await cards.read(ctx, **args)
-        else:
-            output = await ctx.adapter.friend_requests.send_from_card(ctx, **args)
+            return await cards.send(ctx, **args)
+        if action == READ_CARD:
+            return await cards.read(ctx, **args)
+        return await ctx.adapter.friend_requests.send_from_card(ctx, **args)
     except Exception as error:
-        output = error_result(action, error)
-    return encode(output)
+        return error_result(action, error)
+
+
+async def run_card(event, action, **args):
+    return encode(await card_result(event, action, **args))
