@@ -425,3 +425,35 @@ async def test_plain_self_card_failure_has_one_feedback_message(serve, tmp_path,
         assert posts[1:] == [{"threadId": "peer", "text": expected}]
     finally:
         await adapter.terminate()
+
+
+@pytest.mark.parametrize(
+    "body,mentioned,provider_prefix,direct",
+    [
+        ("@机器人\u2005发一下你的微信名片", True, "", True),
+        ("@机器人 发一下你的微信名片", True, "", True),
+        ("@机器人\u00a0发一下你的微信名片", True, "", True),
+        ("发一下你的微信名片 @机器人", True, "", True),
+        ("@机器人\u2005chat 发一下你的微信名片", True, "chat", True),
+        ("@机器人 发一下你的微信名片", False, "", False),
+        ("@机器人 先发点文字，再发一下你的微信名片", True, "", False),
+    ],
+)
+async def test_group_self_card_request_with_wake_text(
+    serve, tmp_path, body, mentioned, provider_prefix, direct
+):
+    thread = "room@chatroom"
+    raw = message(threadId=thread, body=body, mentions={"state": "known", "self": mentioned})
+    group_mode = "mention" if mentioned else "all"
+    adapter, queue, _, posts = await make_adapter(serve, tmp_path, raw, group_reply_mode=group_mode)
+    plugin = object.__new__(module("main").WeChatNativePlugin)
+    try:
+        event = await deliver(adapter, queue, {"m1": raw})
+        if provider_prefix:
+            event.set_extra("_consumed_provider_prefix", provider_prefix)
+        await plugin.scope_contact_card_tools(event, self_card_request())
+        assert event.is_stopped() is direct
+        expected = {"kind": "contact_card", "threadId": thread, "contactId": "self"}
+        assert [payload for _, payload in posts] == ([expected] if direct else [])
+    finally:
+        await adapter.terminate()

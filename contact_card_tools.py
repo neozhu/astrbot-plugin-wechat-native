@@ -4,6 +4,7 @@ import re
 import time
 from dataclasses import dataclass
 
+from .event import has_real_mention
 from .friend_requests import _hash, _opaque, _text
 from .native_client import NativeAPIError, SendError
 from .tool_support import ToolError, context, encode, error_result, result
@@ -19,16 +20,24 @@ SELF_CARD_REQUEST = re.compile(
     r"(?:请)?(?:(?:给我)?(?:发送|发)(?:一下|一张)?(?:你自己的|你的)(?:微信)?名片(?:给我)?"
     r"|把(?:你自己的|你的)(?:微信)?名片(?:发送|发)(?:一下)?给我)[，。！？,.!?]*"
 )
+MENTIONED_SELF_CARD_REQUEST = re.compile(
+    rf"(?:@[^@\s]+[^\S\r\n]+)*{SELF_CARD_REQUEST.pattern}(?:[^\S\r\n]+@[^@\s]+)*"
+)
 MAX_RECENT_CARDS = 512
 
 
 def is_self_card_request(event):
     raw = event.message_obj.raw_message
-    return (
-        isinstance(raw, dict)
-        and raw.get("type") == 1
-        and SELF_CARD_REQUEST.fullmatch(event.message_str.strip()) is not None
-    )
+    if not isinstance(raw, dict) or raw.get("type") != 1:
+        return False
+    text = event.message_str.strip()
+    prefix = event.get_extra("_consumed_provider_prefix")
+    if isinstance(prefix, str) and prefix:
+        text = text.removeprefix(prefix).lstrip()
+    # A real @ may survive the adapter's standard mention formatting cleanup.
+    if not event.is_private_chat() and has_real_mention(raw):
+        return MENTIONED_SELF_CARD_REQUEST.fullmatch(text) is not None
+    return SELF_CARD_REQUEST.fullmatch(text) is not None
 
 
 def card_summary(raw):
