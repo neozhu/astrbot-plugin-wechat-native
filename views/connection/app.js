@@ -281,7 +281,8 @@ function buildMonthlyTokenChart(dates, monthlyTokens, today) {
   const showDay = index => {
     activeIndex = index;
     tooltip.hidden = false;
-    tooltip.textContent = `${days[index]} · ${number.format(values[index])} Token`;
+    const label = days[index].slice(5).replace("-", "/");
+    tooltip.textContent = `${label} · ${formatTokenTotal(values[index])}`;
   };
 
   for (const [index, date] of days.entries()) {
@@ -572,15 +573,17 @@ function renderThreads(stats, tokens) {
     const actNums = document.createElement("div");
     actNums.className = "activity-nums mono";
     const recSpan = document.createElement("span");
+    recSpan.className = "truncate";
     const strongNum = document.createElement("span");
     strongNum.className = "strong";
     strongNum.textContent = number.format(item.received || 0);
-    recSpan.append(strongNum, " 条消息");
+    recSpan.append(strongNum, " 条");
     const repSpan = document.createElement("span");
-    repSpan.className = "reply-meta";
+    repSpan.className = "reply-meta truncate";
     const pct = item.received > 0 ? ((item.replied / item.received) * 100).toFixed(1) : "0.0";
-    repSpan.textContent = `${number.format(item.replied || 0)} 回复 · ${pct}%`;
+    repSpan.textContent = `${number.format(item.replied || 0)} 回复`;
     actNums.append(recSpan, repSpan);
+    actCell.title = `${strongNum.textContent} 条消息 · ${repSpan.textContent} · 回复率 ${pct}%`;
 
     const track = document.createElement("div");
     track.className = "dual-track";
@@ -593,7 +596,10 @@ function renderThreads(stats, tokens) {
     const repW = item.replied > 0 ? Math.max(3, Math.round((item.replied / maxHeat) * 100)) : 0;
     repBar.style.width = `${Math.min(100, repW)}%`;
     track.append(incBar, repBar);
-    actCell.append(actNums, track);
+    const rate = document.createElement("div");
+    rate.className = "activity-rate mono";
+    rate.append(track, `${pct}%`);
+    actCell.append(actNums, rate);
     tdAct.append(actCell);
 
     const tdTrend = document.createElement("td");

@@ -723,12 +723,21 @@ def test_scheme_a_threads_tokens_plugins_filters_and_xss_safety(page):
     expect(page.locator("#breakdown-list")).to_contain_text("群聊场景")
     expect(page.locator("#breakdown-list")).to_contain_text("22k")
 
-    for width in (320, 420, 1280):
+    chat = page.locator("#threads-body tr").filter(has_text="产品群")
+    received = chat.get_by_text("120 条", exact=True)
+    replied = chat.get_by_text("20 回复", exact=True)
+    rate = chat.get_by_text("16.7%", exact=True)
+    for width in (320, 420, 600, 1280):
         page.set_viewport_size({"width": width, "height": 800})
+        expect(received).to_be_visible()
+        expect(replied).to_be_visible()
+        expect(rate).to_be_visible()
+        assert received.bounding_box()["y"] == replied.bounding_box()["y"]
+        assert rate.bounding_box()["y"] > replied.bounding_box()["y"]
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
-def test_monthly_thread_token_bars_show_exact_daily_usage_on_hover(page):
+def test_monthly_thread_token_bars_show_compact_daily_usage_on_hover(page):
     page.set_viewport_size({"width": 1280, "height": 900})
     result = rich_panel_result()
     stats = result["statistics"]
@@ -749,12 +758,12 @@ def test_monthly_thread_token_bars_show_exact_daily_usage_on_hover(page):
     chart = chat.get_by_role("group", name="本月每日 Token 消耗")
     expect(chart.locator("[data-day]")).to_have_count(27)
     chart.locator('[data-day="2026-12-01"]').hover()
-    expect(chart.get_by_role("status")).to_have_text("2026-12-01 · 1,200 Token")
+    expect(chart.get_by_role("status")).to_have_text("12/01 · 1.2K")
     chart.locator('[data-day="2026-12-02"]').hover()
-    expect(chart.get_by_role("status")).to_have_text("2026-12-02 · 0 Token")
+    expect(chart.get_by_role("status")).to_have_text("12/02 · 0")
     chart.focus()
     chart.press("ArrowRight")
-    expect(chart.get_by_role("status")).to_have_text("2026-12-03 · 0 Token")
+    expect(chart.get_by_role("status")).to_have_text("12/03 · 0")
 
 
 def test_switching_usage_periods_displays_compact_tokens_and_ignores_old_responses(page):
