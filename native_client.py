@@ -2040,6 +2040,12 @@ class NativeClient:
         )
         return await self.sticker_send_receipt(thread, key, initial=value, record_job=record_job)
 
+    async def send_contact_card(self, thread: str, contact_id: str, key: str) -> dict:
+        value = await self._submit_send(
+            {"kind": "contact_card", "threadId": thread, "contactId": contact_id}, key
+        )
+        return await self._await_send_receipt(thread, key, value)
+
     async def sticker_send_receipt(
         self, thread, key, *, initial=None, job_id=None, record_job=None
     ):
@@ -2632,6 +2638,9 @@ class NativeClient:
         if quote is not None:
             payload["quote"] = quote
         value = await self._submit_send(payload, key)
+        return await self._await_send_receipt(thread, key, value)
+
+    async def _await_send_receipt(self, thread, key, value):
         deadline = asyncio.get_running_loop().time() + self.send_timeout
         send_id = None
         poll_failed = False

@@ -3,7 +3,7 @@
 让 AstrBot 接入个人微信，在私聊和群聊中使用模型、语音与插件能力。
 插件通过 **agent-wechat-native /v1 API** 连接微信，运行于 AstrBot 内，无需额外 Bridge 服务。
 
-**适配版本：** AstrBot `>=4.29.3,<5` · 推荐 Native `v3.4.1`（已绑定的状态库可在 `v2.7.1`–`v2.8.0` 继续接收事件）· Python `3.12+`
+**适配版本：** AstrBot `>=4.29.3,<5` · 推荐 Native `v3.9.0`（已绑定的状态库可在 `v2.7.1`–`v2.8.0` 继续接收事件）· Python `3.12+`
 
 插件 v0.4.0 适配 AstrBot v4.30.0 的插件市场元数据和可视化视图声明。AstrBot v4.29.3 仍可通过目录自动发现连接面板。
 
@@ -25,6 +25,9 @@
 
 在私聊可引用个人、公众号或企业微信名片，查看昵称、账号标识及名片携带的企业或认证信息。
 开启 `enable_history_tools` 后，私聊的最近消息和消息搜索也会展示已保存的联系人名片详情。[私聊名片读取](docs/features.md#消息引用回复)
+
+Native v3.9.0 起，机器人可在私聊或群聊被动接收名片，并按请求读取名片或发送自己的名片。
+管理员可分享指定联系人名片，也可在私聊中从个人名片提交好友申请。[原生微信名片](docs/features.md#原生微信名片native-v390)
 
 [原生表情功能](docs/features.md#原生表情native-v240)支持：
 读取引用表情和群内直发表情的预览，以及从已下载的 Saved/已添加官方表情包查找并发送原生表情。
@@ -168,6 +171,8 @@ AstrBot 的模型开关、全局白名单和插件权限仍需正确配置。
 | `wechat_action_admins` | `[]` | 可改群名/撤回消息的真实 `senderId`；空列表不授权任何人 |
 | `admin_token_file` | `/run/secrets/wechat-admin-token` | 管理凭据文件，用于面板扫码登录、群昵称与群改名、发送与接受好友申请 |
 | `enable_friend_requests` | `false` | 启用微信好友管理工具与好友申请通知，Native v2.7.1 起可用 |
+| `enable_contact_cards` | `true` | 启用原生名片工具，需 Native v3.9.0 或更高版本。收到名片时保持静默 |
+| `contact_card_context_ttl_seconds` | `300` | 近期名片定位时限，范围 1–300 秒 |
 
 群昵称/群改名需要单独配置 `admin_token_file`，且 Native Token 具有目标账号的 `admin` scope。
 按下方 Docker 示例填写 `/run/secrets/wechat-admin-token`，文件创建、签发及挂载见[管理 Token 步骤](#签发并保存管理-token)。
@@ -286,7 +291,7 @@ services:
         max-file: "3"
 
   agent-wechat:
-    image: ghcr.io/thisnick/agent-wechat-native:v3.4.1
+    image: ghcr.io/thisnick/agent-wechat-native:v3.9.0
     container_name: agent-wechat
     restart: unless-stopped
     network_mode: host
@@ -349,7 +354,7 @@ docker compose exec agent-wechat wx --server-name local accounts list
 ```
 
 记下返回的账号 `id`。如需使用已有官方微信资料，按
-[Native 登录说明](https://github.com/thisnick/agent-wechat/blob/v3.4.1/docs/src/content/docs/setup/connect.mdx)
+[Native 登录说明](https://github.com/thisnick/agent-wechat/blob/v3.9.0/docs/src/content/docs/zh-cn/start/connect.mdx)
 挂载资料目录；使用期间保持官方客户端关闭。
 
 #### 签发并保存管理 Token
@@ -516,8 +521,8 @@ ruff format --check .
 使用 Python 3.12 虚拟环境；生产安装由 AstrBot 处理 `requirements.txt`，无需安装开发依赖。
 
 - [AstrBot Docker 部署](https://docs.astrbot.app/deploy/astrbot/docker.html)
-- [Native Docker 部署](https://github.com/thisnick/agent-wechat/tree/v3.4.1/deploy/native)
-- [Native v3.4.1 API](https://github.com/thisnick/agent-wechat/blob/v3.4.1/docs/src/content/docs/use/api.mdx)
+- [Native Docker 部署](https://github.com/thisnick/agent-wechat/tree/v3.9.0/deploy/native)
+- [Native v3.9.0 API](https://github.com/thisnick/agent-wechat/blob/v3.9.0/docs/src/content/docs/zh-cn/api/overview.mdx)
 
 本插件采用 [MIT 许可证](LICENSE)。仅接入有权操作的微信账号。
 

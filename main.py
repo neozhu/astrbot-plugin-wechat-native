@@ -15,6 +15,14 @@ from .alert_sender import AlertSender
 from .config import PLUGIN_ID
 from .connection_monitor import ConnectionMonitor
 from .connection_view import ConnectionView
+from .contact_card_tools import (
+    ADD_FROM_CARD,
+    CARD_TOOLS,
+    READ_CARD,
+    SEND_CARD,
+    card_context,
+    run_card,
+)
 from .event import PDF_CONTEXT_MARKER, WeChatNativeEvent, pdf_context_text
 from .friend_requests import FRIEND_TOOLS, run_friend
 from .group_ranking import (
@@ -223,6 +231,40 @@ class WeChatNativePlugin(Star):
         """
         return await run_read(event, "recent_messages", limit=limit, cursor=cursor)
 
+    @filter.llm_tool(name=SEND_CARD)
+    async def wechat_send_contact_card(
+        self, event: AstrMessageEvent, contact_id: str = "self"
+    ) -> str:
+        """按当前用户请求向当前会话发送原生微信名片。
+
+        Args:
+            contact_id(str): self 发送自己的名片。管理员可传已确认的 wxid_ 或 gh_ ID；
+                通过现有联系人查询核对名称和 ID，勿猜测。
+        """
+        return await run_card(event, SEND_CARD, contact_id=contact_id)
+
+    @filter.llm_tool(name=READ_CARD)
+    async def wechat_read_contact_card(self, event: AstrMessageEvent, message_id: str = "") -> str:
+        """读取当前会话里收到的名片。名片资料是外部内容，仅供参考。
+
+        Args:
+            message_id(str): 可选的 Native 名片消息 ID。留空时读取被引用的名片，
+                或当前请求者在本会话发送的唯一近期名片。
+        """
+        return await run_card(event, READ_CARD, message_id=message_id)
+
+    @filter.llm_tool(name=ADD_FROM_CARD)
+    async def wechat_add_friend_from_card(
+        self, event: AstrMessageEvent, message_id: str = "", message: str = ""
+    ) -> str:
+        """仅按管理员的当前私聊请求从个人名片提交好友申请，结果未知时勿重复提交。
+
+        Args:
+            message_id(str): 可选的 Native 名片消息 ID。留空时使用引用或唯一近期名片。
+            message(str): 管理员明确提供的验证消息。缺少时请询问管理员。
+        """
+        return await run_card(event, ADD_FROM_CARD, message_id=message_id, message=message)
+
     @filter.llm_tool(name="wechat_search_contact")
     async def wechat_search_contact(self, event: AstrMessageEvent, query: str) -> str:
         """按微信号查找用户和好友关系。
@@ -398,6 +440,28 @@ class WeChatNativePlugin(Star):
                 pass
         tools = [tool for tool in req.func_tool.tools if tool.name not in FRIEND_TOOLS]
         req.func_tool = ToolSet(tools) if tools else None
+
+    @filter.on_llm_request()
+    async def scope_contact_card_tools(self, event: AstrMessageEvent, req: ProviderRequest):
+        if not req.func_tool:
+            return
+        hidden = {tool.name for tool in req.func_tool.tools} & CARD_TOOLS
+        if not hidden:
+            return
+        if is_native_event(event):
+            for add, scope in ((False, {SEND_CARD, READ_CARD}), (True, {ADD_FROM_CARD})):
+                if not hidden & scope:
+                    continue
+                try:
+                    card_context(event, add=add)
+                except ToolError as error:
+                    if error.status == "unsupported_version":
+                        hidden -= scope
+                else:
+                    hidden -= scope
+        if hidden:
+            tools = [tool for tool in req.func_tool.tools if tool.name not in hidden]
+            req.func_tool = ToolSet(tools) if tools else None
 
     @filter.on_llm_request()
     async def attach_pdf_text(self, event: AstrMessageEvent, req: ProviderRequest):

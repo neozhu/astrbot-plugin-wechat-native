@@ -270,21 +270,83 @@ class FriendRequests:
             await admin.open()
             return await self._mutate(ctx, action, admin, recipient_ref, message, request_id)
 
-    async def _mutate(self, ctx, action, admin, recipient_ref, message, request_id):
+    async def send_from_card(self, ctx, message_id, message):
+        from .adapter import track_send_task
+        from .contact_card_tools import ADD_FROM_CARD, SHAREABLE_ID, card_context, relationship
+
+        if not isinstance(message, str) or not message.strip():
+            return result(ADD_FROM_CARD, "invalid_request", message="请明确提供好友验证消息。")
+        adapter = self.adapter
+        cards = adapter.contact_cards
+        admin = adapter.admin_client
+        async with track_send_task(adapter), self._mutation_lock:
+            card_context(ctx.event, add=True)
+            source = cards.locate(ctx, message_id)
+            generation = cards.generation
+            first = await cards.load(ctx, source, add=True)
+            if first["cardKind"] != "personal" or relationship(first) == "self":
+                return result(ADD_FROM_CARD, "card_not_actionable")
+            if relationship(first) == "friend":
+                return result(ADD_FROM_CARD, "already_contact")
+            await admin.open()
+            fresh = await cards.load(ctx, source, add=True)
+            if cards.generation != generation:
+                raise ToolError("card_not_found")
+            if fresh["cardKind"] != "personal" or relationship(fresh) == "self":
+                return result(ADD_FROM_CARD, "card_not_actionable")
+            if relationship(fresh) == "friend":
+                return result(ADD_FROM_CARD, "already_contact")
+            username = fresh.get("username")
+            if first.get("username") != username:
+                raise ToolError("card_not_found")
+            target = (
+                _hash(username.casefold())
+                if isinstance(username, str)
+                and username.startswith("wxid_")
+                and SHAREABLE_ID.fullmatch(username)
+                else _hash("card-message", ctx.account, source.message_id)
+            )
+            outcome = await self._mutate(
+                ctx,
+                "send_request",
+                admin,
+                fresh.get("recipientRef"),
+                message,
+                "",
+                card_target=target,
+            )
+        status = {
+            "success": "submitted",
+            "pending": "needs_review",
+        }.get(outcome["status"], outcome["status"])
+        if outcome.get("reason") == "stale_recipient_reference":
+            status = "stale_reference"
+        return result(
+            ADD_FROM_CARD,
+            status,
+            **({"operationId": outcome["operationId"]} if outcome.get("operationId") else {}),
+        )
+
+    async def _mutate(
+        self, ctx, action, admin, recipient_ref, message, request_id, *, card_target=None
+    ):
         store = self.adapter.state
         sending = action == "send_request"
         if sending:
             if (
-                not _opaque(recipient_ref, 8192)
+                (card_target is None and not _opaque(recipient_ref, 8192))
                 or not isinstance(message, str)
                 or len(message.encode()) > 4096
                 or any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in message)
             ):
                 raise ToolError("invalid_request")
-            expiry, target = self._references.get(recipient_ref, (0, None))
-            if expiry <= time.time():
-                self._references.pop(recipient_ref, None)
-                return _outcome(action, "stale_recipient_reference")
+            if card_target is None:
+                expiry, target = self._references.get(recipient_ref, (0, None))
+                if expiry <= time.time():
+                    self._references.pop(recipient_ref, None)
+                    return _outcome(action, "stale_recipient_reference")
+            else:
+                target = card_target
             revision = _hash(ctx.message_id)
         else:
             if not _opaque(request_id):
@@ -301,10 +363,19 @@ class FriendRequests:
         }
         if existing and existing["status"] not in retryable:
             if existing["status"] == "contact" or (sending and existing["status"] == "submitted"):
+                if card_target is not None:
+                    status = (
+                        "already_submitted"
+                        if existing["status"] == "submitted"
+                        else "already_contact"
+                    )
+                    return _outcome(action, status, existing["operation_id"])
                 return _outcome(action, existing["status"], existing["operation_id"])
             return await self.inspect(
                 admin, action, existing["key"], existing["operation_id"], request_id
             )
+        if card_target is not None and not _opaque(recipient_ref, 8192):
+            return _outcome(action, "stale_recipient_reference")
         if not sending:
             try:
                 item = await self.detail(request_id)

@@ -38,6 +38,7 @@ from .config import (
     RECENT_GROUP_VOICE_SECONDS,
     NativeConfig,
 )
+from .contact_card_tools import CARD_TYPES, ContactCards, card_summary
 from .event import (
     WeChatNativeEvent,
     convert_message,
@@ -179,6 +180,7 @@ class WeChatNativeAdapter(Platform):
         self.history = HistoryTools(self)
         self.actions = WeChatActions(self)
         self.friend_requests = FriendRequests(self)
+        self.contact_cards = ContactCards(self)
         self.stickers = StickerService(self)
         self._terminate_lock = asyncio.Lock()
         self._last_time_warning = float("-inf")
@@ -254,6 +256,25 @@ class WeChatNativeAdapter(Platform):
             return ignored("missing_sender")
         cfg = self.native_config
         msg_type = raw.get("type")
+        if msg_type in CARD_TYPES:
+            thread = raw["threadId"]
+            if (
+                not cfg.enable_contact_cards
+                or thread.endswith("@im.chatroom")
+                or card_summary(raw) is None
+            ):
+                return ignored("contact_card_unavailable")
+            if thread.endswith("@chatroom"):
+                allowed = cfg.group_reply_mode != "disabled" and (
+                    not cfg.allowed_groups or thread in cfg.allowed_groups
+                )
+            else:
+                allowed = cfg.enable_private_reply and (
+                    not cfg.allowed_users or raw["senderId"] in cfg.allowed_users
+                )
+            if not allowed or not isinstance(raw.get("serverId"), str) or not raw["serverId"]:
+                return ignored("contact_card_not_admitted")
+            return "contact_card" if self._check_timestamp(raw) else ignored("invalid_timestamp")
         if msg_type == 49 and raw.get("appMessageType") in RED_PACKET_APP_TYPES:
             thread = raw["threadId"]
             if (
@@ -1084,6 +1105,7 @@ class WeChatNativeAdapter(Platform):
                 raise ValueError("invalid_recall_identity")
             self.state.recall(thread, server_id, message_id)
             self.summary_cache.recall(thread, server_id)
+            self.contact_cards.recall(thread, server_id)
             for store in (
                 self._recent_group_images,
                 self._recent_group_pdfs,
@@ -1114,6 +1136,12 @@ class WeChatNativeAdapter(Platform):
                         media_task.cancel()
             self.state.advance(cursor)
             return
+        if (
+            event["kind"] == "account.updated"
+            and data.get("accountId") == self.native_config.account_id
+            and data.get("authentication") in ("logged_out", "saved_unvalidated")
+        ):
+            self.contact_cards.clear()
         if event["kind"] == "friend_request.updated" and self.native_config.enable_friend_requests:
             await self.friend_requests.notify(event)
         if event["kind"] != "message.committed":
@@ -1170,6 +1198,12 @@ class WeChatNativeAdapter(Platform):
                 cursor, message_id, thread, raw.get("serverId"), "queued", received=received
             ):
                 await self._reply_to_red_packet(raw)
+            return
+        if kind == "contact_card":
+            if self.state.accept(
+                cursor, message_id, thread, raw["serverId"], kind, received=received
+            ):
+                self.contact_cards.remember(raw)
             return
         eligible = kind != "ignore"
         cacheable = self.native_config.enable_group_summary and self._eligible(
@@ -1292,7 +1326,11 @@ class WeChatNativeAdapter(Platform):
                                 "Native server identity changed; state retained for review"
                             )
                     self.state.bind_server(server_id, initial_cursor=initial_cursor)
-                    self.bot_self_id = account.get("ownUsername") or self.native_config.account_id
+                    own_username = account.get("ownUsername") or self.native_config.account_id
+                    if own_username != self.bot_self_id or not account.get("authenticated"):
+                        self.contact_cards.clear()
+                    self.bot_self_id = own_username
+                    self.contact_cards.set_native_version(status)
                     if recovery is None:
                         recovery = asyncio.create_task(self.actions.recover())
                         self.actions.tasks.add(recovery)
@@ -1814,6 +1852,7 @@ class WeChatNativeAdapter(Platform):
         for event in list(self._events.values()):
             event.stop_event()
         self.summary_cache.clear()
+        self.contact_cards.clear()
         self._recent_group_images.clear()
         self._recent_group_pdfs.clear()
         self._recent_group_voices.clear()

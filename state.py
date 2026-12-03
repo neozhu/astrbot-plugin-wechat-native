@@ -709,6 +709,13 @@ class StateStore:
         ).fetchall()
         return rows[0][0] if len(rows) == 1 else None
 
+    def contact_card_server_id(self, message_id: str, thread: str) -> str | None:
+        row = self.db.execute(
+            "SELECT server_id FROM messages WHERE id=? AND thread=? AND status='contact_card'",
+            (message_id, thread),
+        ).fetchone()
+        return row[0] if row else None
+
     def mark_message(self, message_id: str, status: str):
         with self.db:
             self.db.execute(

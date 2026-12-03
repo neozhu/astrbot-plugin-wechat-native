@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.5 — 2026-12-03
+
+- Add native WeChat contact cards for Native v3.9.0 and newer. Receive cards silently and let users read and share cards in the current chat.
+- Let administrators submit an explicit greeting from personal cards in private chat. Inspect uncertain results using the original operation and keep temporary references out of tool results.
+
 ## 0.4.4 — 2026-12-03
 
 - Show Today or This Month in the usage overview. The panel defaults to the current calendar month in the AstrBot server's local time and puts the full token count first for easier comparison with monthly plan limits.

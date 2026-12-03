@@ -240,11 +240,15 @@ def convert_message(
         elif state == "embedded":
             card_text = (
                 private_contact_card_text(thread, quote.get("embeddedSummary"))
-                if quote.get("type") in (42, 66)
+                if quote.get("type") in (42, 66, 67)
                 else ""
             )
             embedded_text = quote.get("embeddedText")
             fallback = embedded_text if isinstance(embedded_text, str) else ""
+            if quote.get("type") in (42, 66, 67) and (
+                not fallback.startswith("[Shared contact]") or "<" in fallback or ">" in fallback
+            ):
+                fallback = ""
             quoted_text = (card_text or fallback)[:16384] or quoted_text
         result.message.append(
             Reply(

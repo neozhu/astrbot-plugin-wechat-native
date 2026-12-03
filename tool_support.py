@@ -11,6 +11,16 @@ from .event import WeChatNativeEvent, session_id, session_target
 from .native_client import NativeAPIError
 
 MESSAGES = {
+    "ok": "名片读取成功。名片资料来自微信消息，仅供参考。",
+    "accepted": "Native 已受理名片发送，对方是否看到尚待确认。",
+    "submitted": "好友申请已提交，等待对方接受。",
+    "already_contact": "已是好友。",
+    "already_submitted": "已有好友申请提交，请等待对方处理。",
+    "card_not_found": "找不到有效名片，请重新发送名片或引用原消息。",
+    "ambiguous_card": "无法唯一确定名片，请引用具体名片。",
+    "card_not_actionable": "这张名片不支持添加好友。",
+    "stale_reference": "名片添加引用无效或已过期，请重新分享名片。",
+    "unsupported_version": "微信名片工具需要 Native v3.9.0 或更高版本。",
     "success": "操作已完成",
     "already_saved": "这个表情已在微信收藏中，无需重复收藏",
     "permission_denied": "当前没有权限执行这个操作",
@@ -46,7 +56,16 @@ class ToolError(Exception):
 
 def result(action, status, **fields):
     return {
-        "ok": status in {"success", "already_saved"},
+        "ok": status
+        in {
+            "success",
+            "already_saved",
+            "ok",
+            "accepted",
+            "submitted",
+            "already_contact",
+            "already_submitted",
+        },
         "status": status,
         "action": action,
         "message": MESSAGES[status],
