@@ -688,7 +688,7 @@ def test_scheme_a_threads_tokens_plugins_filters_and_xss_safety(page):
     expect(page.locator("#metric-active-threads")).to_have_text("3")
     expect(page.locator("#metric-received")).to_have_text("195")
     expect(page.locator("#metric-replied")).to_have_text("62")
-    expect(page.locator("#metric-tokens")).to_have_text("25,400")
+    expect(page.locator("#metric-tokens")).to_have_text("25.4K")
     expect(page.locator("#metric-cache-badge")).to_have_text("缓存 40%")
     expect(page.locator("#threads-body tr")).to_have_count(3)
     expect(page.locator("#threads-body tr").first).to_contain_text("<script>alert(1)</script>")
@@ -728,7 +728,36 @@ def test_scheme_a_threads_tokens_plugins_filters_and_xss_safety(page):
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
-def test_switching_usage_periods_displays_exact_tokens_and_ignores_old_responses(page):
+def test_monthly_thread_token_bars_show_exact_daily_usage_on_hover(page):
+    page.set_viewport_size({"width": 1280, "height": 900})
+    result = rich_panel_result()
+    stats = result["statistics"]
+    stats["today"]["date"] = "2026-12-27"
+    stats["month_token_dates"] = [f"2026-12-{day:02d}" for day in range(1, 32)]
+    stats["threads"][0]["monthly_tokens"] = {"2026-12-01": 1200, "2026-12-27": 4800}
+    result["tokens"]["total_tokens"] = 1_240_321
+    open_view(page, [{"id": "native-1"}])
+    page.evaluate("value => window.panelResult = value", result)
+    start_check(page)
+    complete(page, {"state": "connected", "wechat_online": True})
+
+    card = page.locator("#metric-tokens")
+    expect(card).to_have_text("1.2M")
+    expect(card).to_have_attribute("title", "1,240,321 Token")
+    expect(page.get_by_role("columnheader", name="本月每日 Token")).to_be_visible()
+    chat = page.get_by_role("row").filter(has_text="产品群")
+    chart = chat.get_by_role("group", name="本月每日 Token 消耗")
+    expect(chart.locator("[data-day]")).to_have_count(27)
+    chart.locator('[data-day="2026-12-01"]').hover()
+    expect(chart.get_by_role("status")).to_have_text("2026-12-01 · 1,200 Token")
+    chart.locator('[data-day="2026-12-02"]').hover()
+    expect(chart.get_by_role("status")).to_have_text("2026-12-02 · 0 Token")
+    chart.focus()
+    chart.press("ArrowRight")
+    expect(chart.get_by_role("status")).to_have_text("2026-12-03 · 0 Token")
+
+
+def test_switching_usage_periods_displays_compact_tokens_and_ignores_old_responses(page):
     month = rich_panel_result()
     today = rich_panel_result()
     today["tokens"]["total_tokens"] = 1234
@@ -741,12 +770,12 @@ def test_switching_usage_periods_displays_exact_tokens_and_ignores_old_responses
     month_button = picker.get_by_role("button", name="本月")
     expect(picker.get_by_role("button")).to_have_count(2)
     expect(month_button).to_have_attribute("aria-pressed", "true")
-    expect(page.locator("#metric-tokens")).to_have_text("25,400")
+    expect(page.locator("#metric-tokens")).to_have_text("25.4K")
 
     page.evaluate("value => window.panelResult = value", today)
     today_button.click()
     expect(today_button).to_have_attribute("aria-pressed", "true")
-    expect(page.locator("#metric-tokens")).to_have_text("1,234")
+    expect(page.locator("#metric-tokens")).to_have_text("1.2K")
     expect(page.locator("#daily-chart [data-day]")).to_have_count(7)
 
     page.evaluate("window.deferPanel = true")
@@ -761,9 +790,9 @@ def test_switching_usage_periods_displays_exact_tokens_and_ignores_old_responses
         ["connection/panel", {"bot_id": "native-1", "period": "today"}],
     ]
     page.evaluate("value => window.pendingPanels[1](value)", today)
-    expect(page.locator("#metric-tokens")).to_have_text("1,234")
+    expect(page.locator("#metric-tokens")).to_have_text("1.2K")
     page.evaluate("value => window.pendingPanels[0](value)", month)
-    expect(page.locator("#metric-tokens")).to_have_text("1,234")
+    expect(page.locator("#metric-tokens")).to_have_text("1.2K")
 
 
 def test_qr_login_shows_progress_in_a_single_card(page):
