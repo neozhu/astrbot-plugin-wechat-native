@@ -22,6 +22,9 @@ TOOLS = {
     "wechat_send_friend_request": {"recipient_ref", "message"},
     "wechat_list_friend_requests": {"search"},
     "wechat_accept_friend_request": {"request_id"},
+    "wechat_read_contact_card": {"message_id"},
+    "wechat_send_contact_card": {"contact_id"},
+    "wechat_add_friend_from_card": {"message_id", "message"},
 }
 
 
@@ -119,6 +122,8 @@ async def test_group_subsessions_cannot_expand_history_scope(serve, tmp_path, un
     [
         ("enable_history_tools", 1),
         ("enable_stickers", 1),
+        ("enable_contact_cards", 1),
+        ("contact_card_context_ttl_seconds", 301),
         ("enable_wechat_actions", "yes"),
         ("wechat_action_admins", "all"),
         ("wechat_action_admins", [None]),

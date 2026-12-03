@@ -53,6 +53,8 @@ DEFAULT_CONFIG = {
     "enable_history_tools": False,
     "enable_wechat_actions": False,
     "enable_friend_requests": False,
+    "enable_contact_cards": True,
+    "contact_card_context_ttl_seconds": 300,
     "wechat_action_admins": [],
     "admin_token_file": "/run/secrets/wechat-admin-token",
     "summary_max_messages": 200,
@@ -60,6 +62,16 @@ DEFAULT_CONFIG = {
 }
 
 CONFIG_METADATA = {
+    "enable_contact_cards": {
+        "type": "bool",
+        "description": "启用微信名片工具",
+        "hint": "Native v3.9.0 起可用。接收名片不会触发回复。",
+    },
+    "contact_card_context_ttl_seconds": {
+        "type": "int",
+        "description": "近期名片定位时限（秒）",
+        "hint": "1–300 秒，只定位同一会话中由当前请求者发送的唯一近期名片。",
+    },
     "enable_friend_requests": {
         "type": "bool",
         "description": "启用微信好友管理与好友申请通知",
@@ -260,6 +272,8 @@ class NativeConfig:
     enable_history_tools: bool = False
     enable_wechat_actions: bool = False
     enable_friend_requests: bool = False
+    enable_contact_cards: bool = True
+    contact_card_context_ttl_seconds: int = 300
     wechat_action_admins: frozenset[str] = frozenset()
     admin_token_file: str = field(default="", repr=False)
     summary_max_messages: int = 200
@@ -306,12 +320,14 @@ class NativeConfig:
             "enable_history_tools",
             "enable_wechat_actions",
             "enable_friend_requests",
+            "enable_contact_cards",
         ):
             if key in data and not isinstance(data[key], bool):
                 raise ValueError(f"{key} 必须是布尔值")
         for key, maximum, default in (
             ("summary_max_messages", 500, 200),
             ("summary_window_minutes", 1440, 60),
+            ("contact_card_context_ttl_seconds", 300, 300),
         ):
             value = data.get(key, default)
             if type(value) is not int or not 1 <= value <= maximum:
@@ -343,6 +359,8 @@ class NativeConfig:
             enable_history_tools=data.get("enable_history_tools", False),
             enable_wechat_actions=data.get("enable_wechat_actions", False),
             enable_friend_requests=data.get("enable_friend_requests", False),
+            enable_contact_cards=data.get("enable_contact_cards", True),
+            contact_card_context_ttl_seconds=data.get("contact_card_context_ttl_seconds", 300),
             admin_token_file=data.get("admin_token_file", ""),
             summary_max_messages=data.get("summary_max_messages", 200),
             summary_window_minutes=data.get("summary_window_minutes", 60),
