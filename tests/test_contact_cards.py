@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 import pytest
 from aiohttp import web
@@ -455,5 +456,54 @@ async def test_group_self_card_request_with_wake_text(
         assert event.is_stopped() is direct
         expected = {"kind": "contact_card", "threadId": thread, "contactId": "self"}
         assert [payload for _, payload in posts] == ([expected] if direct else [])
+    finally:
+        await adapter.terminate()
+
+
+@pytest.mark.parametrize(
+    "mode,prefix,mentioned,allowed_groups,admitted,sends_card",
+    [
+        ("mention", "", True, [], True, True),
+        ("mention", "kafka", False, [], False, False),
+        ("all", "", False, [], True, True),
+        ("all", "", True, ["other@chatroom"], False, False),
+        ("probability", "", True, [], True, True),
+        ("probability", "kafka", False, [], True, True),
+        ("probability", "", False, [], True, False),
+        ("disabled", "", True, [], False, False),
+    ],
+)
+async def test_group_card_send_follows_astrbot_wake(
+    serve, tmp_path, mode, prefix, mentioned, allowed_groups, admitted, sends_card
+):
+    from astrbot.core.pipeline.context import PipelineContext
+    from astrbot.core.pipeline.waking_check.stage import WakingCheckStage
+
+    thread = "room@chatroom"
+    mention = "@机器人\u2005" if mentioned else ""
+    raw = message(
+        threadId=thread,
+        body=f"{mention}{prefix}发一下你的微信名片",
+        mentions={"state": "known", "self": mentioned},
+    )
+    adapter, queue, _, posts = await make_adapter(
+        serve, tmp_path, raw, group_reply_mode=mode, allowed_groups=allowed_groups
+    )
+    plugin = object.__new__(module("main").WeChatNativePlugin)
+    try:
+        await adapter.process_native_event(native_event(raw))
+        assert queue.empty() is not admitted
+        if admitted:
+            event = queue.get_nowait()
+            config = {"platform_settings": {}, "admins_id": [], "wake_prefix": ["kafka"]}
+            manager = SimpleNamespace(context=SimpleNamespace(get_config=lambda umo: config))
+            wake = WakingCheckStage()
+            await wake.initialize(PipelineContext(config, manager, "default"))
+            await wake.process(event)
+            assert event.is_stopped() is not sends_card
+            await plugin.scope_contact_card_tools(event, self_card_request())
+            assert event.is_stopped()
+        expected = {"kind": "contact_card", "threadId": thread, "contactId": "self"}
+        assert [payload for _, payload in posts] == ([expected] if sends_card else [])
     finally:
         await adapter.terminate()
