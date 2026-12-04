@@ -126,9 +126,33 @@ class StickerService:
         return data
 
     async def _read_asset_content(self, message_id, asset, *, quoted, original=False, guard=None):
-        client = self.adapter.client
         if guard:
             guard()
+        try:
+            data, asset = await self._read_sticker_representation(
+                message_id, asset, quoted=quoted, original=original, guard=guard
+            )
+        except NativeAPIError as error:
+            if (
+                original
+                or not isinstance(asset.get("preview"), dict)
+                or error.status != 404
+                or error.code != "media_preview_unavailable"
+            ):
+                raise
+            if guard:
+                guard()
+            asset = await self._check_asset(message_id, asset, quoted=quoted, refresh_preview=True)
+            if guard:
+                guard()
+            data = await self.adapter.client.sticker_content(asset, original=True)
+        if guard:
+            guard()
+        await self._check_asset(message_id, asset, quoted=quoted)
+        return data, asset
+
+    async def _read_sticker_representation(self, message_id, asset, *, quoted, original, guard):
+        client = self.adapter.client
         try:
             data = await client.sticker_content(asset, original=original)
         except StickerPreviewMismatch:
@@ -143,9 +167,6 @@ class StickerService:
                 guard()
             asset = latest
             data = await client.sticker_content(asset, original=original)
-        if guard:
-            guard()
-        await self._check_asset(message_id, asset, quoted=quoted)
         return data, asset
 
     async def _check_asset(self, message_id, asset, *, quoted, refresh_preview=False):

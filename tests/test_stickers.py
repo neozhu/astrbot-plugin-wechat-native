@@ -247,6 +247,49 @@ async def test_sticker_delivers_regenerated_preview_only_for_same_source(
         await adapter.terminate()
 
 
+@pytest.mark.parametrize("quoted_message", [False, True], ids=["group-direct", "private-quote"])
+@pytest.mark.parametrize("preview_unavailable", [True, False], ids=["unavailable", "forbidden"])
+async def test_sticker_uses_verified_original_when_native_preview_is_unavailable(
+    serve, tmp_path, quoted_message, preview_unavailable
+):
+    from astrbot.api.message_components import Image
+
+    raw = quoted() if quoted_message else message(threadId="room@chatroom", type=47, body=None)
+
+    async def preview_error_serve(default_handler):
+        async def handler(req):
+            if req.path.endswith("/content") and req.query.get("representation") == "preview":
+                status, error = 403, "forbidden"
+                if preview_unavailable:
+                    native.asset.pop("preview", None)
+                    status, error = 404, "media_preview_unavailable"
+                return web.json_response({"error": {"code": error}}, status=status)
+            return await default_handler(req)
+
+        return await serve(handler)
+
+    native, adapter = await setup(
+        preview_error_serve, tmp_path, raw, group_reply_mode="probability"
+    )
+    native.asset["preview"] = {
+        "sourceSha256": native.asset["sha256"],
+        "contentType": "image/gif",
+        "byteLength": len(GIF),
+        "sha256": native.asset["sha256"],
+    }
+    try:
+        await process_quote(adapter, raw)
+        if preview_unavailable:
+            event = adapter._event_queue.get_nowait()
+            assert any(isinstance(component, Image) for component in event.message_obj.message)
+            assert native.content_requests == [{}]
+        else:
+            assert adapter._event_queue.empty()
+            assert native.content_requests == []
+    finally:
+        await adapter.terminate()
+
+
 @pytest.mark.parametrize(
     "mode,options,asset_state,delivered",
     [
