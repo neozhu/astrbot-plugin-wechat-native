@@ -66,7 +66,7 @@ from .native_client import (
     load_outgoing_voice,
 )
 from .state import StateIdentityError, StateStore, cursor_number, state_path
-from .sticker_service import StickerReadError, StickerService, quoted_sticker_candidate
+from .sticker_service import StickerService, quoted_sticker_candidate
 from .summary import GroupSummaryCache, is_summary_command
 from .wechat_actions import WeChatActions
 
@@ -723,7 +723,6 @@ class WeChatNativeAdapter(Platform):
         is_voice = media_kind == "voice"
         is_sticker = media_kind == "sticker"
         is_direct_sticker = is_sticker and not is_quote
-        sticker_stage = "prepare"
         is_link_card = media_kind == "link_card"
         label = {
             "pdf": "PDF",
@@ -814,12 +813,10 @@ class WeChatNativeAdapter(Platform):
                                 message_id, guard=guard
                             )
                         elif is_sticker:
-                            sticker_stage = "read"
                             if is_direct_sticker:
                                 data = await self.stickers.read_direct(raw, guard=guard)
                             else:
                                 data, _ = await self.stickers.read_quote(raw, guard=guard)
-                            sticker_stage = "render_preview"
                             image_bytes = await asyncio.to_thread(sticker_preview, data)
                         elif is_voice:
                             if is_quote or recent_request:
@@ -862,9 +859,7 @@ class WeChatNativeAdapter(Platform):
                                     )
                             except QuotedMediaMetadataError:
                                 image_bytes = await self._fetch_quote_original(raw, wrapped, guard)
-                except TimeoutError as error:
-                    if is_sticker:
-                        raise StickerReadError(sticker_stage, cause=error) from None
+                except TimeoutError:
                     if not is_link_card:
                         raise MediaError("unavailable", media_kind=media_kind) from None
                 except MediaError as error:
@@ -916,25 +911,12 @@ class WeChatNativeAdapter(Platform):
                 )
         except MediaError as error:
             log = logger.debug if error.reason in {"recalled", "not_pdf"} else logger.warning
-            if is_sticker:
-                details = (
-                    error.diagnostic
-                    if isinstance(error, StickerReadError)
-                    else f"stage={sticker_stage} error_type={type(error).__name__}"
-                )
-                log(
-                    "WeChat Native 表情处理终止：%s reason=%s message=%s",
-                    details,
-                    error.reason,
-                    message_id,
-                )
-            else:
-                log(
-                    "WeChat Native %s处理终止：message=%s reason=%s",
-                    label,
-                    message_id,
-                    error.reason,
-                )
+            log(
+                "WeChat Native %s处理终止：message=%s reason=%s",
+                label,
+                message_id,
+                error.reason,
+            )
             if error.reason == "not_pdf" and not passive_group_media:
                 # Only PDFs are handled; any other file is dropped without a reply. A
                 # text request that merely matched a recent non-PDF file stays ordinary chat.
