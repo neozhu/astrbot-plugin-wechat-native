@@ -359,8 +359,9 @@ async def test_sticker_content_failure_logs_native_status_and_code(
         await process_quote(adapter, raw)
         assert adapter._event_queue.empty()
         logs = caplog.text + capsys.readouterr().out
-        assert "stage=content" in logs
-        assert "http_status=409 native_code=media_not_available" in logs
+        terminal = next(line for line in logs.splitlines() if "表情处理终止" in line)
+        assert "表情处理终止：stage=content" in terminal
+        assert "http_status=409 native_code=media_not_available" in terminal
         assert "synthetic-private-body" not in logs
     finally:
         await adapter.terminate()
@@ -1459,8 +1460,9 @@ async def test_sticker_quote_logs_invalid_metadata_code(serve, tmp_path, caplog,
         await process_quote(adapter, raw)
         assert adapter._event_queue.empty()
         logs = caplog.text + capsys.readouterr().out
-        assert "stage=asset_lookup" in logs
-        assert "http_status=409 native_code=media_metadata_invalid" in logs
+        terminal = next(line for line in logs.splitlines() if "表情处理终止" in line)
+        assert "表情处理终止：stage=asset_lookup" in terminal
+        assert "http_status=409 native_code=media_metadata_invalid" in terminal
     finally:
         await adapter.terminate()
 
