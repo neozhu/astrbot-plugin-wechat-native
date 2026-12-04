@@ -16,6 +16,7 @@ from .native_client import (
     MediaError,
     NativeAPIError,
     NativeClient,
+    QuotedMediaMetadataError,
     SendError,
     StickerPreviewMismatch,
     _extract_job_error_code,
@@ -67,6 +68,33 @@ def quoted_sticker_candidate(raw):
     return quoted_sticker(raw) or missing_sticker_quote(raw)
 
 
+def _log_read_failure(message_id, stage, asset, *, error=None):
+    asset = asset or {}
+    state, reason = asset.get("state"), asset.get("reason")
+    states = (
+        "available", "pending", "failed", "cancelled", "unavailable", "expired", "unsupported"
+    )
+    status = native_code = None
+    if isinstance(error, NativeAPIError):
+        status, native_code = error.status, error.code
+    elif isinstance(error, QuotedMediaMetadataError):
+        status, native_code = 409, "media_metadata_invalid"
+    elif isinstance(error, TimeoutError):
+        native_code = "timeout"
+    logger.warning(
+        "WeChat Native 表情读取诊断：message=%s stage=%s asset_state=%s asset_code=%s "
+        "retryable=%s http_status=%s native_code=%s error_type=%s",
+        message_id,
+        stage,
+        state if state in states else None,
+        reason if isinstance(reason, str) and reason in _SAFE_CODES else None,
+        asset.get("retryable") is True,
+        status,
+        native_code,
+        type(error).__name__ if error else None,
+    )
+
+
 class StickerService:
     def __init__(self, adapter):
         self.adapter = adapter
@@ -75,6 +103,8 @@ class StickerService:
         client = self.adapter.client
         message_id = raw["id"]
         data = None
+        asset = None
+        stage = "asset_lookup"
         try:
             assets = await client.sticker_assets(message_id, quoted=False)
             if not assets:
@@ -88,22 +118,29 @@ class StickerService:
                 ),
             )
             if asset.get("state") == "pending":
+                stage = "transfer"
                 guard()
                 await self.transfer(raw, asset)
                 guard()
+                stage = "asset_reload"
                 assets = await client.sticker_assets(message_id, quoted=False)
                 asset = next((item for item in assets if item["id"] == asset["id"]), None)
                 if asset is None:
                     raise MediaError("unavailable", media_kind="sticker")
+            stage = "content"
             data, _ = await self._read_asset_content(message_id, asset, quoted=False, guard=guard)
         except NativeAPIError as error:
             media_error = _map_media_code(
                 error.code, quoted=False, status=error.status, media_kind="sticker"
             )
             if media_error.reason != "recalled":
+                if media_error.reason == "unavailable":
+                    _log_read_failure(message_id, stage, asset, error=error)
                 raise media_error from None
         except MediaError as error:
             if error.reason != "recalled":
+                if error.reason == "unavailable":
+                    _log_read_failure(message_id, stage, asset, error=error)
                 raise
 
         # A missing or recalled asset does not establish that the source message was recalled.
@@ -112,16 +149,20 @@ class StickerService:
             current = await client.message(message_id)
         except NativeAPIError as error:
             reason = "recalled" if error.code == "message_recalled" else "unavailable"
+            if reason == "unavailable":
+                _log_read_failure(message_id, "message_recheck", asset, error=error)
             raise MediaError(reason, media_kind="sticker") from None
         guard()
         if any(
             current.get(key) != raw.get(key)
             for key in ("id", "accountId", "threadId", "serverId", "senderId", "type")
         ):
+            _log_read_failure(message_id, "message_recheck", asset)
             raise MediaError("unavailable", media_kind="sticker")
         if current.get("recall") is not None:
             raise MediaError("recalled", media_kind="sticker")
         if data is None:
+            _log_read_failure(message_id, stage, asset)
             raise MediaError("unavailable", media_kind="sticker")
         return data
 
@@ -282,12 +323,16 @@ class StickerService:
             await self._check_original_message(raw, source_message_id)
 
     async def read_quote_with_source(self, raw, *, original=False, guard=None):
+        asset = None
+        stage = "quote_source"
         try:
             async with asyncio.timeout(self.adapter.client.media_timeout):
                 if guard:
                     guard()
                 source_message_id, is_embedded = await self._resolve_quote_source(raw)
+                stage = "quote_check"
                 await self.check_quote(raw, source_message_id=source_message_id)
+                stage = "asset_lookup"
                 assets = await self.adapter.client.sticker_assets(
                     source_message_id, quoted=is_embedded
                 )
@@ -296,25 +341,37 @@ class StickerService:
                     raise MediaError("unsupported_format", media_kind="sticker")
                 asset = sorted(candidates, key=lambda a: a.get("variant") != "original")[0]
                 if asset.get("state") == "pending":
+                    stage = "transfer"
                     await self.transfer(raw, asset, source_message_id=source_message_id)
+                    stage = "asset_reload"
                     assets = await self.adapter.client.sticker_assets(
                         source_message_id, quoted=is_embedded
                     )
                     asset = next((a for a in assets if a["id"] == asset["id"]), None)
                     if asset is None:
                         raise MediaError("unavailable", media_kind="sticker")
+                stage = "content"
                 data, asset = await self._read_asset_content(
                     source_message_id, asset, quoted=is_embedded, original=original, guard=guard
                 )
+                stage = "quote_recheck"
                 await self.check_quote(raw, source_message_id=source_message_id)
                 if guard:
                     guard()
                 return data, asset, source_message_id
         except NativeAPIError as error:
-            raise _map_media_code(
+            media_error = _map_media_code(
                 error.code, quoted=True, status=error.status, media_kind="sticker"
-            ) from None
-        except TimeoutError:
+            )
+            if media_error.reason == "unavailable":
+                _log_read_failure(raw["id"], stage, asset, error=error)
+            raise media_error from None
+        except MediaError as error:
+            if error.reason == "unavailable":
+                _log_read_failure(raw["id"], stage, asset, error=error)
+            raise
+        except TimeoutError as error:
+            _log_read_failure(raw["id"], stage, asset, error=error)
             raise MediaError("unavailable", media_kind="sticker") from None
 
     async def read_quote(self, raw, *, original=False, guard=None):

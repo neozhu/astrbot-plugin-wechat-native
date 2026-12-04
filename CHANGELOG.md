@@ -59,7 +59,7 @@
 - Send the staged bytes when a compressed GIF falls back to an ordinary image, so the payload and the source identity describe the same media.
 - Mention in the form hint that compression composites transparency onto white.
 
-## 0.3.24 — 2026-11-22
+## 0.3.24 — 2026-11-22你
 
 - Fit oversized GIFs into the sticker limits before preparing them, so chat GIFs above 1 MiB still become animated stickers instead of falling back to a static image. A GIF that already fits is uploaded unchanged and Native keeps its exact bytes.
 - Add the `gif_sticker_compression` setting: `auto` shrinks, samples frames and reduces colours; `conservative` only shrinks and reduces colours; `none` leaves the bytes alone. Compression runs off the event loop with a 30 s budget and never fails the send.

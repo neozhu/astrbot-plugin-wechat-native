@@ -337,6 +337,35 @@ async def test_direct_group_sticker_delivers_previews(
         await adapter.terminate()
 
 
+@pytest.mark.parametrize("quoted_message", [False, True], ids=["group-direct", "private-quote"])
+async def test_sticker_content_failure_logs_native_status_and_code(
+    serve, tmp_path, caplog, capsys, quoted_message
+):
+    raw = quoted() if quoted_message else message(threadId="room@chatroom", type=47, body=None)
+
+    async def content_error_serve(default_handler):
+        async def handler(req):
+            if req.path.endswith("/content"):
+                return web.json_response(
+                    {"error": {"code": "media_not_available", "message": "synthetic-private-body"}},
+                    status=409,
+                )
+            return await default_handler(req)
+
+        return await serve(handler)
+
+    _, adapter = await setup(content_error_serve, tmp_path, raw, group_reply_mode="probability")
+    try:
+        await process_quote(adapter, raw)
+        assert adapter._event_queue.empty()
+        logs = caplog.text + capsys.readouterr().out
+        assert "stage=content" in logs
+        assert "http_status=409 native_code=media_not_available" in logs
+        assert "synthetic-private-body" not in logs
+    finally:
+        await adapter.terminate()
+
+
 @pytest.mark.parametrize("mode", ["all", "probability"])
 async def test_direct_group_sticker_polls_existing_pending_job_and_delivers(serve, tmp_path, mode):
     from astrbot.api.message_components import At, Image, Reply
@@ -1410,6 +1439,28 @@ async def test_missing_sticker_quote_resolves_original_message_without_saving(se
         assert any(p.endswith("/messages/m_orig/media") for _, p, _, _ in native.calls)
 
         assert not any(c[0] == "POST" for c in native.calls)
+    finally:
+        await adapter.terminate()
+
+
+async def test_sticker_quote_logs_invalid_metadata_code(serve, tmp_path, caplog, capsys):
+    raw = quoted()
+
+    async def invalid_quote_serve(default_handler):
+        async def handler(req):
+            if req.path.endswith("/messages/m1/media"):
+                return web.json_response({"error": {"code": "media_metadata_invalid"}}, status=409)
+            return await default_handler(req)
+
+        return await serve(handler)
+
+    _, adapter = await setup(invalid_quote_serve, tmp_path, raw)
+    try:
+        await process_quote(adapter, raw)
+        assert adapter._event_queue.empty()
+        logs = caplog.text + capsys.readouterr().out
+        assert "stage=asset_lookup" in logs
+        assert "http_status=409 native_code=media_metadata_invalid" in logs
     finally:
         await adapter.terminate()
 
