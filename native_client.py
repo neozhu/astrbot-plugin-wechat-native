@@ -193,6 +193,11 @@ class QuotedMediaMetadataError(MediaError):
         super().__init__("unavailable", media_kind=media_kind)
 
 
+class StickerPreviewMismatch(MediaError):
+    def __init__(self):
+        super().__init__("unavailable", media_kind="sticker")
+
+
 class SendError(Exception):
     """A retained send requires inspection. Never automatically create a new key."""
 
@@ -1200,6 +1205,8 @@ class NativeClient:
             raise MediaError("too_large")
         data, _ = await self.media_content(asset["id"], preview=use_preview)
         if len(data) != size or hashlib.sha256(data).hexdigest() != sha.lower():
+            if use_preview:
+                raise StickerPreviewMismatch()
             raise MediaError("unavailable")
         validate_image_bytes(data)
         return data
