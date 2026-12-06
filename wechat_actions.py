@@ -8,7 +8,8 @@ import time
 import unicodedata
 from datetime import datetime
 
-from .native_client import NativeAPIError
+from .event import targeted_pat_sender
+from .native_client import NativeAPIError, SendError
 from .tool_support import ToolError, context, encode, error_result, result
 
 FINAL = {
@@ -20,6 +21,7 @@ FINAL = {
     "already_recalled",
     "not_recallable",
 }
+SEND_PAT = "wechat_send_pat"
 
 
 class WeChatActions:
@@ -349,3 +351,114 @@ async def run_action(event, action, **params):
     finally:
         if actions:
             actions.tasks.discard(task)
+
+
+def _pat_result(status: str, *, replayed: bool = False) -> str:
+    if status == "accepted":
+        message = "已返回这条请求原有的拍一拍回执。" if replayed else "微信已接受拍一拍。"
+        return encode(result(SEND_PAT, status, message=message, replayed=replayed))
+    return encode(result(SEND_PAT, status))
+
+
+async def _pat_group_target(ctx, name: str) -> str:
+    page = await ctx.adapter.history.members(ctx, name, 50, "")
+    name_fields = ("username", "displayName", "roomDisplayName", "mentionName", "nickname", "alias")
+    matches = {
+        member["username"]
+        for member in page["items"]
+        if any(member[field] == name for field in name_fields)
+    }
+    if page["hasMore"] or len(matches) != 1:
+        raise ToolError("ambiguous_target")
+    return matches.pop()
+
+
+async def run_pat(event, target: str) -> str:
+    from .adapter import track_send_task
+
+    try:
+        ctx = context(event, send=True)
+        adapter = ctx.adapter
+        if targeted_pat_sender(event.message_obj.raw_message, adapter.bot_self_id) is not None:
+            raise ToolError("permission_denied")
+        if (
+            not isinstance(target, str)
+            or len(target.encode()) > 256
+            or any(unicodedata.category(c) == "Cc" for c in target)
+        ):
+            raise ToolError("invalid_request")
+        target = target.strip() or ctx.sender
+        if not ctx.thread.endswith("@chatroom") and target != ctx.thread:
+            raise ToolError("permission_denied")
+        async with (
+            track_send_task(adapter),
+            adapter.loop_guard.gate(ctx.thread),
+            adapter._send_lock,
+        ):
+            ctx = context(event, send=True)
+            identity = [
+                ctx.account, adapter.meta().id, ctx.thread, ctx.message_id, adapter.bot_self_id
+            ]
+            key = "astrbot-pat-" + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+            store = adapter.state
+            previous = store.send_record(key)
+            if previous and previous["state"] in {"accepted", "failed"}:
+                return _pat_result(previous["state"], replayed=True)
+            if not previous:
+                if target != ctx.sender:
+                    target = await _pat_group_target(ctx, target)
+                    lookup = await adapter.client.group_member(ctx.thread, target)
+                    member = lookup.get("member")
+                    if (
+                        lookup.get("groupId") != ctx.thread
+                        or lookup.get("username") != target
+                        or lookup.get("state") != "present"
+                        or not isinstance(member, dict)
+                        or member.get("username") != target
+                    ):
+                        raise ToolError("permission_denied")
+                source = event.message_obj.raw_message
+                latest = await adapter.client.message(ctx.message_id)
+                context(event, send=True)
+                identity_fields = (
+                    "id", "accountId", "threadId", "senderId", "serverId", "direction"
+                )
+                if (
+                    any(latest.get(field) != source.get(field) for field in identity_fields)
+                    or latest.get("recall") is not None
+                    or event.get_extra("wechat_native_quote_invalidated")
+                ):
+                    raise ToolError("permission_denied")
+                store.begin_send(key, ctx.message_id, ctx.thread)
+            send_id = previous["send_id"] if previous else None
+            try:
+                receipt = (
+                    await adapter.client.send_intent_receipt(ctx.thread, key, send_id)
+                    if previous
+                    else await adapter.client.send_pat(
+                        ctx.thread,
+                        target,
+                        key,
+                        reference_message_id=ctx.message_id if target == ctx.sender else None,
+                    )
+                )
+            except SendError as error:
+                status = "failed" if error.state in {"failed", "cancelled"} else "needs_review"
+                store.finish_send(key, status, error.send_id)
+                return _pat_result(status)
+            except NativeAPIError as error:
+                if previous or error.code == "idempotency_conflict":
+                    store.finish_send(key, "needs_review", send_id)
+                    return _pat_result("needs_review")
+                store.finish_send(key, "failed")
+                raise
+            store.finish_send(key, "accepted", receipt["id"])
+            store.mark_message(ctx.message_id, "replied")
+            adapter.loop_guard.outgoing(ctx.thread, key, "", trigger=ctx.message_id)
+            return _pat_result("accepted", replayed=previous is not None)
+    except ToolError as error:
+        if error.status == "ambiguous_target":
+            return encode(result(SEND_PAT, error.status, message="请明确要拍一拍的当前群成员。"))
+        return encode(error_result(SEND_PAT, error))
+    except Exception as error:
+        return encode(error_result(SEND_PAT, error))

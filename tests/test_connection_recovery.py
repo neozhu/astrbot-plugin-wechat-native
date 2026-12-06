@@ -93,12 +93,18 @@ async def test_shared_probe_requires_strict_account_online(
     assert result.auth_state == auth_state
 
 
-async def test_native_login_uses_tag_specific_routes_body_and_admin_token(serve):
+async def test_native_login_uses_canonical_routes_body_and_admin_token(serve):
     calls = []
     image = png()
 
     async def handler(req):
         calls.append((req.method, req.raw_path))
+        if req.path not in {
+            "/v1/accounts/a/auth/login",
+            "/v1/accounts/a/operations/op-1",
+            "/v1/accounts/a/operations/op-1/qr",
+        }:
+            raise web.HTTPNotFound()
         assert req.headers["Authorization"] == "Bearer synthetic-admin-token"
         if req.method == "POST":
             assert req.headers["Idempotency-Key"] == "durable-key"
@@ -120,9 +126,9 @@ async def test_native_login_uses_tag_specific_routes_body_and_admin_token(serve)
         assert (await c.login_status("op-1"))["kind"] == "login"
         assert await c.login_qr("op-1", 1) == image
     assert calls == [
-        ("POST", "/v1/accounts/a/login-attempts"),
-        ("GET", "/v1/accounts/a/login-attempts/op-1"),
-        ("GET", "/v1/accounts/a/login-attempts/op-1/qr?generation=1"),
+        ("POST", "/v1/accounts/a/auth/login"),
+        ("GET", "/v1/accounts/a/operations/op-1"),
+        ("GET", "/v1/accounts/a/operations/op-1/qr?generation=1"),
     ]
 
 

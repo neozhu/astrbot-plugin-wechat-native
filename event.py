@@ -174,6 +174,33 @@ def has_real_mention(raw: dict) -> bool:
     )
 
 
+def targeted_pat_sender(raw: dict, self_id: str) -> str | None:
+    summary = raw.get("summary")
+    if (
+        raw.get("type") != 49
+        or raw.get("appMessageType") != 62
+        or raw.get("direction") != "incoming"
+        or raw.get("recall") is not None
+        or not isinstance(summary, dict)
+        or summary.get("kind") != "pat"
+        or summary.get("targetsSelf") is not True
+        or summary.get("pattedId") != self_id
+    ):
+        return None
+    sender, thread = summary.get("fromId"), raw.get("threadId")
+    if (
+        not isinstance(sender, str)
+        or not sender
+        or sender == self_id
+        or sender.endswith(("@chatroom", "@im.chatroom"))
+        or raw.get("senderId") not in (None, sender)
+        or not isinstance(thread, str)
+        or (not thread.endswith("@chatroom") and thread != sender)
+    ):
+        return None
+    return sender
+
+
 def convert_message(
     raw: dict,
     config,
@@ -185,7 +212,9 @@ def convert_message(
     sticker: bool = False,
 ) -> AstrBotMessage:
     result = AstrBotMessage()
-    thread, sender = raw["threadId"], raw["senderId"]
+    thread = raw["threadId"]
+    pat_sender = targeted_pat_sender(raw, self_id)
+    sender = pat_sender if pat_sender is not None else raw["senderId"]
     group = thread.endswith("@chatroom")
     result.type = MessageType.GROUP_MESSAGE if group else MessageType.FRIEND_MESSAGE
     result.self_id = self_id
@@ -196,6 +225,8 @@ def convert_message(
     result.sender = MessageMember(user_id=sender, nickname=sender)
     result.group = Group(group_id=thread) if group else None
     text = link_card_text(raw) or (raw["body"] if isinstance(raw.get("body"), str) else "")
+    if pat_sender is not None:
+        text = "[微信事件] 当前用户拍了拍你。"
     if voice_bytes is not None and raw.get("type") == 34:
         text = ""  # Native voice metadata is not the user's transcript; AstrBot ASR fills it.
     mentioned = group and has_real_mention(raw)
@@ -212,7 +243,9 @@ def convert_message(
     # "all" adds a wake marker to every group message. In "probability",
     # AstrBot applies the session's wake prefixes and proactive reply settings
     # to messages without a real mention.
-    if group and (mentioned or getattr(config, "group_reply_mode", "mention") == "all"):
+    if group and pat_sender is None and (
+        mentioned or getattr(config, "group_reply_mode", "mention") == "all"
+    ):
         result.message.append(At(qq=self_id))
     quote = raw.get("quote")
     if raw.get("type") == 49 and raw.get("appMessageType") == 57 and isinstance(quote, dict):
@@ -318,6 +351,12 @@ class WeChatNativeEvent(AstrMessageEvent):
     def __init__(self, message, adapter):
         super().__init__(message.message_str, message, adapter.meta(), message.session_id)
         self.adapter = adapter
+        raw = message.raw_message
+        if isinstance(raw, dict) and targeted_pat_sender(raw, message.self_id) is not None:
+            self.is_wake = True
+            self.is_at_or_wake_command = True
+            # A pat is a system row, not a mention or a quoteable text message.
+            self.set_extra("wechat_native_plain_reply", True)
 
     def set_forwarded_quote(self, body: str) -> None:
         reply = next(part for part in self.get_messages() if isinstance(part, Reply))

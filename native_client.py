@@ -36,13 +36,25 @@ from .config import (
 )
 from .state import cursor_number
 
+_MAX_JSON_BYTES = 1024 * 1024
+# Forwarded messages can carry both a rendered body and JSON-escaped chatHistory fields.
+_MAX_MESSAGE_JSON_BYTES = 2 * _MAX_JSON_BYTES
+# Native beta bounds serialized pagination rows at 32 MiB. Allow for the page envelope.
+_MAX_MESSAGE_PAGE_JSON_BYTES = 33 * _MAX_JSON_BYTES
+FORWARDED_ITEM_ID = re.compile(r"[0-9]{1,3}(?:_[0-9]{1,3}){0,4}")
+
 _SAFE_CODES = {
     "operation_in_progress",
+    "idempotency_conflict",
     "login_challenge_superseded",
     "event_cursor_expired",
     "invalid_cursor",
     "unauthorized",
     "forbidden",
+    "auth_required",
+    "service_stopping",
+    "session_superseded",
+    "push_session_superseded",
     "not_found",
     "contact_discovery_rejected",
     "contact_request_not_found",
@@ -54,13 +66,17 @@ _SAFE_CODES = {
     "account_not_found",
     "insufficient_scope",
     "media_not_cached",
+    "file_upload_pending",
     "media_not_available",
     "media_asset_not_found",
+    "chat_history_item_not_found",
     "media_preview_unavailable",
     "media_variant_unavailable",
     "media_metadata_unavailable",
     "media_metadata_invalid",
     "media_metadata_limit",
+    "media_voice_length_missing",
+    "media_server_id_missing",
     "media_key_missing",
     "media_identity_unavailable",
     "media_source_changed",
@@ -88,6 +104,10 @@ _SAFE_CODES = {
     "wxgf_preview_limit",
     "mention_member_unavailable",
     "mention_group_membership_unavailable",
+    "invalid_pat_request",
+    "pat_reference_unavailable",
+    "invalid_group_note_request",
+    "group_note_unavailable",
     "group_contact_unavailable",
     "group_state_incomplete",
     "voice_duration_limit",
@@ -97,6 +117,7 @@ _SAFE_CODES = {
     "sticker_source_not_allowed",
     "sticker_source_dns_not_public",
     "sticker_metadata_invalid",
+    "invalid_sticker_id",
     "sticker_pack_not_added",
     "custom_sticker_not_found",
     "unsupported_sticker_send_format",
@@ -108,6 +129,8 @@ _SAFE_CODES = {
     "sticker_pack_item_not_found",
     "sticker_pack_acquisition_rejected",
     "sticker_pack_detail_rejected",
+    "sticker_pack_list_rejected",
+    "sticker_pack_captions_rejected",
 }
 
 MEDIA_ERROR_MESSAGES = {
@@ -274,7 +297,7 @@ def _map_media_code(
         "voice_duration_limit",
     }:
         return MediaError("too_large", media_kind=media_kind)
-    if code == "media_expired" or (
+    if code in {"media_expired", "chat_history_item_not_found"} or (
         quoted
         and status == 404
         and code in {"not_found", "media_not_cached", "media_asset_not_found"}
@@ -891,11 +914,11 @@ class NativeClient:
         if self._session:
             await self._session.close()
 
-    async def _read_json(self, response) -> dict:
+    async def _read_json(self, response, *, max_bytes: int = _MAX_JSON_BYTES) -> dict:
         data = bytearray()
         async for part in response.content.iter_chunked(16384):
             data.extend(part)
-            if len(data) > 1024 * 1024:
+            if len(data) > max_bytes:
                 raise NativeAPIError(502)
         try:
             value = json.loads(data)
@@ -928,7 +951,15 @@ class NativeClient:
             code = default_code
         raise NativeAPIError(response.status, code)
 
-    async def _request(self, method: str, path: str, *, expected_status=None, **kwargs) -> dict:
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        expected_status=None,
+        max_json_bytes: int = _MAX_JSON_BYTES,
+        **kwargs,
+    ) -> dict:
         if self.closed:
             raise NativeAPIError(0)
         try:
@@ -938,7 +969,7 @@ class NativeClient:
                 await self._raise_for_status(response)
                 if expected_status is not None and response.status != expected_status:
                     raise NativeAPIError(502)
-                return await self._read_json(response)
+                return await self._read_json(response, max_bytes=max_json_bytes)
         except (aiohttp.ClientError, TimeoutError, OSError):
             raise NativeAPIError(0, "timeout") from None
 
@@ -993,7 +1024,7 @@ class NativeClient:
     async def start_login(self, key, *, force_qr=False):
         value = await self._request(
             "POST",
-            self.prefix + "/login-attempts",
+            self.prefix + "/auth/login",
             expected_status=202,
             headers={"Idempotency-Key": key},
             json={
@@ -1009,7 +1040,7 @@ class NativeClient:
     async def login_status(self, operation_id):
         value = await self._request(
             "GET",
-            self.prefix + "/login-attempts/" + quote(operation_id, safe=""),
+            self.prefix + "/operations/" + quote(operation_id, safe=""),
             expected_status=200,
         )
         return self._login_operation(value, operation_id)
@@ -1021,7 +1052,7 @@ class NativeClient:
             async with self._session.get(
                 self.api_url
                 + self.prefix
-                + "/login-attempts/"
+                + "/operations/"
                 + quote(operation_id, safe="")
                 + "/qr",
                 params={"generation": str(generation)},
@@ -1051,7 +1082,11 @@ class NativeClient:
             raise NativeAPIError(0, "timeout") from None
 
     async def message(self, message_id: str):
-        return await self._request("GET", self.prefix + "/messages/" + quote(message_id, safe=""))
+        return await self._request(
+            "GET",
+            self.prefix + "/messages/" + quote(message_id, safe=""),
+            max_json_bytes=_MAX_MESSAGE_JSON_BYTES,
+        )
 
     async def messages(self, thread: str, *, limit: int, cursor: str = "", query: str = ""):
         params = {"limit": str(limit)}
@@ -1060,7 +1095,10 @@ class NativeClient:
         if query:
             params["query"] = query
         return await self._request(
-            "GET", self.prefix + "/threads/" + quote(thread, safe="") + "/messages", params=params
+            "GET",
+            self.prefix + "/threads/" + quote(thread, safe="") + "/messages",
+            params=params,
+            max_json_bytes=_MAX_MESSAGE_PAGE_JSON_BYTES,
         )
 
     async def group(self, thread: str):
@@ -1165,10 +1203,16 @@ class NativeClient:
             "GET", self.prefix + "/contact-mutations/by-idempotency-key", params={"key": key}
         )
 
-    async def media_assets(self, message_id: str) -> dict:
-        return await self._request(
-            "GET", self.prefix + "/messages/" + quote(message_id, safe="") + "/media"
-        )
+    def _message_media_path(self, message_id: str, item_id: str | None) -> str:
+        path = self.prefix + "/messages/" + quote(message_id, safe="")
+        if item_id is not None:
+            if not FORWARDED_ITEM_ID.fullmatch(item_id):
+                raise NativeAPIError(400)
+            path += "/items/" + quote(item_id, safe="")
+        return path
+
+    async def media_assets(self, message_id: str, *, item_id: str | None = None) -> dict:
+        return await self._request("GET", self._message_media_path(message_id, item_id) + "/media")
 
     async def sticker_assets(self, message_id: str, *, quoted: bool = True) -> list[dict]:
         return await self._load_assets(message_id, "sticker", quoted=quoted)
@@ -1218,6 +1262,7 @@ class NativeClient:
         *,
         asset_id: str | None = None,
         key: str | None = None,
+        item_id: str | None = None,
     ) -> dict:
         logger.debug(
             "WeChat Native 请求媒体传输：message=%s quality=%s asset=%s",
@@ -1231,7 +1276,7 @@ class NativeClient:
         try:
             return await self._request(
                 "POST",
-                self.prefix + "/messages/" + quote(message_id, safe="") + "/media-transfers",
+                self._message_media_path(message_id, item_id) + "/media-transfers",
                 json=payload,
                 **({"headers": {"Idempotency-Key": key}} if key else {}),
             )
@@ -1322,11 +1367,22 @@ class NativeClient:
         except (aiohttp.ClientError, TimeoutError, OSError):
             raise NativeAPIError(0, "timeout") from None
 
-    async def _load_image_assets(self, message_id: str, *, quoted: bool, guard=None) -> list[dict]:
-        return await self._load_assets(message_id, "image", quoted=quoted, guard=guard)
+    async def _load_image_assets(
+        self, message_id: str, *, quoted: bool, guard=None, item_id: str | None = None
+    ) -> list[dict]:
+        return await self._load_assets(
+            message_id, "image", quoted=quoted, guard=guard, item_id=item_id
+        )
 
     async def _load_assets(
-        self, message_id: str, kind: str, *, quoted: bool, guard=None, allow_empty: bool = False
+        self,
+        message_id: str,
+        kind: str,
+        *,
+        quoted: bool,
+        guard=None,
+        allow_empty: bool = False,
+        item_id: str | None = None,
     ) -> list[dict]:
         _check_guard(guard)
         media_label = {
@@ -1342,9 +1398,11 @@ class NativeClient:
             "WeChat Native 查询%s资产：message=%s quoted=%s", media_label, message_id, quoted
         )
         try:
-            body = await self.media_assets(message_id)
+            body = await self.media_assets(message_id, item_id=item_id)
         except NativeAPIError as error:
-            if quoted and error.status == 409 and error.code == "media_metadata_invalid":
+            if item_id is None and quoted and error.status == 409 and (
+                error.code == "media_metadata_invalid"
+            ):
                 raise QuotedMediaMetadataError() from None
             logger.warning(
                 "WeChat Native %s资产查询失败：message=%s http_status=%s code=%s",
@@ -1371,6 +1429,7 @@ class NativeClient:
                 not isinstance(item, dict)
                 or item.get("accountId") != self.account_id
                 or item.get("messageId") != message_id
+                or item.get("itemId") != item_id
                 or not isinstance(item.get("id"), str)
                 or not item["id"]
             ):
@@ -1416,6 +1475,7 @@ class NativeClient:
         asset_id: str | None = None,
         quoted: bool = False,
         guard=None,
+        item_id: str | None = None,
     ) -> dict:
         if not isinstance(job_id, str) or not job_id:
             raise MediaError("unavailable")
@@ -1446,6 +1506,13 @@ class NativeClient:
                 or current.get("accountId") != self.account_id
                 or current.get("kind") not in {None, "download", "media"}
                 or (current.get("messageId") is not None and current.get("messageId") != message_id)
+                or (
+                    item_id is not None
+                    and (
+                        current.get("assetId") != asset_id
+                        or current.get("itemId", item_id) != item_id
+                    )
+                )
                 or (
                     asset_id is not None
                     and current.get("assetId") is not None
@@ -1653,10 +1720,13 @@ class NativeClient:
         quoted: bool = False,
         max_bytes: int = MAX_IMAGE_BYTES,
         guard=None,
+        item_id: str | None = None,
     ) -> bytes:
         try:
             async with asyncio.timeout(self.media_timeout):
-                assets = await self._load_image_assets(message_id, quoted=quoted, guard=guard)
+                assets = await self._load_image_assets(
+                    message_id, quoted=quoted, guard=guard, item_id=item_id
+                )
                 errors: list[MediaError] = []
                 tried_ids: set[str] = set()
 
@@ -1690,16 +1760,16 @@ class NativeClient:
                         ),
                         key=lambda a: _VARIANT_RANK.get(a.get("variant", ""), 99),
                     )
-                    if not transfer_candidates and not any(
+                    if item_id is not None or not transfer_candidates and not any(
                         a.get("variant") in {"original", "standard"} for a in assets
                     ):
-                        transfer_candidates = [
+                        transfer_candidates.extend(
                             a
                             for a in assets
                             if a.get("variant") == "thumbnail"
                             and a.get("state") not in _NON_TRANSFERABLE_STATES
-                        ]
-                        if not transfer_candidates and not quoted:
+                        )
+                        if not transfer_candidates and not quoted and item_id is None:
                             transfer_candidates = [{"id": None, "variant": "original"}]
                     for candidate in transfer_candidates:
                         size = (
@@ -1730,12 +1800,16 @@ class NativeClient:
                                     asset_id=candidate.get("id"),
                                     quoted=quoted,
                                     guard=guard,
+                                    item_id=item_id,
                                 )
                             else:
                                 _check_guard(guard)
                                 try:
                                     job = await self.transfer_media(
-                                        message_id, candidate.get("variant") or "original"
+                                        message_id,
+                                        candidate.get("variant") or "original",
+                                        asset_id=candidate["id"] if item_id is not None else None,
+                                        item_id=item_id,
                                     )
                                 except NativeAPIError as error:
                                     raise _map_media_code(
@@ -1749,9 +1823,10 @@ class NativeClient:
                                     asset_id=candidate.get("id"),
                                     quoted=quoted,
                                     guard=guard,
+                                    item_id=item_id,
                                 )
                             assets = await self._load_image_assets(
-                                message_id, quoted=quoted, guard=guard
+                                message_id, quoted=quoted, guard=guard, item_id=item_id
                             )
                             refreshed_high = sorted(
                                 (
@@ -1837,12 +1912,24 @@ class NativeClient:
             raise MediaError("unavailable") from None
 
     async def fetch_pdf(
-        self, message_id: str, *, max_bytes: int = MAX_PDF_BYTES, guard=None
+        self,
+        message_id: str,
+        *,
+        max_bytes: int = MAX_PDF_BYTES,
+        guard=None,
+        item_id: str | None = None,
+        item_filename: str | None = None,
     ) -> tuple[bytes, str]:
         """Download a validated PDF attachment as ``(bytes, filename)``; memory only."""
         try:
             async with asyncio.timeout(self.media_timeout):
-                return await self._fetch_pdf(message_id, max_bytes=max_bytes, guard=guard)
+                return await self._fetch_pdf(
+                    message_id,
+                    max_bytes=max_bytes,
+                    guard=guard,
+                    item_id=item_id,
+                    item_filename=item_filename,
+                )
         except TimeoutError:
             logger.warning(
                 "WeChat Native PDF 读取超时：message=%s timeout_seconds=%s",
@@ -1855,21 +1942,47 @@ class NativeClient:
                 raise
             raise MediaError(error.reason, media_kind="pdf") from None
 
-    async def _load_pdf_assets(self, message_id: str, guard=None) -> list[dict]:
-        assets = await self._load_assets(message_id, "file", quoted=False, guard=guard)
-        pdfs = [
-            asset
-            for asset in assets
-            if _effective_variant(asset) in {"original", ""}
-            and is_pdf_filename(asset.get("filename"))
-        ]
+    async def _load_pdf_assets(
+        self,
+        message_id: str,
+        guard=None,
+        *,
+        item_id: str | None = None,
+        item_filename: str | None = None,
+    ) -> list[dict]:
+        assets = await self._load_assets(
+            message_id, "file", quoted=False, guard=guard, item_id=item_id
+        )
+        pdfs = []
+        for asset in assets:
+            if _effective_variant(asset) not in {"original", ""}:
+                continue
+            filename = asset.get("filename")
+            if item_id is not None and is_pdf_filename(item_filename):
+                bare = filename.strip() if isinstance(filename, str) else filename
+                if bare not in (None, item_filename, item_filename[:-4]):
+                    continue
+                asset = {**asset, "filename": item_filename}
+            if is_pdf_filename(asset.get("filename")):
+                pdfs.append(asset)
         if not pdfs:
             # Native exposes the attachment's name only through its media asset.
             raise MediaError("not_pdf", media_kind="pdf")
         return pdfs
 
-    async def _fetch_pdf(self, message_id: str, *, max_bytes: int, guard=None) -> tuple[bytes, str]:
-        asset = (await self._load_pdf_assets(message_id, guard))[0]
+    async def _fetch_pdf(
+        self,
+        message_id: str,
+        *,
+        max_bytes: int,
+        guard=None,
+        item_id: str | None = None,
+        item_filename: str | None = None,
+    ) -> tuple[bytes, str]:
+        assets = await self._load_pdf_assets(
+            message_id, guard, item_id=item_id, item_filename=item_filename
+        )
+        asset = assets[0]
         state = asset.get("state")
         size = asset.get("byteLength")
         if not isinstance(size, int):
@@ -1894,7 +2007,12 @@ class NativeClient:
             if not isinstance(job_id, str) or not job_id:
                 _check_guard(guard)
                 try:
-                    initial = await self.transfer_media(message_id, "original")
+                    initial = await self.transfer_media(
+                        message_id,
+                        "original",
+                        asset_id=asset["id"] if item_id is not None else None,
+                        item_id=item_id,
+                    )
                 except NativeAPIError as error:
                     raise _map_media_code(
                         error.code, status=error.status, media_kind="pdf"
@@ -1902,9 +2020,16 @@ class NativeClient:
                 job_id = initial.get("id")
             _check_guard(guard)
             await self._poll_media_job(
-                job_id, message_id=message_id, initial=initial, asset_id=asset["id"], guard=guard
+                job_id,
+                message_id=message_id,
+                initial=initial,
+                asset_id=asset["id"],
+                guard=guard,
+                item_id=item_id,
             )
-            refreshed = await self._load_pdf_assets(message_id, guard)
+            refreshed = await self._load_pdf_assets(
+                message_id, guard, item_id=item_id, item_filename=item_filename
+            )
             asset = next((a for a in refreshed if a.get("state") == "available"), None)
             if asset is None:
                 raise MediaError("unavailable", media_kind="pdf")
@@ -2052,6 +2177,30 @@ class NativeClient:
             {"kind": "contact_card", "threadId": thread, "contactId": contact_id}, key
         )
         return await self._await_send_receipt(thread, key, value)
+
+    async def send_pat(
+        self, thread: str, user_id: str, key: str, *, reference_message_id: str | None = None
+    ) -> dict:
+        payload = {"kind": "pat", "threadId": thread, "userId": user_id}
+        if reference_message_id is not None:
+            payload["referenceMessageId"] = reference_message_id
+        value = await self._submit_send(payload, key)
+        return await self._await_send_receipt(thread, key, value)
+
+    async def send_group_note(
+        self, thread: str, key: str, *, title: str, text: str, entry_format: str, extra: str
+    ) -> dict:
+        payload = {"kind": "group_note", "threadId": thread, "title": title, "text": text}
+        if entry_format:
+            payload["format"] = entry_format
+        if extra:
+            payload["extra"] = extra
+        value = await self._submit_send(payload, key)
+        return await self._await_send_receipt(thread, key, value)
+
+    async def send_intent_receipt(self, thread: str, key: str, send_id: str | None) -> dict:
+        value = await self.send_by_key(key)
+        return await self._await_send_receipt(thread, key, value, expected_id=send_id)
 
     async def sticker_send_receipt(
         self, thread, key, *, initial=None, job_id=None, record_job=None
@@ -2647,9 +2796,9 @@ class NativeClient:
         value = await self._submit_send(payload, key)
         return await self._await_send_receipt(thread, key, value)
 
-    async def _await_send_receipt(self, thread, key, value):
+    async def _await_send_receipt(self, thread, key, value, *, expected_id=None):
         deadline = asyncio.get_running_loop().time() + self.send_timeout
-        send_id = None
+        send_id = expected_id
         poll_failed = False
         while True:
             if (

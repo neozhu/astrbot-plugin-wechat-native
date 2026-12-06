@@ -107,7 +107,7 @@ async def test_timeout_recovers_by_original_key_after_restart(serve, tmp_path):
     async def handler(req):
         if req.method == "PUT":
             mutations.append(req.headers["Idempotency-Key"])
-            return web.json_response({}, status=503)
+            return web.json_response({"error": {"code": "service_stopping"}}, status=503)
         if not recovered[0]:
             return web.json_response({}, status=404)
         assert req.query["key"] == mutations[0]

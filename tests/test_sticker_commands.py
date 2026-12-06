@@ -202,6 +202,23 @@ async def test_sync_failure_never_starts_downloads(serve, tmp_path, monkeypatch)
         await adapter.terminate()
 
 
+async def test_sync_without_native_login_keeps_original_submission(serve, tmp_path, monkeypatch):
+    _, adapter, event, _ = await setup(serve, tmp_path, monkeypatch)
+    calls = []
+
+    async def handler(req):
+        calls.append((req.method, req.path))
+        return web.json_response({"error": {"code": "auth_required"}}, status=409)
+
+    adapter.client.api_url = await serve(handler) + "/v1"
+    try:
+        assert "同步结果待核对" in await command(event)
+        assert "同步结果待核对" in await command(event)
+        assert calls == [("POST", "/v1/accounts/a/sticker-syncs")]
+    finally:
+        await adapter.terminate()
+
+
 async def test_sync_reports_unfinished_download_without_resubmitting(serve, tmp_path, monkeypatch):
     native, adapter, event, api = await setup(serve, tmp_path, monkeypatch)
     api.sync_immediate = True

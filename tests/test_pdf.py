@@ -100,6 +100,7 @@ def quote_message(**updates):
 class Env:
     def __init__(self):
         self.messages = {}
+        self.message_errors = {}
         self.assets = {}
         self.contents = {}
         self.media_errors = {}
@@ -147,6 +148,9 @@ async def make_env(serve, tmp_path, trigger, **options):
                         body=env.contents[asset_id], content_type="application/octet-stream"
                     )
             elif req.method == "GET" and "/messages/" in req.path:
+                if parts[-1] in env.message_errors:
+                    status, code = env.message_errors[parts[-1]]
+                    return web.json_response({"error": {"code": code}}, status=status)
                 if parts[-1] in env.messages:
                     return web.json_response(env.messages[parts[-1]])
             return await default_handler(req)
@@ -366,7 +370,11 @@ async def test_fetch_pdf_enforces_streaming_size_limit(serve):
 
 @pytest.mark.parametrize(
     "status,code,reason",
-    [(403, "insufficient_scope", "missing_scope"), (410, "message_recalled", "recalled")],
+    [
+        (403, "insufficient_scope", "missing_scope"),
+        (409, "file_upload_pending", "unavailable"),
+        (410, "message_recalled", "recalled"),
+    ],
 )
 async def test_fetch_pdf_maps_native_errors(serve, status, code, reason):
     async def handler(req):
@@ -412,6 +420,109 @@ async def test_private_pdf_reaches_the_llm_request_with_default_prompt(serve, tm
         await env.adapter.process_native_event(native_event(msg, "2"))
         assert env.queue.empty()
         assert len(env.content_requests) == 1
+    finally:
+        await env.adapter.terminate()
+
+
+@pytest.mark.parametrize("notice_subtype", [74, 131, None])
+async def test_completed_native_upload_delivers_pdf_once(serve, tmp_path, notice_subtype):
+    notice = file_message(server_id="799", appMessageType=notice_subtype)
+    file = file_message()
+    env = await make_env(serve, tmp_path, notice if notice_subtype is not None else file)
+    try:
+        if notice_subtype is not None:
+            await deliver(env, notice)
+            assert env.adapter.state.cursor == "1"
+            assert env.queue.empty() and not env.content_requests and not env.sent
+        env.add_file(file)
+        if notice_subtype is None:
+            # Replay may fetch the already replaced row for the original commit.
+            await deliver(env, file)
+        updated = native_event(file, "2")
+        updated["kind"] = "message.updated"
+        updated["data"].update(change="file_upload_completed", direction="incoming")
+        await env.adapter.process_native_event(updated)
+        await asyncio.gather(*list(env.adapter._media_tasks))
+        event = env.queue.get_nowait()
+        assert event.message_obj.raw_message["serverId"] == "800"
+        _, context = await llm_context(event)
+        assert UNIQUE in context_text(context)
+
+        await env.adapter.process_native_event(dict(updated, cursor="3"))
+        assert env.adapter.state.cursor == "3"
+        assert env.queue.empty() and len(env.content_requests) == 1 and not env.sent
+    finally:
+        await env.adapter.terminate()
+
+
+async def test_completed_upload_respects_existing_file_recall_tombstone(serve, tmp_path):
+    notice = file_message(server_id="799", appMessageType=74)
+    file = file_message()
+    env = await make_env(serve, tmp_path, notice)
+    try:
+        await deliver(env, notice)
+        await env.adapter.process_native_event(
+            {
+                "cursor": "2",
+                "kind": "message.recalled",
+                "data": {"threadId": "peer", "serverId": file["serverId"], "messageId": file["id"]},
+            }
+        )
+        env.add_file(file)
+        updated = native_event(file, "3")
+        updated["kind"] = "message.updated"
+        updated["data"].update(change="file_upload_completed", direction="incoming")
+        await env.adapter.process_native_event(updated)
+        assert env.adapter.state.cursor == "3"
+        assert env.adapter.state.message_status(file["id"]) == "recalled"
+        assert env.queue.empty() and not env.content_requests and not env.sent
+    finally:
+        await env.adapter.terminate()
+
+
+async def test_completed_upload_preserves_a_notice_journaled_before_the_upgrade(serve, tmp_path):
+    file = file_message()
+    env = await make_env(serve, tmp_path, file)
+    env.add_file(file)
+    try:
+        state = env.adapter.state
+        assert state.accept("1", file["id"], "peer", "799", "ignored")
+        updated = native_event(file, "2")
+        updated["kind"] = "message.updated"
+        updated["data"].update(change="file_upload_completed", direction="incoming")
+        await env.adapter.process_native_event(updated)
+        assert state.cursor == "2"
+        assert state.message_matches(file["id"], "peer", "799")
+        assert env.queue.empty() and not env.content_requests and not env.sent
+    finally:
+        await env.adapter.terminate()
+
+
+@pytest.mark.parametrize(
+    "status,code",
+    [(404, "media_not_cached"), (404, "account_not_found"), (503, "service_stopping")],
+)
+async def test_replaying_upload_notice_only_skips_a_removed_row(serve, tmp_path, status, code):
+    notice = file_message(server_id="799", appMessageType=74)
+    env = await make_env(serve, tmp_path, notice)
+    env.message_errors[notice["id"]] = (status, code)
+    try:
+        if code != "media_not_cached":
+            with pytest.raises(module("native_client").NativeAPIError) as error:
+                await deliver(env, notice)
+            assert error.value.status == status
+            assert env.adapter.state.cursor == "0"
+            return
+
+        await deliver(env, notice)
+        assert env.adapter.state.cursor == "1"
+        removed = native_event(notice, "2")
+        removed["kind"] = "message.updated"
+        removed["data"].update(change="file_upload_removed", direction="incoming")
+        await env.adapter.process_native_event(removed)
+        assert env.adapter.state.cursor == "2"
+        assert env.queue.empty() and not env.content_requests and not env.sent
+        assert env.paths == ["/v1/accounts/a/messages/file-1"]
     finally:
         await env.adapter.terminate()
 
@@ -781,6 +892,28 @@ async def test_group_pdf_then_mention_attaches_text(serve, tmp_path, mode, body,
         assert env.sent == []
         await env.adapter.process_native_event(native_event(request, "3"))
         assert env.queue.empty() and len(env.content_requests) == 1
+    finally:
+        await env.adapter.terminate()
+
+
+async def test_completed_group_upload_is_available_after_a_real_mention(serve, tmp_path):
+    request = group_request()
+    file = file_message(threadId=request["threadId"])
+    env = await make_env(serve, tmp_path, request, group_reply_mode="mention")
+    env.add_file(file)
+    try:
+        updated = native_event(file)
+        updated["kind"] = "message.updated"
+        updated["data"].update(change="file_upload_completed", direction="incoming")
+        await env.adapter.process_native_event(updated)
+        assert env.queue.empty() and not env.content_requests
+
+        await deliver(env, request, "2")
+        event = env.queue.get_nowait()
+        _, context = await llm_context(event)
+        assert UNIQUE in context_text(context)
+        assert env.adapter.state.cursor == "2"
+        assert len(env.content_requests) == 1 and not env.sent
     finally:
         await env.adapter.terminate()
 

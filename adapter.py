@@ -13,7 +13,7 @@ from pathlib import Path
 
 from astrbot.api import logger
 from astrbot.api.event import MessageChain
-from astrbot.api.message_components import Plain, Record, Video
+from astrbot.api.message_components import Image, Plain, Record, Video
 from astrbot.api.platform import (
     AstrBotMessage,
     Platform,
@@ -48,7 +48,9 @@ from .event import (
     serialize_chain,
     session_target,
     sticker_preview,
+    targeted_pat_sender,
 )
+from .forwarded_media import contains_attachment, requested_media_kind, select_attachment
 from .friend_requests import FriendRequests
 from .gif_compress import fit_sticker_gif
 from .history_tools import HistoryTools
@@ -71,6 +73,7 @@ from .summary import GroupSummaryCache, is_summary_command
 from .wechat_actions import WeChatActions
 
 FORWARDED_APP_TYPES = (19, 40)
+FILE_UPLOAD_NOTICE_APP_TYPES = (74, 131)
 RED_PACKET_COOLDOWN = 30
 # A deployed Native instance reported a confirmed group red packet as app subtype 47.
 RED_PACKET_APP_TYPES = (47, 2001)
@@ -214,6 +217,10 @@ class WeChatNativeAdapter(Platform):
                     "wechat_native_quote_original_id",
                     original.get_extra("wechat_native_quote_original_id"),
                 )
+                for key in ("wechat_native_forwarded_item", "wechat_native_pdf"):
+                    value = original.get_extra(key)
+                    if value is not None:
+                        event.set_extra(key, value)
                 if original.get_extra("wechat_native_quote_invalidated"):
                     event.set_extra("wechat_native_quote_invalidated", True)
                     event.stop_event()
@@ -250,11 +257,27 @@ class WeChatNativeAdapter(Platform):
             return ignored("not_incoming")
         if raw.get("recall") is not None:
             return ignored("recalled")
+        cfg = self.native_config
+        if raw.get("type") == 49 and raw.get("appMessageType") == 62:
+            sender = targeted_pat_sender(raw, self.bot_self_id)
+            if sender is None:
+                return ignored("pat_not_targeted")
+            thread = raw["threadId"]
+            if thread.endswith("@chatroom"):
+                allowed = cfg.group_reply_mode != "disabled" and (
+                    not cfg.allowed_groups or thread in cfg.allowed_groups
+                )
+            else:
+                allowed = cfg.enable_private_reply and (
+                    not cfg.allowed_users or sender in cfg.allowed_users
+                )
+            if not allowed:
+                return ignored("pat_not_admitted")
+            return "text" if self._check_timestamp(raw) else ignored("invalid_timestamp")
         if raw.get("senderId") == self.bot_self_id:
             return ignored("self_message")
         if not isinstance(raw.get("senderId"), str) or not raw["senderId"]:
             return ignored("missing_sender")
-        cfg = self.native_config
         msg_type = raw.get("type")
         if msg_type in CARD_TYPES:
             thread = raw["threadId"]
@@ -535,7 +558,7 @@ class WeChatNativeAdapter(Platform):
             or original.get("serverId") != quote["serverId"]
             or original.get("senderId") != quote["senderId"]
             or original.get("type") != expected_type
-            or (media_kind == "pdf" and subtype != 6)
+            or (not forwarded and media_kind == "pdf" and subtype != 6)
             or (
                 forwarded
                 and (
@@ -551,6 +574,12 @@ class WeChatNativeAdapter(Platform):
         ):
             wrapped.set_extra("wechat_native_quote_invalidated", True)
             raise MediaError("recalled")
+        attachment = wrapped.get_extra("wechat_native_forwarded_item")
+        if attachment is not None and not contains_attachment(
+            original.get("chatHistory"), attachment
+        ):
+            wrapped.set_extra("wechat_native_quote_invalidated", True)
+            raise MediaError("unavailable", media_kind=media_kind)
         return original
 
     async def _expand_group_forwarded_quote(self, raw: dict, wrapped: WeChatNativeEvent) -> None:
@@ -686,7 +715,7 @@ class WeChatNativeAdapter(Platform):
         wrapped.set_extra("wechat_native_quote_original_id", original_id)
         return payload
 
-    async def _can_deliver_quote_comment(self, raw: dict, guard) -> bool:
+    async def _can_deliver_quote_comment(self, raw: dict, guard, *, require_mention=False) -> bool:
         quote = raw["quote"]
         try:
             async with asyncio.timeout(min(5, self.client.media_timeout)):
@@ -696,6 +725,7 @@ class WeChatNativeAdapter(Platform):
             return False
         return (
             current.get("recall") is None
+            and (not require_mention or has_real_mention(current))
             and all(
                 current.get(key) == raw.get(key)
                 for key in (
@@ -713,6 +743,31 @@ class WeChatNativeAdapter(Platform):
             and not self.state.is_recalled(raw["threadId"], quote.get("serverId"))
         )
 
+    async def _check_forwarded_media_reference(self, raw, wrapped, guard):
+        original_id = wrapped.get_extra("wechat_native_quote_original_id")
+        guard()
+        if not await self._can_deliver_quote_comment(raw, guard, require_mention=True):
+            wrapped.set_extra("wechat_native_quote_invalidated", True)
+            raise MediaError("recalled")
+        try:
+            original = await self._check_quote_original(raw, wrapped, original_id)
+        except NativeAPIError as error:
+            if error.status == 410 or error.code == "message_recalled":
+                wrapped.set_extra("wechat_native_quote_invalidated", True)
+                raise MediaError("recalled") from None
+            raise MediaError(
+                "unavailable", media_kind=wrapped.get_extra("wechat_native_media_kind")
+            ) from None
+        guard()
+        return original
+
+    def _schedule_media_message(self, raw, wrapped):
+        self._events[raw["id"]] = wrapped
+        task = asyncio.create_task(self._process_media_message(raw, wrapped))
+        wrapped.set_extra("wechat_native_media_task", task)
+        self._media_tasks.add(task)
+        task.add_done_callback(self._media_tasks.discard)
+
     async def _process_media_message(self, raw: dict, wrapped: WeChatNativeEvent) -> None:
         task = asyncio.current_task()
         message_id = raw["id"]
@@ -724,6 +779,7 @@ class WeChatNativeAdapter(Platform):
         is_sticker = media_kind == "sticker"
         is_direct_sticker = is_sticker and not is_quote
         is_link_card = media_kind == "link_card"
+        forwarded = wrapped.get_extra("wechat_native_forwarded_media") is True
         label = {
             "pdf": "PDF",
             "voice": "语音",
@@ -763,7 +819,7 @@ class WeChatNativeAdapter(Platform):
                         else "recent_unavailable",
                         media_kind=media_kind,
                     )
-                if is_quote and not is_sticker:
+                if is_quote and not (is_sticker or forwarded):
                     quote = raw.get("quote")
                     if (
                         not isinstance(quote, dict)
@@ -800,7 +856,7 @@ class WeChatNativeAdapter(Platform):
                         state != "embedded" or quote.get("embeddedImage") is not True
                     ):
                         raise MediaError("expired")
-                image_bytes = pdf_name = pdf_text = voice_bytes = None
+                image_bytes = pdf_data = pdf_name = pdf_text = voice_bytes = None
                 try:
                     timeout = (
                         min(5, self.client.media_timeout)
@@ -808,7 +864,26 @@ class WeChatNativeAdapter(Platform):
                         else self.client.media_timeout
                     )
                     async with asyncio.timeout(timeout):
-                        if is_link_card:
+                        if forwarded:
+                            original = await self._check_forwarded_media_reference(
+                                raw, wrapped, guard
+                            )
+                            attachment = select_attachment(
+                                wrapped.message_str, original.get("chatHistory"), media_kind
+                            )
+                            wrapped.set_extra("wechat_native_forwarded_item", attachment)
+                            if is_pdf:
+                                pdf_data, pdf_name = await self.client.fetch_pdf(
+                                    original["id"],
+                                    item_id=attachment.item_id,
+                                    item_filename=attachment.filename,
+                                    guard=guard,
+                                )
+                            else:
+                                image_bytes = await self.client.fetch_image(
+                                    original["id"], item_id=attachment.item_id, guard=guard
+                                )
+                        elif is_link_card:
                             image_bytes = await self.client.fetch_link_thumbnail(
                                 message_id, guard=guard
                             )
@@ -843,10 +918,6 @@ class WeChatNativeAdapter(Platform):
                                 pdf_data, pdf_name = await self.client.fetch_pdf(
                                     message_id, guard=guard
                                 )
-                            guard()
-                            # Parsing is CPU-bound; keep the event loop responsive.
-                            pdf_text = await asyncio.to_thread(extract_pdf_text, pdf_data)
-                            del pdf_data
                         else:
                             try:
                                 if recent_request:
@@ -859,10 +930,19 @@ class WeChatNativeAdapter(Platform):
                                     )
                             except QuotedMediaMetadataError:
                                 image_bytes = await self._fetch_quote_original(raw, wrapped, guard)
+                        if pdf_data is not None:
+                            guard()
+                            # Parsing is CPU-bound; keep the event loop responsive.
+                            pdf_text = await asyncio.to_thread(extract_pdf_text, pdf_data)
+                            del pdf_data
+                        if forwarded:
+                            await self._check_forwarded_media_reference(raw, wrapped, guard)
                 except TimeoutError:
                     if not is_link_card:
                         raise MediaError("unavailable", media_kind=media_kind) from None
                 except MediaError as error:
+                    if forwarded and error.reason == "not_pdf":
+                        raise MediaError("unsupported_format", media_kind="pdf") from None
                     if not is_link_card or error.reason == "recalled":
                         raise
                 guard()
@@ -874,16 +954,21 @@ class WeChatNativeAdapter(Platform):
                 logger.debug(
                     "WeChat Native %s处理完成：message=%s size=%s", label, message_id, payload_size
                 )
-                enriched = convert_message(
-                    raw,
-                    self.native_config,
-                    self.bot_self_id,
-                    image_bytes=image_bytes,
-                    pdf_name=pdf_name,
-                    voice_bytes=voice_bytes,
-                    sticker=is_sticker,
-                )
-                event = WeChatNativeEvent(enriched, self)
+                if forwarded:
+                    event = wrapped
+                    if image_bytes is not None:
+                        event.get_messages().append(Image.fromBytes(image_bytes))
+                else:
+                    enriched = convert_message(
+                        raw,
+                        self.native_config,
+                        self.bot_self_id,
+                        image_bytes=image_bytes,
+                        pdf_name=pdf_name,
+                        voice_bytes=voice_bytes,
+                        sticker=is_sticker,
+                    )
+                    event = WeChatNativeEvent(enriched, self)
                 event.set_extra("wechat_native_media_kind", media_kind)
                 if is_pdf:
                     event.set_extra("wechat_native_pdf", {"name": pdf_name, "text": pdf_text})
@@ -907,7 +992,7 @@ class WeChatNativeAdapter(Platform):
                     label,
                     message_id,
                     payload_size,
-                    len(enriched.message),
+                    len(event.get_messages()),
                 )
         except MediaError as error:
             log = logger.debug if error.reason in {"recalled", "not_pdf"} else logger.warning
@@ -1144,7 +1229,10 @@ class WeChatNativeAdapter(Platform):
             self.contact_cards.clear()
         if event["kind"] == "friend_request.updated" and self.native_config.enable_friend_requests:
             await self.friend_requests.notify(event)
-        if event["kind"] != "message.committed":
+        upload_completed = (
+            event["kind"] == "message.updated" and data.get("change") == "file_upload_completed"
+        )
+        if event["kind"] != "message.committed" and not upload_completed:
             self.state.advance(cursor)
             return
         message_id, thread = data.get("messageId"), data.get("threadId")
@@ -1161,13 +1249,30 @@ class WeChatNativeAdapter(Platform):
             or not thread
         ):
             raise ValueError("invalid_message_identity")
-        raw = await self.client.message(message_id)
+        try:
+            raw = await self.client.message(message_id)
+        except NativeAPIError as error:
+            if error.status != 404 or error.code != "media_not_cached":
+                raise
+            # Native reports a missing profile row with this code.
+            self.state.advance(cursor)
+            return
         if (
             raw.get("id") != message_id
             or raw.get("accountId") != self.native_config.account_id
             or raw.get("threadId") != thread
         ):
             raise ValueError("message_identity_mismatch")
+        msg_type, app_type = raw.get("type"), raw.get("appMessageType")
+        if msg_type == 49 and app_type in FILE_UPLOAD_NOTICE_APP_TYPES:
+            # Native reuses the local ID with a new server ID when the file arrives.
+            self.state.advance(cursor)
+            return
+        if upload_completed:
+            # A replay or an older adapter may already have journaled this local ID.
+            if msg_type != 49 or app_type != 6 or self.state.message_status(message_id) is not None:
+                self.state.advance(cursor)
+                return
         origin = data.get("origin", "unknown")
         received = (
             origin == "live"
@@ -1248,6 +1353,15 @@ class WeChatNativeAdapter(Platform):
                 self.state.mark_message(message_id, "no_reply")
                 return
             self.loop_guard.incoming(thread, message_id, converted.message_str)
+            if self.native_config.enable_media and wrapped.get_extra(
+                "wechat_native_forwarded_quote"
+            ):
+                media_kind = requested_media_kind(converted.message_str)
+                if media_kind is not None:
+                    wrapped.set_extra("wechat_native_media_kind", media_kind)
+                    wrapped.set_extra("wechat_native_forwarded_media", True)
+                    self._schedule_media_message(raw, wrapped)
+                    return
             try:
                 self.commit_event(wrapped)
             except Exception:
@@ -1284,11 +1398,7 @@ class WeChatNativeAdapter(Platform):
             if recent_kind:
                 wrapped.set_extra("wechat_native_recent_image_request", True)
                 wrapped.set_extra("wechat_native_recent_image", recent_source)
-            self._events[message_id] = wrapped
-            task = asyncio.create_task(self._process_media_message(raw, wrapped))
-            wrapped.set_extra("wechat_native_media_task", task)
-            self._media_tasks.add(task)
-            task.add_done_callback(self._media_tasks.discard)
+            self._schedule_media_message(raw, wrapped)
             media_label = {"pdf": "PDF", "voice": "语音", "image": "图片"}.get(
                 wrapped.get_extra("wechat_native_media_kind"), "媒体"
             )

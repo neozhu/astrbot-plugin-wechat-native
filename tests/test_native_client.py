@@ -213,6 +213,27 @@ async def test_no_redirect_token_leak_or_error_body_in_exception(serve):
     assert "PRIVATE CHAT" not in str(error.value)
 
 
+@pytest.mark.parametrize("endpoint,limit_mib", [("account", 1), ("message", 2), ("messages", 33)])
+async def test_json_response_size_limits_remain_bounded(serve, endpoint, limit_mib):
+    async def handler(req):
+        return web.Response(
+            body=b'{"body":"' + b"x" * (limit_mib * 1024 * 1024) + b'"}',
+            content_type="application/json",
+        )
+
+    api = module("native_client")
+    async with client(await serve(handler)) as c:
+        with pytest.raises(api.NativeAPIError) as error:
+            if endpoint == "message":
+                await c.message("m1")
+            elif endpoint == "messages":
+                await c.messages("room@chatroom", limit=1)
+            else:
+                await c.account()
+    assert error.value.status == 502
+    assert error.value.code == "request_failed"
+
+
 async def test_send_poll_deadline(serve):
     async def handler(req):
         return web.json_response(receipt("submitting"))
@@ -404,18 +425,36 @@ async def test_group_member_refresh_must_finish_with_usable_members(serve, outco
     assert not any("/sends" in path for _, path in requests)
 
 
-@pytest.mark.parametrize("code", ["media_not_cached", "mention_member_unavailable", "PRIVATE CHAT"])
-async def test_http_errors_expose_only_allowlisted_native_codes(serve, code):
+@pytest.mark.parametrize(
+    "status,code",
+    [
+        (404, "media_not_cached"),
+        (404, "mention_member_unavailable"),
+        (404, "PRIVATE CHAT"),
+        (503, "service_stopping"),
+        (503, "session_superseded"),
+        (503, "push_session_superseded"),
+        (409, "media_voice_length_missing"),
+        (409, "media_server_id_missing"),
+        (409, "file_upload_pending"),
+        (502, "sticker_pack_list_rejected"),
+        (502, "sticker_pack_captions_rejected"),
+        (409, "auth_required"),
+        (400, "invalid_sticker_id"),
+        (409, "idempotency_conflict"),
+    ],
+)
+async def test_http_errors_expose_only_allowlisted_native_codes(serve, status, code):
     async def handler(req):
         return web.json_response(
-            {"error": {"code": code, "message": "fake-token PRIVATE CHAT"}}, status=404
+            {"error": {"code": code, "message": "fake-token PRIVATE CHAT"}}, status=status
         )
 
     api = module("native_client")
     async with client(await serve(handler)) as c:
         with pytest.raises(api.NativeAPIError) as error:
             await c.account()
-    assert error.value.status == 404
+    assert error.value.status == status
     assert error.value.code == (code if code != "PRIVATE CHAT" else "request_failed")
     assert "fake-token" not in str(error.value)
     assert "PRIVATE CHAT" not in str(error.value)
