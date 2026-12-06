@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.6 — 2026-12-07
+
+- Adapt dashboard sign-in to the Native v4 API and increase the response limits for messages and chat history. The final v4.0.0 routes and OpenAPI match beta.1. Testing with the final daemon and a WeChat account is pending. [Native v4.0.0 adaptation and deployment checks](docs/native-v4.0.0-adaptation.md)
+- Process incoming PDFs when Native reports that the upload is complete. Keep upload notices silent and deliver each completed message once.
+- Wake the bot when someone pats it in an enabled chat. Let users ask the bot to pat someone in the current chat.
+- Create native Group Notes and count entries from the latest copy when someone quotes an earlier copy.
+- Read a selected image or PDF from a quoted forwarded chat history when someone mentions the bot in a group.
+- Refresh sticker preview metadata when Native regenerates a preview. Read the original sticker if its preview is unavailable.
+- When users ask for the bot's contact card, send the card by itself if the chat's wake rules allow a reply.
+- Show each conversation's daily token use for the current month in the dashboard.
+
 ## 0.4.5 — 2026-12-03
 
 - Add native WeChat contact cards for Native v3.9.0 and newer. Receive cards silently and let users read and share cards in the current chat.
