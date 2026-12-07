@@ -6,7 +6,7 @@ WeChat Native 是 AstrBot 的个人微信适配器。它通过 agent-wechat-nati
 
 [开始安装](#安装与配置) · [Docker 部署](docs/deployment.md) · [功能使用指南](docs/features.md)
 
-![个人微信经 agent-wechat-native 和 wechat-native-plugin 接入 AstrBot AI 生态。图中展示核心价值、六种应用场景，以及通过 MCP 查询 ERP、CRM 和工单系统的企业示例](docs/wechat-native-ecosystem.png)
+![个人微信经 agent-wechat-native 和 wechat-native-plugin 接入 AstrBot AI 生态。图中展示核心价值、六种应用场景，以及通过 MCP 查询 ERP、CRM 和工单系统的企业示例](https://github.com/neozhu/astrbot-plugin-wechat-native/blob/main/docs/wechat-native-ecosystem.png?raw=true)
 
 ## 在微信里能做什么
 
@@ -26,7 +26,7 @@ WeChat Native 是 AstrBot 的个人微信适配器。它通过 agent-wechat-nati
 - **回复范围和权限**。设置私聊与群聊白名单、独立会话和群聊触发模式。群聊默认使用真实 @ 触发模式，也可开启群红包暖场。[回复规则](docs/configuration.md#回复规则)
 - **连接和运行状态**。支持断线自动重连、持久化消息去重和静默循环保护。管理员可在面板扫码登录、查看消息与 Token 统计，也可把断线通知绑定到 Telegram、QQ 或其他已接入 AstrBot 的平台。[运维说明](docs/operations.md) · [循环保护](docs/features.md#自动回复循环保护)
 
-![WeChat Native 面板，展示连接状态、用量概览、已隐藏昵称的会话排行、Token 归因和最近 7 天的消息趋势](docs/wechat-native-panel.png)
+![WeChat Native 面板，展示连接状态、用量概览、已隐藏昵称的会话排行、Token 归因和最近 7 天的消息趋势](https://github.com/neozhu/astrbot-plugin-wechat-native/blob/main/docs/wechat-native-panel.png?raw=true)
 
 ## 安装与配置
 
