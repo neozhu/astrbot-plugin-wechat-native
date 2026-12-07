@@ -1,12 +1,23 @@
 # 功能使用指南
 
-[返回 README](../README.md) · [部署与配置](../README.md#安装与配置)
+[返回 README](../README.md) · [机器人配置](configuration.md) · [同机 Docker 部署](deployment.md)
+
+<details>
+<summary>消息链路和群聊能力图</summary>
+
+![文本、图片、PDF 和微信语音经 Native 与插件交给 AstrBot，生成文本、图片或原生语音回复](wechat-native-messages.png)
+
+![群聊摘要与排行、聊天工具、权限控制、会话隔离、熔断、回执与面板](wechat-native-capabilities.png)
+
+[消息链路图源文件](wechat-native-messages.html) · [群聊能力图源文件](wechat-native-capabilities.html)
+
+</details>
 
 ## 面板扫码登录与连接通知
 
-Native v2.3.0 账号未认证时，打开插件的 **WeChat Native 面板**，选择已启用的机器人，
+微信账号未认证时，打开插件的 **WeChat Native 面板**，选择已启用的机器人，
 扫描二维码并在手机微信确认；任务失败或过期后点击“重新获取二维码”。
-管理凭据沿用 `admin_token_file`，详细前提见[运维说明](operations.md#面板扫码登录与跨平台告警native-v230)。
+管理凭据沿用 `admin_token_file`。[登录前提与排错](operations.md#面板扫码登录与跨平台告警native-v230) · [自动化验证与真实账号验收](verification-v2.3.0.md)
 
 在已接入 AstrBot 的目标平台**管理员私聊**发送 `/绑定通知 [native_bot_id]`，
 再用 `/测试通知 [native_bot_id]` 确认接收端是否收到。只有一个启用的 Native 实例时可省略 ID。
@@ -87,6 +98,8 @@ Native 接受名片发送后，需在接收端确认显示。好友申请已提�
 当前聊天的历史读取和搜索返回卡片文本。插件只读取卡片本身提供的信息，不会打开链接页面或下载其音视频。
 
 ## 支持发送图片
+
+AstrBot 的文本转图片功能也可通过 WeChat Native 把文字回复作为图片发到微信。文件读取支持 PDF，图片和语音均可收发。
 
 表情应使用下面的[原生表情工具](#原生表情native-v240)，不会降级为普通图片发送。
 
@@ -254,7 +267,7 @@ AstrBot 全局管理员，开启 `enable_stickers`，完整重启 AstrBot 后，
 
 ## 微信语音收发
 
-语音服务部署与配置见 [README：微信语音收发](../README.md#微信语音收发)。
+语音服务部署与配置见[机器人配置中的微信语音收发](configuration.md#微信语音收发)。
 
 **接收语音**使用现有 `enable_media` 开关（默认开启）。插件识别微信 `type=34`，
 通过 Native Media API 获取 `normal` 变体，由 Native 将 SILK 解码为 **16 kHz、单声道、16 位 PCM WAV**。
@@ -508,7 +521,7 @@ Loop Breaker 默认开启。每个账号、每个聊天独立统计：60 秒内�
 | `admin_token_file` | `/run/secrets/wechat-admin-token` | 独立管理凭据文件；群昵称和群改名使用此凭据 |
 
 群昵称/群改名需要单独配置 `admin_token_file`，且 Native Token 具有目标账号的 `admin` scope。
-按 [README 中的 Docker 示例](../README.md#docker-部署同一台-linux-主机)填写 `/run/secrets/wechat-admin-token`，文件创建、签发及挂载见[管理 Token 步骤](../README.md#签发并保存管理-token)。
+使用同机 Docker 示例时，填写 `/run/secrets/wechat-admin-token`。[签发并保存管理 Token](deployment.md#签发并保存管理-token)
 未配置时这两项返回“权限配置尚未准备好”，不会把原有 read/send Token 升级或用于群管理。
 撤回使用原有 read/send 凭据，读工具关闭不影响已授权撤回所需的内部目标读取。
 只在写功能开启时初始化管理客户端；凭据文件必须挂载到 AstrBot 容器内，勿将 Token 写入版本库。

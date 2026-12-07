@@ -26,7 +26,7 @@ desc: |
   需要部署并登录 agent-wechat-native（推荐 v4.0.0）。
   部分应用场景依赖 AstrBot 的模型、工具及扩展配置。
   详细配置与使用说明请参阅项目 README。
-version: 0.4.6
+version: 0.4.7
 author: neozhu
 category: platform_adapter
 repo: https://github.com/neozhu/astrbot-plugin-wechat-native
@@ -46,7 +46,7 @@ contributors:
 links:
   homepage: https://github.com/neozhu/astrbot-plugin-wechat-native
   issues: https://github.com/neozhu/astrbot-plugin-wechat-native/issues
-  documentation: https://github.com/neozhu/astrbot-plugin-wechat-native/blob/main/docs/features.md
+  documentation: https://github.com/neozhu/astrbot-plugin-wechat-native/blob/main/README.md#%E8%AF%A6%E7%BB%86%E6%96%87%E6%A1%A3
 views:
   - name: connection
     target: plugin_page
