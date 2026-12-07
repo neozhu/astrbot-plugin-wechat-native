@@ -3,9 +3,9 @@
 让 AstrBot 接入个人微信，在私聊和群聊中使用模型、语音与插件能力。
 插件通过 **agent-wechat-native /v1 API** 连接微信，运行于 AstrBot 内，无需额外 Bridge 服务。
 
-**适配版本：** AstrBot `>=4.29.3,<5` · 推荐 Native `v3.9.0`（已绑定的状态库可在 `v2.7.1`–`v2.8.0` 继续接收事件）· Python `3.12+`
+**适配版本：** AstrBot `>=4.29.3,<5` · 推荐 Native `v4.0.0`（已绑定的状态库可在 `v2.7.1`–`v2.8.0` 继续接收事件）· Python `3.12+`
 
-Native `v4.0.0-beta.1` 预发布版已通过模拟接口回归测试。上传通知保持静默，PDF 完成上传后按现有私聊和群聊规则处理。 [beta.1 发布说明](https://github.com/thisnick/agent-wechat/pull/1007) · [v4.0.0 适配记录和正式版复查清单](docs/native-v4.0.0-adaptation.md)
+Native `v4.0.0` 正式版已完成源码和接口复查，预发布版已通过模拟接口回归测试。上传通知保持静默，PDF 完成上传后按现有私聊和群聊规则处理。 [v4.0.0 发布说明](https://github.com/thisnick/agent-wechat/releases/tag/v4.0.0) · [v4.0.0 适配记录和验收清单](docs/native-v4.0.0-adaptation.md)
 
 插件 v0.4.0 适配 AstrBot v4.30.0 的插件市场元数据和可视化视图声明。AstrBot v4.29.3 仍可通过目录自动发现连接面板。
 
@@ -25,9 +25,9 @@ Native `v4.0.0-beta.1` 预发布版已通过模拟接口回归测试。上传通
 在群聊引用一条合并转发的聊天记录并**真正 @机器人**，就可以请机器人分析对话并给出解决建议。
 机器人读取本群中已保存、由 Native 展开的引用正文，保留发言人和对话顺序。[合并转发引用用法](docs/features.md#消息引用回复)
 
-使用 Native `v4.0.0-beta.1` 或更新版本时，也可以引用转发记录后 @ 机器人说「看第 2 张截图」或「读一下说明.pdf」。机器人会按请求读取对应的附件。
+使用 Native `v4.0.0` 或更新版本时，也可以引用转发记录后 @ 机器人说「看第 2 张截图」或「读一下说明.pdf」。机器人会按请求读取对应的附件。
 
-使用 Native `v4.0.0-beta.1` 或更新版本时，在已启用的群里拍一拍机器人会直接触发回复。也可以对机器人说“拍一下小林”。[拍一拍用法](docs/features.md#微信拍一拍)
+使用 Native `v4.0.0` 或更新版本时，在已启用的群里拍一拍机器人会直接触发回复。也可以对机器人说“拍一下小林”。[拍一拍用法](docs/features.md#微信拍一拍)
 
 在群里 @ 机器人可以发起微信原生接龙。引用接龙并 @ 机器人，可以查看报名条数和已确认人数。[群接龙用法](docs/features.md#微信群接龙)
 
@@ -299,7 +299,7 @@ services:
         max-file: "3"
 
   agent-wechat:
-    image: ghcr.io/thisnick/agent-wechat-native:v3.9.0
+    image: ghcr.io/thisnick/agent-wechat-native:v4.0.0
     container_name: agent-wechat
     restart: unless-stopped
     network_mode: host
@@ -362,7 +362,7 @@ docker compose exec agent-wechat wx --server-name local accounts list
 ```
 
 记下返回的账号 `id`。如需使用已有官方微信资料，按
-[Native 登录说明](https://github.com/thisnick/agent-wechat/blob/v3.9.0/docs/src/content/docs/zh-cn/start/connect.mdx)
+[Native 登录说明](https://github.com/thisnick/agent-wechat/blob/v4.0.0/docs/src/content/docs/zh-cn/start/connect.mdx)
 挂载资料目录；使用期间保持官方客户端关闭。
 
 #### 签发并保存管理 Token
@@ -529,8 +529,8 @@ ruff format --check .
 使用 Python 3.12 虚拟环境；生产安装由 AstrBot 处理 `requirements.txt`，无需安装开发依赖。
 
 - [AstrBot Docker 部署](https://docs.astrbot.app/deploy/astrbot/docker.html)
-- [Native Docker 部署](https://github.com/thisnick/agent-wechat/tree/v3.9.0/deploy/native)
-- [Native v3.9.0 API](https://github.com/thisnick/agent-wechat/blob/v3.9.0/docs/src/content/docs/zh-cn/api/overview.mdx)
+- [Native Docker 部署](https://github.com/thisnick/agent-wechat/tree/v4.0.0/deploy/native)
+- [Native v4.0.0 API](https://github.com/thisnick/agent-wechat/blob/v4.0.0/docs/src/content/docs/zh-cn/api/overview.mdx)
 
 本插件采用 [MIT 许可证](LICENSE)。仅接入有权操作的微信账号。
 
