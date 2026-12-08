@@ -100,6 +100,8 @@ remoteOutcome/profileProjection 后才解释结果；Native 服务端接受不�
 有 Operation ID 时，插件查询对应回执。Native v4.1.0 移除了群操作按 Key 查询的接口，
 因此丢失首次响应且没有 Operation ID 的群操作会保留 `needs_review`。旧版群改名和机器人群昵称
 仍可使用原 Key 查询。替换联系人标签仍可按原 Key 查询联系人操作。
+如果 Native v4.1.0 的群设置回执显示 `failed`、`retryable: true` 和 `remoteOutcome: unknown`，
+插件仍会将结果记为 `needs_review`，同群同类请求会继续等待原操作核查。
 撤回使用原始字符串 `serverId`（支持完整 uint64 范围）。若首次响应丢失且没有 Operation ID，
 撤回也会保留 `needs_review`，等待人工核查。
 启动后对最多 100 条待定意图执行只读恢复；仍不确定的记录继续保留。后续同群同类请求遇到未决的

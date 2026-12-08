@@ -2,7 +2,7 @@
 
 [返回 README](../README.md) · [同机 Docker 部署](deployment.md) · [功能使用指南](features.md)
 
-填写连接信息前，先启动 agent-wechat-native 并登录微信。全新环境推荐使用 Native `v4.0.0`。
+填写连接信息前，先启动 agent-wechat-native 并登录微信。全新环境推荐使用 Native `v4.1.0`。
 安装插件后，为机器人选择 AstrBot 配置文件，并在该配置中选择模型。
 
 使用[联系人标签与拼音搜索](features.md#联系人标签与拼音搜索native-v410)或[新增群搜索与设置](features.md#群搜索与群设置native-v410)，需要 Native `v4.1.0` 或更新版本。

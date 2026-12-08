@@ -31,7 +31,7 @@ WeChat Native 是 AstrBot 的个人微信适配器。它通过 agent-wechat-nati
 
 ## 安装与配置
 
-使用 AstrBot `>=4.29.3,<5` 和 Python `3.12+`。先部署 agent-wechat-native 并登录微信，推荐使用 Native `v4.0.0`。[同机 Docker 部署](docs/deployment.md) · [Native v4.0.0 发布说明](https://github.com/thisnick/agent-wechat/releases/tag/v4.0.0)
+使用 AstrBot `>=4.29.3,<5` 和 Python `3.12+`。先部署 agent-wechat-native 并登录微信，推荐使用 Native `v4.1.0`。[同机 Docker 部署](docs/deployment.md) · [Native v4.1.0 发布说明](https://github.com/thisnick/agent-wechat/releases/tag/v4.1.0)
 
 1. 在 AstrBot 的 **插件管理 → 从链接安装** 中，输入插件仓库地址。[https://github.com/neozhu/astrbot-plugin-wechat-native](https://github.com/neozhu/astrbot-plugin-wechat-native)
 2. 打开 **机器人 → 新增机器人 → WeChat Native**，填写 Native 服务地址、账号 ID 和 Token。[连接参数](docs/configuration.md#连接信息)
