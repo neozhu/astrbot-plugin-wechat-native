@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import time
+import unicodedata
 
 from astrbot.api import logger
 from astrbot.core.star.star import star_map
@@ -18,7 +19,12 @@ FRIEND_TOOLS = {
     "wechat_send_friend_request",
     "wechat_list_friend_requests",
     "wechat_accept_friend_request",
+    "wechat_list_contact_labels",
+    "wechat_manage_contact_label",
+    "wechat_set_contact_labels",
 }
+LABEL_METHODS = {"create_label": "POST", "rename_label": "PATCH", "delete_label": "DELETE"}
+LABEL_ACTIONS = {*LABEL_METHODS, "set_labels"}
 NOT_FOUND = {"not_found", "contact_request_not_found"}
 CONTACT_RELATIONS = ("friend", "non_contact", "unknown")
 ERROR_MESSAGES = {
@@ -45,6 +51,81 @@ def _opaque(value, limit=512):
 
 def _text(value, limit):
     return " ".join(value.split())[:limit] if isinstance(value, str) else ""
+
+
+def _label_id(value):
+    return type(value) is int and 0 < value < 0xFFFFFFFF
+
+
+def _safe_label(value):
+    if (
+        isinstance(value, dict)
+        and _label_id(value.get("id"))
+        and (name := _text(value.get("name"), 80))
+    ):
+        return {"id": value["id"], "name": name}
+    return None
+
+
+def label_edit(action, *, username="", label_ids=None, label_id=None, name=""):
+    if action == "set_labels":
+        if (
+            not _opaque(username)
+            or username.endswith("@chatroom")
+            or not isinstance(label_ids, list)
+            or any(not _label_id(value) for value in label_ids)
+            or len(set(label_ids)) != len(label_ids)
+        ):
+            raise ToolError("invalid_request")
+        return _hash(username), {"username": username, "label_ids": label_ids}
+    if action != "create_label" and not _label_id(label_id):
+        raise ToolError("invalid_request")
+    if action == "delete_label":
+        return _hash(label_id), {"label_id": label_id, "name": None}
+    if not isinstance(name, str):
+        raise ToolError("invalid_request")
+    name = name.strip()
+    if (
+        not name
+        or len(name.encode("utf-16-le")) > 72
+        or any(unicodedata.category(char) == "Cc" or char in "、，；,;" for char in name)
+    ):
+        raise ToolError("invalid_request")
+    return _hash(name if action == "create_label" else label_id), {
+        "label_id": None if action == "create_label" else label_id,
+        "name": name,
+    }
+
+
+def label_receipt(row, payload):
+    action = row["action"]
+    if action == "set_labels":
+        matches = _hash(payload.get("peerId")) == row["target"]
+        return matches, {}  # Contact sync supplies the new labels to future reads.
+    if action == "delete_label":
+        return _hash(payload.get("labelId")) == row["target"], {}
+    label = _safe_label(payload.get("label"))
+    if label is None:
+        return False, {}
+    identifier = payload["label"]["name"] if action == "create_label" else label["id"]
+    fields = {"items": [label]}
+    if action == "create_label":
+        fields["reused"] = payload.get("reused") is True
+    return _hash(identifier) == row["target"], fields
+
+
+async def contact_label_version(ctx, username):
+    item = await ctx.adapter.client.contact(username)
+    version = item.get("privacyVersion")
+    if (
+        item.get("accountId", ctx.account) != ctx.account
+        or item.get("username") != username
+        or item.get("id") != username
+        or item.get("deleted") is True
+        or not _opaque(version)
+    ):
+        raise ToolError("not_available")
+    return version
 
 
 def _incoming(item):
@@ -191,6 +272,13 @@ class FriendRequests:
             for key in ("displayName", "alias"):
                 if value := _text(row.get(key), 80):
                     item[key] = value
+            labels = row.get("labels")
+            if isinstance(labels, list):
+                item["labels"] = [
+                    label for raw in labels[:20] if (label := _safe_label(raw)) is not None
+                ]
+                if len(labels) > 20:
+                    item["labelsTruncated"] = True
             items.append(item)
         coverage = page.get("coverage")
         return result(
@@ -201,6 +289,44 @@ class FriendRequests:
             nextCursor=next_cursor,
             partial=isinstance(coverage, dict) and coverage.get("partial") is True,
             message="已查询本地联系人。" if items else "本页没有匹配的本地联系人。",
+        )
+
+    async def list_labels(self, refresh):
+        action = "list_contact_labels"
+        client = self.adapter.client
+        if type(refresh) is not bool:
+            raise ToolError("invalid_request")
+        if refresh:
+            op = await client.refresh_contact_labels()
+            op_id = op.get("id")
+            for attempt in range(5):
+                if (
+                    not _opaque(op_id)
+                    or op.get("id") != op_id
+                    or op.get("accountId") != self.account
+                    or op.get("kind") != "metadata"
+                ):
+                    raise NativeAPIError(502)
+                if op.get("state") not in {"queued", "running"} or attempt == 4:
+                    break
+                await asyncio.sleep(client.poll_interval)
+                op = await client.operation(op_id)
+            if op.get("state") != "succeeded":
+                status = "pending" if op.get("state") in {"queued", "running"} else "failed"
+                return result(action, status, operationId=op_id)
+        page = await client.contact_labels()
+        if page.get("accountId", self.account) != self.account or not isinstance(
+            page.get("items"), list
+        ):
+            raise NativeAPIError(502)
+        labels = [label for raw in page["items"] if (label := _safe_label(raw)) is not None]
+        return result(
+            action,
+            "success",
+            items=labels,
+            count=len(labels),
+            refreshPending=page.get("refreshPending") is True,
+            dataOnly=True,
         )
 
     async def pages(self, search=""):
@@ -539,6 +665,8 @@ async def run_friend(event, action, **params):
             output = await service.search(ctx, params["query"])
         elif action == "list_contacts":
             output = await service.list_contacts(**params)
+        elif action == "list_contact_labels":
+            output = await service.list_labels(params["refresh"])
         elif action == "list_requests":
             output = await service.list(params["search"])
         else:

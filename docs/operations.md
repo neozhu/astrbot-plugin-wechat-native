@@ -88,7 +88,7 @@ Plugin KV 保存绑定、登录幂等 Key/Operation 标识和事故状态。不�
 工具失败后的模型回复不能当作查询结果；必须以成功的工具返回数据核对历史或群成员。
 
 新增工具沿用同一个 SQLite 状态库。`action_intents` 保存触发消息、账号/聊天、操作类型、
-参数哈希、稳定 Key、精确目标和内部 Operation ID，不保存昵称/群名正文或 Token。
+参数哈希、稳定 Key、目标标识和内部 Operation ID。联系人标签操作的目标按哈希记录。
 `cooldowns` 保存按账号/聊天隔离的熔断截止时间；内存轨迹最多 1024 个聊天，
 每个聊天最多 64 条指纹事件和 8 条近期响应计数，锁数量固定有界。
 
@@ -97,16 +97,18 @@ remoteOutcome/profileProjection 后才解释结果；Native 服务端接受不�
 组管理结果的本地 profileProjection 可以仍在追赶远端，工具不会冒充读取到了刷新后的资料。
 普通权限不足返回业务状态，不终止 Adapter；用户只看到友好说明，内部标识和凭据不进入工具结果。
 
-群管理若丢失首次响应，用原 Key 查询 group-mutations；有 Operation ID 时只读取对应操作。
-撤回使用原始字符串 serverId（支持完整 uint64 范围）；v1.5.1 没有撤回的按 Key 查询接口，
-若首次响应丢失且没有 Operation ID，只能保留 needs_review 等待人工核查，不猜测接口或重发 POST。
+有 Operation ID 时，插件查询对应回执。Native v4.1.0 移除了群操作按 Key 查询的接口，
+因此丢失首次响应且没有 Operation ID 的群操作会保留 `needs_review`。旧版群改名和机器人群昵称
+仍可使用原 Key 查询。替换联系人标签仍可按原 Key 查询联系人操作。
+撤回使用原始字符串 `serverId`（支持完整 uint64 范围）。若首次响应丢失且没有 Operation ID，
+撤回也会保留 `needs_review`，等待人工核查。
 启动后对最多 100 条待定意图执行只读恢复；仍不确定的记录继续保留。后续同群同类请求遇到未决的
 群管理操作，会先查询原操作。人工核查请结合原 Key/Operation ID 和 Native 账号对应操作记录，
 不要通过清空状态库来“重试”。
 
-修改机器人群昵称与修改整个群名授权不同：前者允许当前已启用群成员，后者与撤回仅允许
-wechat_action_admins 中的真实 senderId。群回复 all/probability 模式不会扩大管理员白名单。
-群管理使用专用 admin_token_file，原有凭据保持 read/send 最小权限。空管理员列表不代表允许所有人。
+当前允许交互的群成员可以修改机器人的群昵称。群改名、群备注、保存到通讯录、群公告和撤回
+要求发送者的真实 `senderId` 在 `wechat_action_admins` 中。获取群邀请二维码还需要 AstrBot 管理员权限。
+联系人标签管理在 AstrBot 管理员私聊执行。群管理和联系人标签写操作使用专用 `admin_token_file`。
 
 熔断对当前聊天静默 10 分钟，重启保留剩余时间；入站仍消费游标，但不交给模型，
 发送前还会复查。撤回通知继续处理，不能被媒体发送门控挡住。

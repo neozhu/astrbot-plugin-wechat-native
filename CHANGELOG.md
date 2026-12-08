@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.8 — 2026-12-08
+
+- Add contact label management for Native v4.1.0. In administrator private chats, list and refresh labels, create, rename or delete a label, and replace a contact's labels using its current version.
+- Search saved contacts and groups by full pinyin or initials. Contact search also matches label names and shows synced labels. Group search in administrator private chats respects the configured group allowlist.
+- Let authorized users set or clear the current group's private remark, save the group to Contacts or remove it, and publish or clear a text announcement. Administrators can use `/群邀请二维码` in the current group to receive its invitation QR code as an image.
+- Check the original operation receipt when Native returns an operation ID. On v4.1.0, group changes that lose the initial response and have no operation ID stay in `needs_review` without resubmission.
+
 ## 0.4.6 — 2026-12-07
 
 - Adapt dashboard sign-in to the Native v4 API and increase the response limits for messages and chat history. The final v4.0.0 routes and OpenAPI match beta.1. Testing with the final daemon and a WeChat account is pending. [Native v4.0.0 adaptation and deployment checks](docs/native-v4.0.0-adaptation.md)

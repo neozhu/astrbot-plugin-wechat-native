@@ -18,15 +18,16 @@ desc: |
   【核心能力】
   · 支持私聊、群聊、原生引用回复及灵活的消息响应策略。
   · 支持图片、视频、语音、PDF 及原生表情交互。
-  · 支持聊天历史查询、群资料查询及群聊管理。
+  · 支持聊天历史查询、联系人与群搜索、联系人标签及群聊管理。
   · 提供白名单、权限控制、独立会话及静默循环熔断。
   · 支持自动断线重连和消息持久化去重。
 
   【部署要求】
   需要部署并登录 agent-wechat-native（推荐 v4.0.0）。
+  联系人标签、拼音搜索和新增群管理功能需要 Native v4.1.0 或更新版本。
   部分应用场景依赖 AstrBot 的模型、工具及扩展配置。
   详细配置与使用说明请参阅项目 README。
-version: 0.4.7
+version: 0.4.8
 author: neozhu
 category: platform_adapter
 repo: https://github.com/neozhu/astrbot-plugin-wechat-native

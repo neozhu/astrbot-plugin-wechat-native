@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 
 import pytest
@@ -6,6 +7,7 @@ from aiohttp import web
 from conftest import module
 from test_adapter import message, native_event
 from test_history_tools import tool_event
+from test_native_client import VALID_GIF, VALID_PNG
 
 
 def operation(state="succeeded", **changes):
@@ -38,6 +40,111 @@ async def action_event(serve, tmp_path, **options):
         msg=message(threadId="room@chatroom"),
         **options,
     )
+
+
+@pytest.mark.parametrize("body,content_type", [(VALID_PNG, "image/png"), (VALID_GIF, "image/gif")])
+async def test_group_qr_command_returns_image_only_to_authorized_current_group(
+    serve, tmp_path, body, content_type
+):
+    adapter, event, msg = await action_event(serve, tmp_path, wechat_action_admins=["user"])
+    calls = []
+
+    async def handler(req):
+        calls.append(req.path)
+        assert req.headers["Authorization"] == "Bearer fake-admin"
+        return web.Response(
+            body=body,
+            content_type=content_type,
+            headers={"X-QR-Code-Url": "https://example.invalid/group-invite"},
+        )
+
+    try:
+        adapter.admin_client.api_url = await serve(handler)
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        denied = plugin.group_invite_qr(event)
+        assert "没有权限" in (await anext(denied)).chain[0].text
+        await denied.aclose()
+        assert not calls
+        msg.update(id="m2", serverId="901")
+        await adapter.process_native_event(native_event(msg, "2"))
+        event = adapter._event_queue.get_nowait()
+        event.role = "admin"
+        allowed = plugin.group_invite_qr(event)
+        reply = await anext(allowed)
+        await allowed.aclose()
+        assert calls == ["/accounts/a/groups/room@chatroom/qr-code"]
+        assert len(reply.chain) == 1 and type(reply.chain[0]).__name__ == "Image"
+        assert "example.invalid" not in str(reply.chain)
+        png = base64.b64decode(reply.chain[0].file.removeprefix("base64://"))
+        assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    finally:
+        await adapter.terminate()
+
+
+@pytest.mark.parametrize(
+    "tool,args,action,method,suffix,body,keyed",
+    [
+        ("wechat_set_group_remark", ["常用"], "remark", "PATCH", "", {"remark": "常用"}, False),
+        ("wechat_set_group_remark", [""], "remark", "PATCH", "", {"remark": ""}, False),
+        (
+            "wechat_save_group_to_contacts",
+            [False],
+            "save_to_contacts",
+            "PATCH",
+            "",
+            {"savedToContacts": False},
+            False,
+        ),
+        (
+            "wechat_publish_group_announcement",
+            ["第一行\n第二行"],
+            "set_announcement",
+            "PUT",
+            "/announcement",
+            {"text": "第一行\n第二行"},
+            True,
+        ),
+        (
+            "wechat_clear_group_announcement",
+            [],
+            "clear_announcement",
+            "DELETE",
+            "/announcement",
+            None,
+            False,
+        ),
+    ],
+)
+async def test_group_settings_use_current_group_and_admin_receipt(
+    serve, tmp_path, tool, args, action, method, suffix, body, keyed
+):
+    adapter, event, _ = await action_event(serve, tmp_path, wechat_action_admins=["user"])
+    writes = []
+
+    async def handler(req):
+        assert req.headers["Authorization"] == "Bearer fake-admin"
+        receipt = operation()
+        receipt["result"]["action"] = action
+        if req.method == "GET":
+            assert req.path == "/accounts/a/operations/op1"
+            return web.json_response(receipt)
+        assert req.path == "/accounts/a/groups/room@chatroom" + suffix
+        assert req.method == method
+        assert (await req.json() if req.can_read_body else None) == body
+        assert ("Idempotency-Key" in req.headers) is keyed
+        writes.append(req.method)
+        receipt["state"] = "queued"
+        return web.json_response(receipt, status=202)
+
+    try:
+        adapter.admin_client.api_url = await serve(handler)
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        call = getattr(plugin, tool)
+        assert json.loads(await call(event, *args))["status"] == "success"
+        assert json.loads(await call(event, *args))["status"] == "success"
+        assert writes == [method]
+    finally:
+        await adapter.terminate()
 
 
 async def test_nickname_submits_once_with_durable_intent_and_no_confirmation(serve, tmp_path):

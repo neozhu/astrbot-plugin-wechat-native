@@ -81,6 +81,183 @@ def pending(request_id, **updates):
     }
 
 
+async def test_contact_search_returns_labels_from_native(serve, tmp_path):
+    adapter, event, _ = await tool_event(serve, tmp_path, enable_friend_requests=True)
+    event.role = "admin"
+
+    async def handler(req):
+        assert req.path == "/v1/accounts/a/contacts"
+        assert req.query["search"] == "zs"
+        return web.json_response(
+            {
+                "items": [
+                    {
+                        "id": "wxid_alice",
+                        "username": "wxid_alice",
+                        "relation": "friend",
+                        "displayName": "张三",
+                        "labels": [{"id": 7, "name": "同事", "private": "ignored"}],
+                    }
+                ]
+            }
+        )
+
+    try:
+        adapter.client.api_url = (await serve(handler)) + "/v1"
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        output = json.loads(await plugin.wechat_list_contacts(event, " zs "))
+        assert output["items"] == [
+            {
+                "username": "wxid_alice",
+                "relation": "friend",
+                "displayName": "张三",
+                "labels": [{"id": 7, "name": "同事"}],
+            }
+        ]
+    finally:
+        await adapter.terminate()
+
+
+async def test_refresh_contact_labels_reads_native_operation_before_listing(serve, tmp_path):
+    adapter, event, _ = await tool_event(serve, tmp_path, enable_friend_requests=True)
+    event.role = "admin"
+    calls = []
+
+    async def handler(req):
+        calls.append((req.method, req.path.rsplit("/", 1)[-1]))
+        op = {"id": "label-refresh", "accountId": "a", "kind": "metadata"}
+        if req.method == "POST":
+            return web.json_response({**op, "state": "queued"}, status=202)
+        if req.path.endswith("/label-refresh"):
+            return web.json_response({**op, "state": "succeeded"})
+        return web.json_response({"items": [{"id": 14, "name": "已同步"}]})
+
+    try:
+        adapter.client.api_url = (await serve(handler)) + "/v1"
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        output = json.loads(await plugin.wechat_list_contact_labels(event, refresh=True))
+        assert output["items"] == [{"id": 14, "name": "已同步"}]
+        assert calls == [("POST", "refresh"), ("GET", "label-refresh"), ("GET", "contact-labels")]
+    finally:
+        await adapter.terminate()
+
+
+async def test_contact_labels_set_inspected_version_and_recover_same_receipt(serve, tmp_path):
+    token = tmp_path / "admin-token"
+    token.write_text("synthetic-admin")
+    adapter, event, _ = await tool_event(
+        serve, tmp_path, enable_friend_requests=True, admin_token_file=str(token)
+    )
+    calls = []
+
+    async def handler(req):
+        calls.append(req.method)
+        if req.method == "GET":
+            assert req.path == "/v1/accounts/a/contacts/wxid_alice"
+            return web.json_response(
+                {"id": "wxid_alice", "username": "wxid_alice", "privacyVersion": "v-current"}
+            )
+        assert req.path.endswith("/contacts/wxid_alice")
+        assert req.headers["Authorization"] == "Bearer synthetic-admin"
+        assert req.headers["Idempotency-Key"].startswith("astrbot-action-")
+        assert await req.json() == {"labelIds": [12, 7], "expectedVersion": "v-current"}
+        return web.json_response(
+            contact_operation("set_labels", peerId="wxid_alice", labelIds=[12, 7]),
+            status=202,
+        )
+
+    try:
+        url = (await serve(handler)) + "/v1"
+        adapter.client.api_url = adapter.admin_client.api_url = url
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        assert not json.loads(await plugin.wechat_set_contact_labels(event, "wxid_alice", [12]))[
+            "ok"
+        ]
+        assert not calls
+        event.role = "admin"
+        for _ in range(2):
+            output = json.loads(
+                await plugin.wechat_set_contact_labels(event, "wxid_alice", [12, 7])
+            )
+            assert output["status"] == "success"
+        assert calls == ["GET", "PATCH"]
+    finally:
+        await adapter.terminate()
+
+
+@pytest.mark.parametrize(
+    "verb,method,path,name,label_id,receipt",
+    [
+        (
+            "create",
+            "POST",
+            "/contact-labels",
+            "朋友",
+            -1,
+            {"label": {"id": 7, "name": "朋友"}, "reused": True, "remoteOutcome": "not_applicable"},
+        ),
+        (
+            "rename",
+            "PATCH",
+            "/contact-labels/7",
+            "朋友",
+            7,
+            {"label": {"id": 7, "name": "朋友"}, "remoteOutcome": "not_applicable"},
+        ),
+        ("delete", "DELETE", "/contact-labels/7", "", 7, {"labelId": 7}),
+    ],
+)
+async def test_contact_label_catalog_edits_use_admin_and_safe_receipts(
+    serve, tmp_path, verb, method, path, name, label_id, receipt
+):
+    token = tmp_path / "admin-token"
+    token.write_text("synthetic-admin")
+    adapter, event, _ = await tool_event(
+        serve, tmp_path, enable_friend_requests=True, admin_token_file=str(token)
+    )
+    event.role = "admin"
+    calls = []
+
+    async def handler(req):
+        calls.append(req.method)
+        if req.method == "GET":
+            assert req.path.endswith("/contact-labels")
+            assert req.headers["Authorization"] != "Bearer synthetic-admin"
+            return web.json_response(
+                {
+                    "items": [{"id": 7, "name": "旧标签", "internal": "hidden"}],
+                    "refreshPending": True,
+                }
+            )
+        assert req.method == method and req.path == "/v1/accounts/a" + path
+        assert req.headers["Authorization"] == "Bearer synthetic-admin"
+        assert "Idempotency-Key" not in req.headers
+        if name:
+            assert await req.json() == {"name": name}
+        return web.json_response(contact_operation(f"{verb}_label", **receipt), status=202)
+
+    try:
+        url = (await serve(handler)) + "/v1"
+        adapter.client.api_url = adapter.admin_client.api_url = url
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        listing = json.loads(await plugin.wechat_list_contact_labels(event))
+        assert listing["items"] == [{"id": 7, "name": "旧标签"}]
+        assert listing["refreshPending"] is True
+        output = json.loads(await plugin.wechat_manage_contact_label(event, verb, name, label_id))
+        assert output["status"] == "success"
+        if name:
+            assert output["items"] == [{"id": 7, "name": name}]
+        assert (
+            json.loads(await plugin.wechat_manage_contact_label(event, verb, name, label_id))[
+                "status"
+            ]
+            == "success"
+        )
+        assert calls == ["GET", method]
+    finally:
+        await adapter.terminate()
+
+
 async def test_list_contacts_checks_friendship_from_saved_relationship(serve, tmp_path):
     adapter, event, _ = await tool_event(serve, tmp_path, enable_friend_requests=True)
     plugin = object.__new__(module("main").WeChatNativePlugin)

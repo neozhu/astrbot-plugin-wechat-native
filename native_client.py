@@ -560,6 +560,29 @@ def validate_image_bytes(data: bytes, *, max_bytes: int = MAX_IMAGE_BYTES) -> st
     raise MediaError("unsupported_format")
 
 
+def _group_qr_png(data: bytes, content_type: str, max_bytes: int) -> bytes:
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            if max(image.size) > 4096:
+                raise ValueError
+            if content_type == "image/png":
+                image.verify()
+                return data
+            # GIF replies can be sent as stickers by the normal image pipeline.
+            frame = image.convert("RGBA")
+            background = Image.new("RGB", image.size, "white")
+            background.paste(frame, mask=frame.getchannel("A"))
+            output = io.BytesIO()
+            background.save(output, format="PNG")
+            if output.tell() > max_bytes:
+                raise ValueError
+            return output.getvalue()
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        raise NativeAPIError(502) from None
+
+
 def _normalize_streaming_wav(data: bytes) -> bytes:
     """Rewrite placeholder RIFF/data chunk sizes so the daemon can parse streaming WAV."""
     if not (data.startswith(b"RIFF") and data[8:12] == b"WAVE"):
@@ -1104,6 +1127,23 @@ class NativeClient:
     async def group(self, thread: str):
         return await self._request("GET", self.prefix + "/groups/" + quote(thread, safe=""))
 
+    async def search_groups(self, search: str, *, limit: int, cursor: str = ""):
+        params = {"limit": str(limit), "search": search}
+        if cursor:
+            params["cursor"] = cursor
+        return await self._request("GET", self.prefix + "/groups", params=params)
+
+    async def group_qr(self, thread: str):
+        path = self.prefix + "/groups/" + quote(thread, safe="") + "/qr-code"
+        max_bytes = 1024 * 1024
+        data, content_type = await self._download_content(path, max_bytes=max_bytes)
+        if (
+            content_type not in {"image/png", "image/jpeg", "image/gif"}
+            or validate_image_bytes(data, max_bytes=max_bytes) != content_type
+        ):
+            raise NativeAPIError(502)
+        return await asyncio.to_thread(_group_qr_png, data, content_type, max_bytes)
+
     async def group_members(self, thread: str, *, limit: int, cursor: str = "", search: str = ""):
         params = {"limit": str(limit)}
         if cursor:
@@ -1140,6 +1180,24 @@ class NativeClient:
             headers={"Idempotency-Key": key},
         )
 
+    async def set_group_setting(self, thread: str, **setting):
+        return await self._request(
+            "PATCH", self.prefix + "/groups/" + quote(thread, safe=""), json=setting
+        )
+
+    async def publish_group_announcement(self, thread: str, text: str, key: str):
+        return await self._request(
+            "PUT",
+            self.prefix + "/groups/" + quote(thread, safe="") + "/announcement",
+            json={"text": text},
+            headers={"Idempotency-Key": key},
+        )
+
+    async def clear_group_announcement(self, thread: str):
+        return await self._request(
+            "DELETE", self.prefix + "/groups/" + quote(thread, safe="") + "/announcement"
+        )
+
     async def operation(self, operation_id: str):
         return await self._request(
             "GET", self.prefix + "/operations/" + quote(operation_id, safe="")
@@ -1168,6 +1226,29 @@ class NativeClient:
         if cursor:
             params["cursor"] = cursor
         return await self._request("GET", self.prefix + "/contacts", params=params)
+
+    async def contact(self, username: str):
+        return await self._request("GET", self.prefix + "/contacts/" + quote(username, safe=""))
+
+    async def contact_labels(self):
+        return await self._request("GET", self.prefix + "/contact-labels")
+
+    async def refresh_contact_labels(self):
+        return await self._request("POST", self.prefix + "/contact-labels/refresh")
+
+    async def change_contact_label(self, method: str, label_id: int | None, name: str | None):
+        path = self.prefix + "/contact-labels"
+        if label_id is not None:
+            path += "/" + str(label_id)
+        return await self._request(method, path, **({"json": {"name": name}} if name else {}))
+
+    async def set_contact_labels(self, username: str, label_ids: list[int], version: str, key: str):
+        return await self._request(
+            "PATCH",
+            self.prefix + "/contacts/" + quote(username, safe=""),
+            json={"labelIds": label_ids, "expectedVersion": version},
+            headers={"Idempotency-Key": key},
+        )
 
     async def contact_requests(self, *, cursor="", search=""):
         params = {"direction": "incoming", "actionable": "true", "limit": "100"}
@@ -1335,10 +1416,13 @@ class NativeClient:
         preview: bool = False,
         max_bytes: int = MAX_IMAGE_BYTES,
     ) -> tuple[bytes, str]:
-        if self.closed:
-            raise NativeAPIError(0)
         path = self.prefix + "/media/" + quote(asset_id, safe="") + "/content"
         params = {"representation": "preview"} if preview else None
+        return await self._download_content(path, params=params, max_bytes=max_bytes)
+
+    async def _download_content(self, path, *, max_bytes, params=None):
+        if self.closed:
+            raise NativeAPIError(0)
         try:
             async with self._session.get(
                 self.api_url + path, params=params, allow_redirects=False

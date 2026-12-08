@@ -74,8 +74,8 @@ CONFIG_METADATA = {
     },
     "enable_friend_requests": {
         "type": "bool",
-        "description": "启用微信好友管理与好友申请通知",
-        "hint": "Native v2.7.1 起可用。发送和接受申请另需管理 Token。",
+        "description": "启用微信好友管理、联系人标签与好友申请通知",
+        "hint": "好友管理需要 Native v2.7.1，标签需要 v4.1.0。写操作需要管理 Token。",
     },
     "enable_stickers": {
         "type": "bool",
@@ -87,19 +87,18 @@ CONFIG_METADATA = {
     },
     "enable_wechat_actions": {
         "type": "bool",
-        "description": "启用微信修改与撤回工具",
+        "description": "启用当前群管理与消息撤回",
         "hint": (
-            "允许 AI 按授权请求修改自己的群昵称、群名或撤回自己发送的消息，无需二次确认；"
-            "群改名和撤回仅限管理员白名单，修改群昵称和群名还需配置管理 Token。"
+            "群管理需要管理 Token。修改群名、群备注、通讯录状态、群公告和撤回需要管理员白名单；"
+            "Native v4.1.0 起还可用 /群邀请二维码 获取当前群二维码。"
         ),
     },
     "wechat_action_admins": {
         "type": "list",
-        "description": "群改名与撤回管理员 senderId 白名单",
+        "description": "群管理与撤回管理员 senderId 白名单",
         "hint": (
             "填写管理员真实 senderId，例如 wxid_admin，不是昵称或 Native Account ID；"
-            "空列表不允许任何人改群名或撤回消息。修改机器人自己的群昵称不受此管理员名单限制，"
-            "但仍须符合群聊交互规则。"
+            "空列表不授权受限群管理或撤回。机器人自己的群昵称可由允许交互的群成员修改。"
         ),
     },
     "admin_token_file": {

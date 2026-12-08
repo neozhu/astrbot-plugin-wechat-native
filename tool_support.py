@@ -211,6 +211,7 @@ def context(
     stickers=False,
     sticker_recovery=False,
     friends=False,
+    account_admin=False,
 ):
     adapter = getattr(event, "adapter", None)
     if not is_native_event(event):
@@ -235,9 +236,9 @@ def context(
         raise ToolError("not_available", "adapter_stopped")
     if adapter.client.closed:
         raise ToolError("not_available", "native_client_closed")
-    if friends:
-        if not cfg.enable_friend_requests:
-            raise ToolError("not_available", "friend_requests_disabled")
+    if friends and not cfg.enable_friend_requests:
+        raise ToolError("not_available", "friend_requests_disabled")
+    if friends or account_admin:
         if (
             adapter._events.get(event.message_obj.message_id) is not event
             or adapter.client.account_id != cfg.account_id
@@ -287,7 +288,7 @@ def context(
     if adapter.loop_guard.blocked(thread):
         raise ToolError("not_available", "loop_cooldown")
     is_group = thread.endswith("@chatroom")
-    if friends and is_group:
+    if (friends or account_admin) and is_group:
         raise ToolError("permission_denied")
     if group and not is_group:
         raise ToolError("not_in_group_chat")

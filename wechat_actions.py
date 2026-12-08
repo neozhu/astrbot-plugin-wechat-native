@@ -9,6 +9,13 @@ import unicodedata
 from datetime import datetime
 
 from .event import targeted_pat_sender
+from .friend_requests import (
+    LABEL_ACTIONS,
+    LABEL_METHODS,
+    contact_label_version,
+    label_edit,
+    label_receipt,
+)
 from .native_client import NativeAPIError, SendError
 from .tool_support import ToolError, context, encode, error_result, result
 
@@ -22,6 +29,14 @@ FINAL = {
     "not_recallable",
 }
 SEND_PAT = "wechat_send_pat"
+GROUP_SETTINGS = {
+    "set_group_remark": "remark",
+    "save_group_to_contacts": "save_to_contacts",
+    "publish_group_announcement": "set_announcement",
+    "clear_group_announcement": "clear_announcement",
+}
+LEGACY_GROUP_ACTIONS = {"set_my_group_nickname": "my_name", "rename_group": "rename"}
+PENDING = {"queued", "running", "submitting", "received", "projecting"}
 
 
 class WeChatActions:
@@ -35,26 +50,31 @@ class WeChatActions:
             return result(row["action"], "needs_review")
         if row["status"] in FINAL:
             return result(row["action"], row["status"])
-        recall = row["action"] == "recall_own_message"
+        action = row["action"]
+        recall = action == "recall_own_message"
+        contact_label = action in LABEL_ACTIONS
         client = self.adapter.client if recall else self.adapter.admin_client
         if client is None:
             return result(row["action"], "configuration_error")
         await client.open()
         try:
             if operation is None:
-                # v1.5.1 exposes no read-by-key endpoint for recalls. A lost
-                # admission response without an operation ID stays uncertain.
-                if recall and not row["operation_id"]:
+                if row["operation_id"]:
+                    operation = await client.operation(row["operation_id"])
+                elif action == "set_labels":
+                    operation = await client.contact_mutation_by_key(row["key"])
+                elif action in LEGACY_GROUP_ACTIONS:
+                    # Native v4.1 removed this route. Older servers can still recover by key.
+                    operation = await client.group_mutation_by_key(row["key"])
+                else:
                     return result(row["action"], "needs_review")
-                operation = (
-                    await client.operation(row["operation_id"])
-                    if row["operation_id"]
-                    else await client.group_mutation_by_key(row["key"])
-                )
             payload = operation.get("result")
+            kind = "contact_mutation" if contact_label else "group_mutation"
+            if recall:
+                kind = "message_recall"
             if (
                 operation.get("accountId") != row["account"]
-                or operation.get("kind") != ("message_recall" if recall else "group_mutation")
+                or operation.get("kind") != kind
                 or not isinstance(operation.get("id"), str)
                 or not operation["id"]
                 or len(operation["id"]) > 512
@@ -62,7 +82,17 @@ class WeChatActions:
                 or not isinstance(payload, dict)
             ):
                 raise ToolError("needs_review")
-            if recall:
+            fields = {}
+            if contact_label:
+                if payload.get("action") != action:
+                    raise ToolError("needs_review")
+                if operation.get("state") == "succeeded":
+                    matches, fields = label_receipt(row, payload)
+                    if not matches:
+                        raise ToolError("needs_review")
+                    if action == "set_labels":
+                        fields["message"] = "微信已受理标签设置，联系人标签待微信同步。"
+            elif recall:
                 if (
                     payload.get("messageId") != row["target"]
                     or payload.get("threadId") != row["thread"]
@@ -71,16 +101,22 @@ class WeChatActions:
                     raise ToolError("needs_review")
             elif (
                 payload.get("action")
-                != ("my_name" if row["action"] == "set_my_group_nickname" else "rename")
+                != (LEGACY_GROUP_ACTIONS.get(row["action"]) or GROUP_SETTINGS.get(row["action"]))
                 or payload.get("targetId") != row["target"]
                 or payload.get("groupId", row["thread"]) != row["thread"]
             ):
                 raise ToolError("needs_review")
             state, remote = operation.get("state"), payload.get("remoteOutcome")
+            accepted = {"accepted", "confirmed"} if recall else {"accepted"}
+            if action in {"create_label", "rename_label"}:
+                accepted.add("not_applicable")
             if (
                 state == "succeeded"
-                and remote in ({"accepted", "confirmed"} if recall else {"accepted"})
-                and payload.get("profileProjection") in {"complete", "partial", "pending"}
+                and remote in accepted
+                and (
+                    contact_label
+                    or payload.get("profileProjection") in {"complete", "partial", "pending"}
+                )
                 and (not recall or payload.get("status") in {"recalled", "already_recalled"})
             ):
                 status = (
@@ -88,7 +124,7 @@ class WeChatActions:
                     if recall and payload.get("status") == "already_recalled"
                     else "success"
                 )
-            elif state in {"queued", "running"}:
+            elif state in PENDING:
                 status = "pending"
             elif state == "failed" and remote in {"not_attempted", "rejected"}:
                 status = (
@@ -106,7 +142,7 @@ class WeChatActions:
             self.adapter.state.finish_action(row["key"], status, operation["id"])
             if recall and status in {"success", "already_recalled"}:
                 self.adapter.state.recall(row["thread"], row["server_id"], row["target"])
-            return result(row["action"], status)
+            return result(action, status, **(fields if status == "success" else {}))
         except Exception:
             self.adapter.state.finish_action(row["key"], "needs_review")
             return result(row["action"], "needs_review")
@@ -245,9 +281,9 @@ class WeChatActions:
             return result(action, status)
         return await self.inspect(row, operation)
 
-    async def change_group(self, ctx, action, name):
+    async def change_group(self, ctx, action, value):
         if (
-            action == "rename_group"
+            action != "set_my_group_nickname"
             and ctx.sender not in self.adapter.native_config.wechat_action_admins
         ):
             raise ToolError("permission_denied")
@@ -261,15 +297,7 @@ class WeChatActions:
                 replayed=True, message="这条请求已有操作记录，本次未再次执行；返回原操作状态"
             )
             return value
-        if not isinstance(name, str):
-            raise ToolError("invalid_request")
-        name = name.strip()
-        if (
-            not name
-            or len(name.encode()) > 512
-            or any(unicodedata.category(c) == "Cc" for c in name)
-        ):
-            raise ToolError("invalid_request")
+        value = group_value(action, value)
         previous = store.recent_action(ctx.account, ctx.thread, action)
         if previous and previous["status"] in {"pending", "needs_review"}:
             prior = await self.inspect(previous)
@@ -288,12 +316,28 @@ class WeChatActions:
             raise ToolError("configuration_error")
         await client.open()
         context(ctx.event, write=True, group=True)
-        param_hash = hashlib.sha256(name.encode()).hexdigest()
+        param_hash = hashlib.sha256(
+            (value if isinstance(value, str) else json.dumps(value)).encode()
+        ).hexdigest()
+        key, row, fresh = self.claim(ctx, action, ctx.thread, param_hash)
+        if not fresh:
+            return await self.inspect(row)
+        try:
+            operation = await submit_group_change(client, ctx.thread, action, value, key)
+        except NativeAPIError as error:
+            return await self.mutation_error(row, error)
+        # Cancellation leaves the committed intent available for recovery.
+        if action in GROUP_SETTINGS:
+            return await self.settle(ctx, row, operation)
+        return await self.inspect(row, operation)
+
+    def claim(self, ctx, action, target, param_hash):
+        store = self.adapter.state
         key = (
             "astrbot-action-"
             + hashlib.sha256(
                 json.dumps(
-                    [ctx.account, ctx.thread, ctx.message_id, action, ctx.thread, param_hash]
+                    [ctx.account, ctx.thread, ctx.message_id, action, target, param_hash]
                 ).encode()
             ).hexdigest()
         )
@@ -304,48 +348,155 @@ class WeChatActions:
             action,
             key,
             param_hash,
-            ctx.thread,
+            target,
             None,
             self.adapter.bot_self_id,
             time.time(),
         )
         row = store.action_intent(ctx.account, ctx.thread, ctx.message_id)
+        return key, row, fresh
+
+    async def mutation_error(self, row, error):
+        if 400 <= error.status < 500 and error.status not in {408, 429}:
+            value = error_result(row["action"], error)
+            self.adapter.state.finish_action(row["key"], value["status"])
+            return value
+        return await self.inspect(row)
+
+    async def settle(self, ctx, row, operation):
+        value = await self.inspect(row, operation)
+        for _ in range(4):
+            if value["status"] != "pending":
+                break
+            await asyncio.sleep(self.adapter.client.poll_interval)
+            row = self.adapter.state.action_intent(ctx.account, ctx.thread, ctx.message_id)
+            value = await self.inspect(row)
+        return value
+
+    async def change_label(self, ctx, action, **params):
+        store = self.adapter.state
+        target, data = label_edit(action, **params)
+        existing = store.action_intent(ctx.account, ctx.thread, ctx.message_id)
+        if existing:
+            if existing["action"] != action or existing["target"] != target:
+                raise ToolError("invalid_request")
+            value = await self.inspect(existing)
+            value["replayed"] = True
+            return value
+        previous = store.recent_action(ctx.account, ctx.thread, action, target=target)
+        if previous and previous["status"] in {"pending", "needs_review"}:
+            prior = await self.inspect(previous)
+            if prior["status"] not in FINAL:
+                return prior
+        client = self.adapter.admin_client
+        if client is None:
+            raise ToolError("configuration_error")
+        await client.open()
+        version = (
+            await contact_label_version(ctx, data["username"]) if action == "set_labels" else None
+        )
+        context(ctx.event, friends=True)
+        param_hash = hashlib.sha256(json.dumps(data).encode()).hexdigest()
+        key, row, fresh = self.claim(ctx, action, target, param_hash)
         if not fresh:
             return await self.inspect(row)
         try:
-            mutation = (
-                client.set_my_group_name
-                if action == "set_my_group_nickname"
-                else client.rename_group
-            )
-            operation = await mutation(ctx.thread, name, key)
+            if action == "set_labels":
+                operation = await client.set_contact_labels(**data, version=version, key=key)
+            else:
+                operation = await client.change_contact_label(LABEL_METHODS[action], **data)
         except NativeAPIError as error:
-            if 400 <= error.status < 500 and error.status not in {408, 429}:
-                value = error_result(action, error)
-                store.finish_action(key, value["status"])
-                return value
-            return await self.inspect(row)
-        # Cancellation or any unexpected failure leaves the already committed intent uncertain.
-        return await self.inspect(row, operation)
+            return await self.mutation_error(row, error)
+        return await self.settle(ctx, row, operation)
 
 
-async def run_action(event, action, **params):
-    task, actions = asyncio.current_task(), None
+def group_value(action, value):
+    if action == "clear_group_announcement":
+        return None
+    if action == "save_group_to_contacts":
+        if type(value) is not bool:
+            raise ToolError("invalid_request")
+        return value
+    if not isinstance(value, str):
+        raise ToolError("invalid_request")
+    text = value.strip()
+    if action == "publish_group_announcement":
+        valid = 0 < len(text) <= 2000 and all(
+            char in "\n\r\t" or unicodedata.category(char) != "Cc" for char in text
+        )
+    else:
+        limit = 256 if action == "set_group_remark" else 512
+        valid = (
+            (bool(text) or (action == "set_group_remark" and value == ""))
+            and len(text.encode()) <= limit
+            and all(unicodedata.category(char) != "Cc" for char in text)
+        )
+    if not valid:
+        raise ToolError("invalid_request")
+    return text
+
+
+async def submit_group_change(client, thread, action, value, key):
+    if action == "rename_group":
+        return await client.rename_group(thread, value, key)
+    if action == "set_my_group_nickname":
+        return await client.set_my_group_name(thread, value, key)
+    if action == "set_group_remark":
+        return await client.set_group_setting(thread, remark=value)
+    if action == "save_group_to_contacts":
+        return await client.set_group_setting(thread, savedToContacts=value)
+    if action == "publish_group_announcement":
+        return await client.publish_group_announcement(thread, value, key)
+    return await client.clear_group_announcement(thread)
+
+
+def group_admin_context(event):
+    ctx = context(event, write=True, group=True)
+    if ctx.sender not in ctx.adapter.native_config.wechat_action_admins:
+        raise ToolError("permission_denied")
+    return ctx
+
+
+async def run_group_qr(event):
+    from .adapter import track_send_task
+
     try:
-        ctx = context(event, write=True, group=action != "recall_own_message")
+        ctx = group_admin_context(event)
+        if event.is_admin() is not True:
+            raise ToolError("permission_denied")
+        client = ctx.adapter.admin_client
+        if client is None:
+            raise ToolError("configuration_error")
+        async with track_send_task(ctx.adapter), ctx.adapter.loop_guard.gate(ctx.thread):
+            group_admin_context(event)
+            await client.open()
+            data = await client.group_qr(ctx.thread)
+            group_admin_context(event)
+            return data
+    except Exception as error:
+        if isinstance(error, ToolError) and error.reason == "loop_cooldown":
+            return None
+        return error_result("group_qr", error)["message"]
+
+
+async def run_action(event, action, value=None, **params):
+    task, actions = asyncio.current_task(), None
+    options = (
+        {"friends": True}
+        if action in LABEL_ACTIONS
+        else {"write": True, "group": action != "recall_own_message"}
+    )
+    try:
+        ctx = context(event, **options)
         actions = ctx.adapter.actions
         actions.tasks.add(task)
         async with ctx.adapter.loop_guard.gate(ctx.thread):
-            ctx = context(event, write=True, group=action != "recall_own_message")
+            ctx = context(event, **options)
             if action == "recall_own_message":
                 return encode(await actions.recall(ctx, **params))
-            return encode(
-                await actions.change_group(
-                    ctx,
-                    action,
-                    params["nickname"] if action == "set_my_group_nickname" else params["name"],
-                )
-            )
+            if action in LABEL_ACTIONS:
+                return encode(await actions.change_label(ctx, action, **params))
+            return encode(await actions.change_group(ctx, action, value))
     except Exception as error:
         return encode(error_result(action, error))
     finally:

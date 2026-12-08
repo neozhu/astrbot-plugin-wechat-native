@@ -12,6 +12,52 @@ async def tool_event(serve, tmp_path, **options):
     return adapter, queue.get_nowait(), msg
 
 
+async def test_group_search_is_private_admin_and_uses_native_pinyin(serve, tmp_path):
+    adapter, event, _ = await tool_event(
+        serve, tmp_path, enable_history_tools=True, allowed_groups=["room@chatroom"]
+    )
+    calls = []
+
+    async def handler(req):
+        calls.append(dict(req.query))
+        assert req.path == "/v1/accounts/a/groups"
+        return web.json_response(
+            {
+                "items": [
+                    {
+                        "id": "room@chatroom",
+                        "roomId": "room@chatroom",
+                        "name": "项目组",
+                        "remark": "工作群",
+                        "savedToContacts": False,
+                    },
+                    {"id": "other@chatroom", "roomId": "other@chatroom", "name": "另一个群"},
+                ]
+            }
+        )
+
+    try:
+        adapter.client.api_url = (await serve(handler)) + "/v1"
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        assert json.loads(await plugin.wechat_search_groups(event, "xmz"))["status"] == (
+            "permission_denied"
+        )
+        assert not calls
+        event.role = "admin"
+        output = json.loads(await plugin.wechat_search_groups(event, " xmz "))
+        assert calls == [{"limit": "12", "search": "xmz"}]
+        assert output["items"] == [
+            {
+                "roomId": "room@chatroom",
+                "name": "项目组",
+                "remark": "工作群",
+                "savedToContacts": False,
+            }
+        ]
+    finally:
+        await adapter.terminate()
+
+
 async def test_recent_history_is_scoped_and_disabled_by_default(serve, tmp_path):
     adapter, event, msg = await tool_event(serve, tmp_path)
     try:

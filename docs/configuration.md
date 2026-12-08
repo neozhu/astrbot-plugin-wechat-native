@@ -5,6 +5,8 @@
 填写连接信息前，先启动 agent-wechat-native 并登录微信。全新环境推荐使用 Native `v4.0.0`。
 安装插件后，为机器人选择 AstrBot 配置文件，并在该配置中选择模型。
 
+使用[联系人标签与拼音搜索](features.md#联系人标签与拼音搜索native-v410)或[新增群搜索与设置](features.md#群搜索与群设置native-v410)，需要 Native `v4.1.0` 或更新版本。
+
 ![WeChat Native 机器人参数配置](wechat-nactive.png)
 
 ## 连接信息
@@ -75,11 +77,11 @@ AstrBot 的模型开关、全局白名单和插件权限仍需正确配置。
 
 | 配置 | 默认值 | 用途 |
 |---|---|---|
-| `enable_history_tools` | `false` | 开启历史搜索、最近消息、群资料及成员查询 |
-| `enable_wechat_actions` | `false` | 开启自身群昵称、群改名及自身消息撤回 |
-| `wechat_action_admins` | `[]` | 可改群名/撤回消息的真实 `senderId`；空列表不授权任何人 |
-| `admin_token_file` | `/run/secrets/wechat-admin-token` | 管理凭据文件，用于面板扫码登录、群昵称与群改名、发送与接受好友申请 |
-| `enable_friend_requests` | `false` | 启用微信好友管理工具与好友申请通知，Native v2.7.1 起可用 |
+| `enable_history_tools` | `false` | 开启历史搜索、最近消息、群资料及成员查询。Native v4.1.0 起也支持管理员私聊搜索群 |
+| `enable_wechat_actions` | `false` | 开启当前群管理及自身消息撤回，新增群设置和群邀请二维码需要 Native v4.1.0 |
+| `wechat_action_admins` | `[]` | 可管理群设置和撤回消息的真实 `senderId`，空列表不授权任何人 |
+| `admin_token_file` | `/run/secrets/wechat-admin-token` | 管理凭据文件，用于面板扫码登录、群管理、好友申请写操作和联系人标签写操作 |
+| `enable_friend_requests` | `false` | 启用微信好友管理工具与好友申请通知，Native v2.7.1 起可用。Native v4.1.0 起也开启联系人标签工具 |
 | `enable_contact_cards` | `true` | 启用原生名片工具，需 Native v3.9.0 或更高版本。收到名片时保持静默 |
 | `contact_card_context_ttl_seconds` | `300` | 近期名片定位时限，范围 1–300 秒 |
 

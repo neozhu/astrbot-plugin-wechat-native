@@ -31,7 +31,7 @@
 搜索、查询及订阅使用现有的 `read` 凭据；发送和接受使用 `admin_token_file` 中对该账号有
 `admin` 权限的凭据。主 Agent 请求钩子只在已启用功能的 WeChat Native 管理员私聊保留以下工具的 Schema。
 
-AstrBot 4.29.3 和 4.30.0 的核心会在 `INFO` 级别记录工具参数和返回值，其中可能包含微信号、申请人姓名和验证消息。
+AstrBot 4.29.3 和 4.30.0 的核心会在 `INFO` 级别记录工具参数和返回值，其中可能包含微信号、联系人标签、申请人姓名和验证消息。
 如需避免这两类日志，请在启用好友管理前将 AstrBot 的全局 `log_level` 设置为 `WARNING` 或更高。
 
 | AI 工具 | 用法 |
@@ -49,6 +49,22 @@ AstrBot 4.29.3 和 4.30.0 的核心会在 `INFO` 级别记录工具参数和返�
 可以在私聊说“按微信号 alice123 查通讯录，确认是否已经是好友”。
 联系人身份匹配且 `relation=friend` 表示本地已经确认好友关系。按 `nextCursor` 继续查询后续页面。
 查询为空时，可能仍在等待同步。
+
+### 联系人标签与拼音搜索（Native v4.1.0）
+
+使用同一个 `enable_friend_requests` 开关。管理员私聊中的 `wechat_list_contacts` 可以按全拼、
+拼音首字母或标签名搜索本地联系人，并显示已同步的标签。`wechat_search_contact` 仍用于按确切微信号查找可添加的用户。
+
+| AI 工具 | 用法 |
+| --- | --- |
+| `wechat_list_contact_labels` | 查看标签名称和 ID。要求从微信同步时传 `refresh=true` |
+| `wechat_manage_contact_label` | 创建标签，或用列表返回的 ID 重命名、删除标签 |
+| `wechat_set_contact_labels` | 用联系人查询返回的 `username` 和完整标签 ID 列表替换其标签，空列表表示清空 |
+
+标签写操作使用 Native Admin Token。替换联系人标签前读取其当前版本，微信受理后由联系人同步更新查询结果。
+`labelsTruncated` 表示当前工具结果只展示了部分标签，替换时应以管理员明确指定的完整列表为准。
+
+### 好友申请通知
 
 在 Telegram、QQ、LINE、`weixin_oc` 或 WeChat Native 的 AstrBot 管理员私聊中执行：
 
@@ -515,16 +531,16 @@ Loop Breaker 默认开启。每个账号、每个聊天独立统计：60 秒内�
 
 | 配置 | 默认值 | 用途 |
 |---|---|---|
-| `enable_history_tools` | `false` | 开启历史搜索、最近消息、群资料及成员查询 |
-| `enable_wechat_actions` | `false` | 开启自身群昵称、群改名及自身消息撤回 |
-| `wechat_action_admins` | `[]` | 可改群名/撤回消息的真实 `senderId`；空列表不授权任何人 |
-| `admin_token_file` | `/run/secrets/wechat-admin-token` | 独立管理凭据文件；群昵称和群改名使用此凭据 |
+| `enable_history_tools` | `false` | 开启历史搜索、最近消息、群资料及成员查询。管理员私聊也可搜索群 |
+| `enable_wechat_actions` | `false` | 开启当前群管理及自身消息撤回 |
+| `wechat_action_admins` | `[]` | 可管理群设置和撤回消息的真实 `senderId`，空列表不授权任何人 |
+| `admin_token_file` | `/run/secrets/wechat-admin-token` | 独立管理凭据文件，群管理使用此凭据 |
 
-群昵称/群改名需要单独配置 `admin_token_file`，且 Native Token 具有目标账号的 `admin` scope。
+群管理需要单独配置 `admin_token_file`，且 Native Token 具有目标账号的 `admin` scope。
 使用同机 Docker 示例时，填写 `/run/secrets/wechat-admin-token`。[签发并保存管理 Token](deployment.md#签发并保存管理-token)
-未配置时这两项返回“权限配置尚未准备好”，不会把原有 read/send Token 升级或用于群管理。
+缺少管理 Token 时，群管理工具返回“权限配置尚未准备好”。
 撤回使用原有 read/send 凭据，读工具关闭不影响已授权撤回所需的内部目标读取。
-只在写功能开启时初始化管理客户端；凭据文件必须挂载到 AstrBot 容器内，勿将 Token 写入版本库。
+开启群管理或好友管理时，插件按配置初始化管理客户端。凭据文件必须挂载到 AstrBot 容器内。
 
 | 工具 | 示例和范围 |
 |---|---|
@@ -562,4 +578,21 @@ AstrBot 可能在 `INFO` 级别记录含名片信息的工具结果，日志配�
 二者都不能作为成功，也不能自动换 Key 重试。详见[运维说明](operations.md)。
 
 当前验证使用模拟 Native HTTP 和真实 AstrBot SDK；尚未使用真实微信账号验证这些新增功能。
+
+### 群搜索与群设置（Native v4.1.0）
+
+开启 `enable_history_tools` 后，AstrBot 管理员可在机器人私聊里用 `wechat_search_groups` 按群名、
+群备注、群 ID、全拼或首字母查找已保存的群。查询结果遵守已配置的群白名单。
+
+开启 `enable_wechat_actions` 并配置管理 Token 后，`wechat_action_admins` 中的用户可在当前群
+设置或清空机器人对该群的备注（`wechat_set_group_remark`），或将该群加入、移出通讯录（`wechat_save_group_to_contacts`）。
+发布和清空公告分别使用 `wechat_publish_group_announcement` 和 `wechat_clear_group_announcement`。
+发布仅支持纯文字，最多 2000 字符，还需机器人账号在微信有公告权限。
+如需避免 AstrBot 核心记录群备注、公告等工具数据，使用[好友管理的日志设置](#微信好友管理native-v271)。
+
+同时具备 AstrBot 管理员权限和 `wechat_action_admins` 授权的用户，可在当前群发送 `/群邀请二维码`。
+机器人把实时取到的二维码图片发回当前群，邀请一般约 7 天有效。
+
+Native v4.1.0 起，群改名等操作若丢失初始响应且没有操作 ID，插件保留 `needs_review`。
+收到操作 ID 时仍可查原回执。旧版本支持的按原幂等键查询继续可用。
 
