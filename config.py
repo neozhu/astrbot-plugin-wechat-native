@@ -8,7 +8,7 @@ PLUGIN_ID = "astrbot_plugin_wechat_native"
 ADAPTER_ID = "wechat_native"
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
-MAX_VIDEO_BYTES = 25 * 1024 * 1024
+DEFAULT_VIDEO_MAX_MB = 25
 VIDEO_TRANSFER_TIMEOUT = 60
 VIDEO_SEND_TIMEOUT = 360
 STICKER_MAX_EDGE = 1024
@@ -40,6 +40,7 @@ DEFAULT_CONFIG = {
     "enable_private_reply": True,
     "enable_media": True,
     "image_quality_original": False,
+    "video_max_mb": DEFAULT_VIDEO_MAX_MB,
     "send_gif_as_sticker": True,
     "gif_sticker_compression": "auto",
     "enable_stickers": False,
@@ -166,6 +167,14 @@ CONFIG_METADATA = {
             "PNG、GIF、WebP 转为全分辨率 JPEG。"
         ),
     },
+    "video_max_mb": {
+        "type": "int",
+        "description": "视频发送大小上限（MB）",
+        "hint": (
+            "单个视频源文件的上限，默认 25。1 MB = 1024 × 1024 字节。"
+            "实际还受 Native 上传和发送上限限制。"
+        ),
+    },
     "send_gif_as_sticker": {
         "type": "bool",
         "description": "GIF 以微信表情发送",
@@ -277,6 +286,7 @@ class NativeConfig:
     admin_token_file: str = field(default="", repr=False)
     summary_max_messages: int = 200
     summary_window_minutes: int = 60
+    video_max_mb: int = DEFAULT_VIDEO_MAX_MB
 
     @classmethod
     def from_dict(cls, data: dict) -> "NativeConfig":
@@ -307,6 +317,9 @@ class NativeConfig:
         compression = data.get("gif_sticker_compression", "auto")
         if not isinstance(compression, str) or compression not in {"none", "auto", "conservative"}:
             raise ValueError("gif_sticker_compression 必须为 none/auto/conservative")
+        video_max_mb = data.get("video_max_mb", DEFAULT_VIDEO_MAX_MB)
+        if type(video_max_mb) is not int or video_max_mb < 1:
+            raise ValueError("video_max_mb 必须是正整数")
         for key in (
             "enable_private_reply",
             "enable_media",
@@ -347,6 +360,7 @@ class NativeConfig:
             enable_private_reply=data.get("enable_private_reply", True),
             enable_media=data.get("enable_media", True),
             image_quality_original=data.get("image_quality_original", False),
+            video_max_mb=video_max_mb,
             send_gif_as_sticker=data.get("send_gif_as_sticker", True),
             gif_sticker_compression=compression,
             enable_stickers=data.get("enable_stickers", False),

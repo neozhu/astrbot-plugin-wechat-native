@@ -150,7 +150,9 @@ class WeChatNativeAdapter(Platform):
         super().__init__(platform_config, event_queue)
         self.native_config = NativeConfig.from_dict(platform_config)
         cfg = self.native_config
-        self.client = NativeClient(cfg.api_url, cfg.account_id, cfg.load_token())
+        self.client = NativeClient(
+            cfg.api_url, cfg.account_id, cfg.load_token(), video_max_mb=cfg.video_max_mb
+        )
         self.admin_client = None
         if (cfg.enable_wechat_actions or cfg.enable_friend_requests) and cfg.admin_token_file:
             try:

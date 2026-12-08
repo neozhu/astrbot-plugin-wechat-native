@@ -21,11 +21,11 @@ from aiohttp.http_exceptions import LineTooLong
 from astrbot.api import logger
 
 from .config import (
+    DEFAULT_VIDEO_MAX_MB,
     MAX_IMAGE_BYTES,
     MAX_PDF_BYTES,
     MAX_PDF_PAGES,
     MAX_PDF_TEXT_CHARS,
-    MAX_VIDEO_BYTES,
     MAX_VOICE_BYTES,
     MAX_VOICE_SECONDS,
     MEDIA_DOWNLOAD_TIMEOUT,
@@ -691,7 +691,9 @@ class _PublicMediaResolver(aiohttp.abc.AbstractResolver):
 
 
 async def load_outgoing_image(image) -> tuple[bytes, str]:
-    return await _load_outgoing_media(image.url or image.file or image.path, kind="image")
+    return await _load_outgoing_media(
+        image.url or image.file or image.path, kind="image", max_bytes=MAX_IMAGE_BYTES
+    )
 
 
 async def _outgoing_media_reference(
@@ -713,7 +715,7 @@ async def _outgoing_media_reference(
 async def load_outgoing_voice(record) -> tuple[bytes, str]:
     # Native owns decoding, duration and SILK conversion for TTS output.
     source = await _outgoing_media_reference(record.file, record.url, record.path)
-    return await _load_outgoing_media(source, kind="voice")
+    return await _load_outgoing_media(source, kind="voice", max_bytes=MAX_VOICE_BYTES)
 
 
 def _video_content_type(data: bytes) -> str:
@@ -758,17 +760,13 @@ def _video_content_type(data: bytes) -> str:
     raise ValueError("发送视频校验失败：仅支持有效的 MP4 或 MOV 容器")
 
 
-async def _load_outgoing_media(
-    source, *, kind: str, max_bytes: int | None = None
-) -> tuple[bytes, str]:
+async def _load_outgoing_media(source, *, kind: str, max_bytes: int) -> tuple[bytes, str]:
     """Resolve standard media references with bounded local and public URL reads."""
-    label, mime_group, default_limit, validate = {
-        "image": ("图片", "image", MAX_IMAGE_BYTES, validate_image_bytes),
-        "voice": ("语音", "audio", MAX_VOICE_BYTES, validate_voice_bytes),
-        "video": ("视频", "video", MAX_VIDEO_BYTES, _video_content_type),
+    label, mime_group, validate = {
+        "image": ("图片", "image", validate_image_bytes),
+        "voice": ("语音", "audio", validate_voice_bytes),
+        "video": ("视频", "video", _video_content_type),
     }[kind]
-    if max_bytes is None:
-        max_bytes = default_limit
     if not isinstance(source, str) or not source:
         raise ValueError(f"{label}来源为空")
     try:
@@ -900,6 +898,7 @@ class NativeClient:
         idle_timeout: float = 45,
         voice_send_timeout: float = VOICE_SEND_TIMEOUT,
         video_send_timeout: float = VIDEO_SEND_TIMEOUT,
+        video_max_mb: int = DEFAULT_VIDEO_MAX_MB,
     ):
         self.api_url = api_url
         self.account_id = account_id
@@ -910,6 +909,7 @@ class NativeClient:
         self.media_timeout = media_timeout
         self.voice_send_timeout = voice_send_timeout
         self.video_send_timeout = video_send_timeout
+        self.video_max_bytes = video_max_mb * 1024 * 1024
         self.idle_timeout = idle_timeout
         self._session: aiohttp.ClientSession | None = None
 
@@ -2509,7 +2509,7 @@ class NativeClient:
             raise ValueError("当前 Native 未提供视频发送能力或有效大小上限")
         source = await _outgoing_media_reference(video.file, video.url, video.path)
         return await _load_outgoing_media(
-            source, kind="video", max_bytes=min(MAX_VIDEO_BYTES, send_limit, upload_limit)
+            source, kind="video", max_bytes=min(self.video_max_bytes, send_limit, upload_limit)
         )
 
     async def send_video(
@@ -2522,7 +2522,7 @@ class NativeClient:
         record_job: Callable[[str], None],
         before_send: Callable[[], Awaitable[None]],
     ) -> dict:
-        if len(data) > MAX_VIDEO_BYTES or _video_content_type(data) != content_type:
+        if len(data) > self.video_max_bytes or _video_content_type(data) != content_type:
             raise ValueError("发送视频超过大小限制或 MIME 与内容不匹配")
         filename = "video.mov" if content_type == "video/quicktime" else "video.mp4"
         return await self._send_media(

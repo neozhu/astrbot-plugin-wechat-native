@@ -27,7 +27,7 @@ MOV = box(b"ftyp", b"qt  \0\0\0\0") + MOVIE_BOXES
 async def native_video(serve, tmp_path):
     adapters = []
 
-    async def start(thread="peer"):
+    async def start(thread="peer", **config):
         native = SimpleNamespace(
             requests=[],
             posts=[],
@@ -123,6 +123,7 @@ async def native_video(serve, tmp_path):
                 "account_id": "a",
                 "token": "fake",
                 "group_reply_style": "plain",
+                **config,
             },
             {},
             asyncio.Queue(),
@@ -206,9 +207,22 @@ async def test_video_source_variants(native_video, tmp_path, public_image_url, s
     assert native.uploads == [("file", "video.mp4", "video/mp4", MP4)]
 
 
-@pytest.mark.parametrize("limit", ["upload", "video", "plugin"])
+async def test_video_above_default_sends_with_higher_configured_limit(native_video, tmp_path):
+    _, event, native = await native_video(video_max_mb=26)
+    path = tmp_path / "large.mp4"
+    data = MP4 + box(b"free", bytes(26 * 1024 * 1024 - len(MP4) - 8))
+    path.write_bytes(data)
+
+    await event.send(MessageChain([Video.fromFileSystem(path)]))
+
+    assert native.uploads == [("file", "video.mp4", "video/mp4", data)]
+    assert native.posts[0][1]["kind"] == "video"
+
+
+@pytest.mark.parametrize("limit", ["upload", "video", "default", "configured"])
 async def test_video_size_limits_stop_before_upload(native_video, tmp_path, limit):
-    _, event, native = await native_video()
+    config = {} if limit == "default" else {"video_max_mb": 1}
+    _, event, native = await native_video(**config)
     path = tmp_path / "big.mp4"
     path.write_bytes(MP4)
     if limit == "upload":
@@ -217,7 +231,7 @@ async def test_video_size_limits_stop_before_upload(native_video, tmp_path, limi
         native.capabilities["mediaSendMaxBytes"]["video"] = len(MP4) - 1
     else:
         with path.open("r+b") as stream:
-            stream.truncate(25 * 1024 * 1024 + 1)
+            stream.truncate((25 if limit == "default" else 1) * 1024 * 1024 + 1)
 
     with pytest.raises(ValueError, match="超过大小限制"):
         await event.send(MessageChain([Video.fromFileSystem(path)]))

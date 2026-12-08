@@ -6,6 +6,7 @@
 - Search saved contacts and groups by full pinyin or initials. Contact search also matches label names and shows synced labels. Group search in administrator private chats respects the configured group allowlist.
 - Let authorized users set or clear the current group's private remark, save the group to Contacts or remove it, and publish or clear a text announcement. Administrators can use `/群邀请二维码` in the current group to receive its invitation QR code as an image.
 - Check the original operation receipt when Native returns an operation ID. On v4.1.0, group changes that lose the initial response and have no operation ID stay in `needs_review` without resubmission.
+- Add a per-robot `video_max_mb` setting for video source files. It defaults to 25 MB and respects Native's upload and video limits. [#35](https://github.com/neozhu/astrbot-plugin-wechat-native/issues/35)
 
 ## 0.4.6 — 2026-12-07
 
