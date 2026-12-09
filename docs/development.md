@@ -21,6 +21,7 @@ ruff format --check .
 - [AstrBot Docker 部署](https://docs.astrbot.app/deploy/astrbot/docker.html)
 - [Native Docker 部署](https://github.com/thisnick/agent-wechat/tree/v4.1.0/deploy/native)
 - [Native v4.1.0 API](https://github.com/thisnick/agent-wechat/blob/v4.1.0/docs/src/content/docs/zh-cn/api/overview.mdx)
+- [Native v4.2.0 适配开发规格](SPEC-native-v4.2.0-adaptation.md)
 
 插件 v0.4.0 适配 AstrBot v4.30.0 的插件市场元数据和可视化视图声明。AstrBot v4.29.3 通过目录自动发现连接面板。
 

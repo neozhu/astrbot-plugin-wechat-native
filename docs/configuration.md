@@ -78,11 +78,11 @@ AstrBot 的模型开关、全局白名单和插件权限仍需正确配置。
 
 | 配置 | 默认值 | 用途 |
 |---|---|---|
-| `enable_history_tools` | `false` | 开启历史搜索、最近消息、群资料及成员查询。Native v4.1.0 起也支持管理员私聊搜索群 |
+| `enable_history_tools` | `false` | 开启历史搜索、最近消息、群资料及成员查询。Native v4.1.0 起支持管理员私聊搜索群，v4.2.0 起可按请求读取公众号正文 |
 | `enable_wechat_actions` | `false` | 开启当前群管理及自身消息撤回，新增群设置和群邀请二维码需要 Native v4.1.0 |
 | `wechat_action_admins` | `[]` | 可管理群设置和撤回消息的真实 `senderId`，空列表不授权任何人 |
 | `admin_token_file` | `/run/secrets/wechat-admin-token` | 管理凭据文件，用于面板扫码登录、群管理、好友申请写操作和联系人标签写操作 |
-| `enable_friend_requests` | `false` | 启用微信好友管理工具与好友申请通知，Native v2.7.1 起可用。Native v4.1.0 起也开启联系人标签工具 |
+| `enable_friend_requests` | `false` | 启用微信好友管理工具与好友申请通知，Native v2.7.1 起可用。Native v4.1.0 起也开启联系人标签工具，v4.2.0 起支持企微名片加好友及新增联系人资料字段 |
 | `enable_contact_cards` | `true` | 启用原生名片工具，需 Native v3.9.0 或更高版本。收到名片时保持静默 |
 | `enable_music_cards` | `false` | 启用音乐卡片发送工具，需要 Native v4.2.0 |
 | `enable_music_search` | `false` | 允许向 Apple 曲库发送歌名和歌手搜索词。需同时开启音乐卡片 |
