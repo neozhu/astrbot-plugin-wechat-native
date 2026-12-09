@@ -55,6 +55,7 @@ from .friend_requests import FriendRequests
 from .gif_compress import fit_sticker_gif
 from .history_tools import HistoryTools
 from .loop_guard import LoopGuard
+from .music_tools import MusicCards
 from .native_client import (
     GroupMembersUnavailable,
     MediaError,
@@ -186,6 +187,7 @@ class WeChatNativeAdapter(Platform):
         self.actions = WeChatActions(self)
         self.friend_requests = FriendRequests(self)
         self.contact_cards = ContactCards(self)
+        self.music_cards = MusicCards(self)
         self.stickers = StickerService(self)
         self._terminate_lock = asyncio.Lock()
         self._last_time_warning = float("-inf")
@@ -1229,6 +1231,7 @@ class WeChatNativeAdapter(Platform):
             and data.get("authentication") in ("logged_out", "saved_unvalidated")
         ):
             self.contact_cards.clear()
+            self.music_cards.clear()
         if event["kind"] == "friend_request.updated" and self.native_config.enable_friend_requests:
             await self.friend_requests.notify(event)
         upload_completed = (
@@ -1441,6 +1444,7 @@ class WeChatNativeAdapter(Platform):
                     own_username = account.get("ownUsername") or self.native_config.account_id
                     if own_username != self.bot_self_id or not account.get("authenticated"):
                         self.contact_cards.clear()
+                        self.music_cards.clear()
                     self.bot_self_id = own_username
                     self.contact_cards.set_native_version(status)
                     if recovery is None:
@@ -1965,6 +1969,7 @@ class WeChatNativeAdapter(Platform):
             event.stop_event()
         self.summary_cache.clear()
         self.contact_cards.clear()
+        self.music_cards.clear()
         self._recent_group_images.clear()
         self._recent_group_pdfs.clear()
         self._recent_group_voices.clear()

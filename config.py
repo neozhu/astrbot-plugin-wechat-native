@@ -55,6 +55,9 @@ DEFAULT_CONFIG = {
     "enable_wechat_actions": False,
     "enable_friend_requests": False,
     "enable_contact_cards": True,
+    "enable_music_cards": False,
+    "enable_music_search": False,
+    "music_search_country": "CN",
     "contact_card_context_ttl_seconds": 300,
     "wechat_action_admins": [],
     "admin_token_file": "/run/secrets/wechat-admin-token",
@@ -63,6 +66,21 @@ DEFAULT_CONFIG = {
 }
 
 CONFIG_METADATA = {
+    "enable_music_cards": {
+        "type": "bool",
+        "description": "启用微信音乐卡片发送",
+        "hint": "使用用户提供的歌曲页链接发送卡片，需要 Native v4.2.0 或更高版本。",
+    },
+    "enable_music_search": {
+        "type": "bool",
+        "description": "启用 Apple 曲库搜索与点歌",
+        "hint": "需同时开启音乐卡片。搜索词会发送至 Apple，卡片打开 Apple 歌曲页。",
+    },
+    "music_search_country": {
+        "type": "string",
+        "description": "Apple 曲库地区",
+        "hint": "两位国家或地区代码，默认 CN。",
+    },
     "enable_contact_cards": {
         "type": "bool",
         "description": "启用微信名片工具",
@@ -281,6 +299,9 @@ class NativeConfig:
     enable_wechat_actions: bool = False
     enable_friend_requests: bool = False
     enable_contact_cards: bool = True
+    enable_music_cards: bool = False
+    enable_music_search: bool = False
+    music_search_country: str = "CN"
     contact_card_context_ttl_seconds: int = 300
     wechat_action_admins: frozenset[str] = frozenset()
     admin_token_file: str = field(default="", repr=False)
@@ -320,6 +341,14 @@ class NativeConfig:
         video_max_mb = data.get("video_max_mb", DEFAULT_VIDEO_MAX_MB)
         if type(video_max_mb) is not int or video_max_mb < 1:
             raise ValueError("video_max_mb 必须是正整数")
+        music_country = data.get("music_search_country", "CN")
+        if (
+            not isinstance(music_country, str)
+            or len(music_country) != 2
+            or not music_country.isascii()
+            or not music_country.isalpha()
+        ):
+            raise ValueError("music_search_country 必须是两位国家或地区代码")
         for key in (
             "enable_private_reply",
             "enable_media",
@@ -333,6 +362,8 @@ class NativeConfig:
             "enable_wechat_actions",
             "enable_friend_requests",
             "enable_contact_cards",
+            "enable_music_cards",
+            "enable_music_search",
         ):
             if key in data and not isinstance(data[key], bool):
                 raise ValueError(f"{key} 必须是布尔值")
@@ -373,6 +404,9 @@ class NativeConfig:
             enable_wechat_actions=data.get("enable_wechat_actions", False),
             enable_friend_requests=data.get("enable_friend_requests", False),
             enable_contact_cards=data.get("enable_contact_cards", True),
+            enable_music_cards=data.get("enable_music_cards", False),
+            enable_music_search=data.get("enable_music_search", False),
+            music_search_country=music_country.upper(),
             contact_card_context_ttl_seconds=data.get("contact_card_context_ttl_seconds", 300),
             admin_token_file=data.get("admin_token_file", ""),
             summary_max_messages=data.get("summary_max_messages", 200),

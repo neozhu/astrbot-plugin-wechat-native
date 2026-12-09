@@ -911,6 +911,7 @@ class NativeClient:
         self.video_send_timeout = video_send_timeout
         self.video_max_bytes = video_max_mb * 1024 * 1024
         self.idle_timeout = idle_timeout
+        self.native_version: tuple[int, int, int] | None = None
         self._session: aiohttp.ClientSession | None = None
 
     async def __aenter__(self):
@@ -1000,7 +1001,18 @@ class NativeClient:
         return await self._request("GET", "/accounts")
 
     async def status(self):
-        return await self._request("GET", "/status")
+        info = await self._request("GET", "/status")
+        identity = info.get("version")
+        version = identity.get("version") if isinstance(identity, dict) else identity
+        match = (
+            re.fullmatch(r"v?(\d{1,5})\.(\d{1,5})\.(\d{1,5})(?:[-+].+)?", version)
+            if isinstance(version, str)
+            else None
+        )
+        self.native_version = (
+            (int(match[1]), int(match[2]), int(match[3])) if match is not None else None
+        )
+        return info
 
     async def account(self):
         return await self._request("GET", self.prefix)
@@ -2260,6 +2272,10 @@ class NativeClient:
         value = await self._submit_send(
             {"kind": "contact_card", "threadId": thread, "contactId": contact_id}, key
         )
+        return await self._await_send_receipt(thread, key, value)
+
+    async def send_music_card(self, thread: str, card: dict, key: str) -> dict:
+        value = await self._submit_send({**card, "kind": "music", "threadId": thread}, key)
         return await self._await_send_receipt(thread, key, value)
 
     async def send_pat(

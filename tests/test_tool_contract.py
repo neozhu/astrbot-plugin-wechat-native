@@ -36,6 +36,8 @@ TOOLS = {
     "wechat_read_contact_card": {"message_id"},
     "wechat_send_contact_card": {"contact_id"},
     "wechat_add_friend_from_card": {"message_id", "message"},
+    "wechat_search_music": {"query", "artist"},
+    "wechat_send_music_card": {"selection_id", "url", "title", "singer"},
 }
 
 

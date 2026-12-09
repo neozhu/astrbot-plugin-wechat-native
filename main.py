@@ -46,6 +46,14 @@ from .group_ranking import (
 from .history_tools import run_read
 from .login_session import LoginSessionManager
 from .mention_tools import run_mention
+from .music_tools import (
+    MUSIC_TOOLS,
+    SEARCH_MUSIC,
+    SEND_MUSIC,
+    direct_music_request,
+    music_context,
+    music_result,
+)
 from .state import clean_sticker_caption
 from .sticker_commands import run_sticker_command
 from .sticker_tools import run_sticker
@@ -339,6 +347,41 @@ class WeChatNativePlugin(Star):
             cursor(str): 上次结果的 nextCursor，首次留空。
         """
         return await run_read(event, "recent_messages", limit=limit, cursor=cursor)
+
+    @filter.llm_tool(name=SEARCH_MUSIC)
+    async def wechat_search_music(
+        self, event: AstrMessageEvent, query: str, artist: str = ""
+    ) -> str:
+        """按歌名查询已启用的 Apple 曲库。结果供参考。多个版本时请用户选择。
+
+        Args:
+            query(str): 用户给出的歌名。
+            artist(str): 用户给出的歌手名，可留空。
+        """
+        return encode(await music_result(event, SEARCH_MUSIC, query=query, artist=artist))
+
+    @filter.llm_tool(name=SEND_MUSIC)
+    async def wechat_send_music_card(
+        self,
+        event: AstrMessageEvent,
+        selection_id: str = "",
+        url: str = "",
+        title: str = "",
+        singer: str = "",
+    ) -> str:
+        """按用户请求向当前会话发送音乐卡片。只要求发卡片时直接调用，成功后省略确认。
+
+        Args:
+            selection_id(str): 歌曲搜索返回的候选 ID。使用时将其他参数留空。
+            url(str): 用户在当前消息提供的歌曲页面链接。
+            title(str): 用户提供的歌名。
+            singer(str): 用户提供的歌手名，可留空。
+        """
+        return encode(
+            await music_result(
+                event, SEND_MUSIC, selection_id=selection_id, url=url, title=title, singer=singer
+            ),
+        )
 
     @filter.llm_tool(name=SEND_CARD)
     async def wechat_send_contact_card(
@@ -702,6 +745,39 @@ class WeChatNativePlugin(Star):
         req.extra_user_content_parts.append(
             TextPart(text=pdf_context_text(str(pdf.get("name") or "未命名.pdf"), pdf["text"]))
         )
+
+    @filter.on_llm_request()
+    async def scope_music_cards(self, event: AstrMessageEvent, req: ProviderRequest):
+        if not req.func_tool:
+            return
+        allowed = set()
+        for tool in req.func_tool.tools:
+            if tool.name not in MUSIC_TOOLS or tool.handler_module_path != __name__:
+                continue
+            try:
+                music_context(event, search=tool.name == SEARCH_MUSIC)
+            except ToolError as error:
+                if error.status != "unsupported_version":
+                    continue
+            if tool.active:
+                allowed.add(tool.name)
+        tools = [
+            tool
+            for tool in req.func_tool.tools
+            if tool.handler_module_path != __name__
+            or tool.name not in MUSIC_TOOLS
+            or tool.name in allowed
+        ]
+        if len(tools) != len(req.func_tool.tools):
+            req.func_tool = ToolSet(tools) if tools else None
+        if SEND_MUSIC not in allowed:
+            return
+        outcome = await direct_music_request(event, can_search=SEARCH_MUSIC in allowed)
+        if outcome is None or event.is_stopped():
+            return
+        if outcome["status"] != "accepted":
+            await event.send(MessageChain().message(outcome["message"]))
+        event.stop_event()
 
     @filter.on_decorating_result()
     async def suppress_post_sticker_reply(self, event: AstrMessageEvent):
