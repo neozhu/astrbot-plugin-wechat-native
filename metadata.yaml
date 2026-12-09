@@ -1,19 +1,33 @@
 name: astrbot_plugin_wechat_native
 display_name: WeChat Native
-short_desc: 通过 agent-wechat-native 将个人微信接入 AstrBot。
+short_desc: 让个人微信连接 AI，打造属于你的智能微信助手。
 desc: |
-  通过 agent-wechat-native /v1 API 将个人微信接入 AstrBot，无需额外的 Bridge 服务。
+  基于 agent-wechat-native 将个人微信原生接入 AstrBot，
+  让 AI 融入日常微信交流，轻松打造个人智能助手、群聊助手及自动化服务，
+  无需额外的 Bridge 服务。
 
-  支持文本私聊、群聊回复、当日文本排行与热门话题、图片识别与发送、原生视频发送、微信语音收发（语音识别使用 AstrBot 配置的 ASR）、PDF 解析、群聊摘要和原生引用回复，并提供白名单、独立会话、断线重连和持久化去重。
+  【应用场景】
+  · 智能问答：自动回复私聊与群聊消息，提供知识解答、信息查询和对话陪伴。
+  · 个人助理：日程提醒、资讯推送、任务执行及日常事务处理。
+  · 群聊助手：群聊摘要、热门话题分析、发言排行及互动暖场。
+  · 多模态交互：理解图片、语音、PDF 和表情，支持多种媒体消息收发。
+  · 智能客服：常见问题解答、业务咨询及自动化服务。
+  · 自动化与扩展：结合 AstrBot 的 AI 模型、Agent、MCP 和插件生态，
+    连接外部工具与服务，探索更多个性化应用场景。
 
-  启用媒体读取后，「全部回复」和「由 AstrBot 判断是否回复」模式可接收直发图片、语音，以及未 @ 机器人的图片、PDF、语音和原生表情引用。启用原生表情功能后，也可将群内直发表情的可用预览交给 AstrBot。
+  【核心能力】
+  · 支持私聊、群聊、原生引用回复及灵活的消息响应策略。
+  · 支持图片、视频、语音、PDF 及原生表情交互。
+  · 支持聊天历史查询、联系人与群搜索、联系人标签及群聊管理。
+  · 提供白名单、权限控制、独立会话及静默循环熔断。
+  · 支持自动断线重连和消息持久化去重。
 
-  提供当前聊天历史和群资料查询，以及受权限控制的群昵称修改、群改名和自身消息撤回。读写工具默认关闭，静默循环熔断默认开启。
-
-  群红包自动暖场默认关闭。开启后，收到真实微信红包时可在允许回复的群里自动轮换暖场文案。
-
-  需要运行并登录 agent-wechat-native（推荐 v3.9.0），配置 API 地址、账号 ID 和 Token。图片识别需要支持视觉的模型，普通文件发送暂不支持。详细配置与使用方法请参阅项目 README。
-version: 0.4.5
+  【部署要求】
+  需要部署并登录 agent-wechat-native（推荐 v4.1.0）。
+  联系人标签、拼音搜索和新增群管理功能需要 Native v4.1.0 或更新版本。
+  部分应用场景依赖 AstrBot 的模型、工具及扩展配置。
+  详细配置与使用说明请参阅项目 README。
+version: 0.4.8
 author: neozhu
 category: platform_adapter
 repo: https://github.com/neozhu/astrbot-plugin-wechat-native
@@ -33,7 +47,7 @@ contributors:
 links:
   homepage: https://github.com/neozhu/astrbot-plugin-wechat-native
   issues: https://github.com/neozhu/astrbot-plugin-wechat-native/issues
-  documentation: https://github.com/neozhu/astrbot-plugin-wechat-native/blob/main/docs/features.md
+  documentation: https://github.com/neozhu/astrbot-plugin-wechat-native/blob/main/README.md#%E8%AF%A6%E7%BB%86%E6%96%87%E6%A1%A3
 views:
   - name: connection
     target: plugin_page

@@ -8,7 +8,7 @@ PLUGIN_ID = "astrbot_plugin_wechat_native"
 ADAPTER_ID = "wechat_native"
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
-MAX_VIDEO_BYTES = 25 * 1024 * 1024
+DEFAULT_VIDEO_MAX_MB = 25
 VIDEO_TRANSFER_TIMEOUT = 60
 VIDEO_SEND_TIMEOUT = 360
 STICKER_MAX_EDGE = 1024
@@ -40,6 +40,7 @@ DEFAULT_CONFIG = {
     "enable_private_reply": True,
     "enable_media": True,
     "image_quality_original": False,
+    "video_max_mb": DEFAULT_VIDEO_MAX_MB,
     "send_gif_as_sticker": True,
     "gif_sticker_compression": "auto",
     "enable_stickers": False,
@@ -74,8 +75,8 @@ CONFIG_METADATA = {
     },
     "enable_friend_requests": {
         "type": "bool",
-        "description": "启用微信好友管理与好友申请通知",
-        "hint": "Native v2.7.1 起可用。发送和接受申请另需管理 Token。",
+        "description": "启用微信好友管理、联系人标签与好友申请通知",
+        "hint": "好友管理需要 Native v2.7.1，标签需要 v4.1.0。写操作需要管理 Token。",
     },
     "enable_stickers": {
         "type": "bool",
@@ -87,19 +88,18 @@ CONFIG_METADATA = {
     },
     "enable_wechat_actions": {
         "type": "bool",
-        "description": "启用微信修改与撤回工具",
+        "description": "启用当前群管理与消息撤回",
         "hint": (
-            "允许 AI 按授权请求修改自己的群昵称、群名或撤回自己发送的消息，无需二次确认；"
-            "群改名和撤回仅限管理员白名单，修改群昵称和群名还需配置管理 Token。"
+            "群管理需要管理 Token。修改群名、群备注、通讯录状态、群公告和撤回需要管理员白名单；"
+            "Native v4.1.0 起还可用 /群邀请二维码 获取当前群二维码。"
         ),
     },
     "wechat_action_admins": {
         "type": "list",
-        "description": "群改名与撤回管理员 senderId 白名单",
+        "description": "群管理与撤回管理员 senderId 白名单",
         "hint": (
             "填写管理员真实 senderId，例如 wxid_admin，不是昵称或 Native Account ID；"
-            "空列表不允许任何人改群名或撤回消息。修改机器人自己的群昵称不受此管理员名单限制，"
-            "但仍须符合群聊交互规则。"
+            "空列表不授权受限群管理或撤回。机器人自己的群昵称可由允许交互的群成员修改。"
         ),
     },
     "admin_token_file": {
@@ -165,6 +165,14 @@ CONFIG_METADATA = {
         "hint": (
             "关闭时按标准画质发送，微信端会压缩图片。开启后 JPEG 原样发送，"
             "PNG、GIF、WebP 转为全分辨率 JPEG。"
+        ),
+    },
+    "video_max_mb": {
+        "type": "int",
+        "description": "视频发送大小上限（MB）",
+        "hint": (
+            "单个视频源文件的上限，默认 25。1 MB = 1024 × 1024 字节。"
+            "实际还受 Native 上传和发送上限限制。"
         ),
     },
     "send_gif_as_sticker": {
@@ -278,6 +286,7 @@ class NativeConfig:
     admin_token_file: str = field(default="", repr=False)
     summary_max_messages: int = 200
     summary_window_minutes: int = 60
+    video_max_mb: int = DEFAULT_VIDEO_MAX_MB
 
     @classmethod
     def from_dict(cls, data: dict) -> "NativeConfig":
@@ -308,6 +317,9 @@ class NativeConfig:
         compression = data.get("gif_sticker_compression", "auto")
         if not isinstance(compression, str) or compression not in {"none", "auto", "conservative"}:
             raise ValueError("gif_sticker_compression 必须为 none/auto/conservative")
+        video_max_mb = data.get("video_max_mb", DEFAULT_VIDEO_MAX_MB)
+        if type(video_max_mb) is not int or video_max_mb < 1:
+            raise ValueError("video_max_mb 必须是正整数")
         for key in (
             "enable_private_reply",
             "enable_media",
@@ -348,6 +360,7 @@ class NativeConfig:
             enable_private_reply=data.get("enable_private_reply", True),
             enable_media=data.get("enable_media", True),
             image_quality_original=data.get("image_quality_original", False),
+            video_max_mb=video_max_mb,
             send_gif_as_sticker=data.get("send_gif_as_sticker", True),
             gif_sticker_compression=compression,
             enable_stickers=data.get("enable_stickers", False),

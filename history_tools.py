@@ -1,4 +1,4 @@
-"""One-page Native history, never an account-wide search or instruction source."""
+"""One-page Native history and group directory reads."""
 
 import time
 import uuid
@@ -101,6 +101,51 @@ class HistoryTools:
             dataOnly=True,
         )
 
+    async def search_groups(self, ctx, search, cursor):
+        action, limit = "search_groups", 12
+        page_args(limit, cursor)
+        if not isinstance(search, str) or not search.strip() or len(search.encode()) > 256:
+            raise ToolError("invalid_request")
+        search = search.strip()
+        binding = (ctx.account, ctx.thread, action, search, limit)
+        native, page = self.cursor(cursor, binding)
+        data = await self.adapter.client.search_groups(search, limit=limit, cursor=native)
+        rows = data.get("items")
+        if not isinstance(rows, list) or len(rows) > limit:
+            raise ToolError("not_available")
+        allowed = self.adapter.native_config.allowed_groups
+        items = []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ToolError("not_available")
+            room = row.get("roomId")
+            if (
+                not isinstance(room, str)
+                or not room.endswith("@chatroom")
+                or len(room) > 512
+                or row.get("id") != room
+                or row.get("accountId", ctx.account) != ctx.account
+            ):
+                raise ToolError("not_available")
+            if row.get("deleted") is True or (allowed and room not in allowed):
+                continue
+            item = {"roomId": room}
+            for field in ("displayName", "name", "remark"):
+                if isinstance(value := row.get(field), str):
+                    item[field] = value[:256]
+            for field in ("savedToContacts", "isInGroup"):
+                if type(value := row.get(field)) is bool:
+                    item[field] = value
+            items.append(item)
+        return result(
+            action,
+            "success",
+            items=items,
+            count=len(items),
+            dataOnly=True,
+            nextCursor=self.next_cursor(data.get("nextCursor"), binding, page),
+        )
+
     def cursor(self, value, binding):
         if not value:
             return "", 0
@@ -192,11 +237,17 @@ class HistoryTools:
 
 async def run_read(event, action, **params):
     try:
-        ctx = context(event, group=action in {"get_group_info", "list_group_members"})
+        ctx = context(
+            event,
+            group=action in {"get_group_info", "list_group_members"},
+            account_admin=action == "search_groups",
+        )
         if action == "get_group_info":
             return encode(await ctx.adapter.history.group_info(ctx))
         if action == "list_group_members":
             return encode(await ctx.adapter.history.members(ctx, **params))
+        if action == "search_groups":
+            return encode(await ctx.adapter.history.search_groups(ctx, **params))
         return encode(await ctx.adapter.history.recent(ctx, action=action, **params))
     except Exception as error:
         return encode(error_result(action, error))

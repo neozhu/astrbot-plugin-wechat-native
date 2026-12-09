@@ -1,12 +1,23 @@
 # 功能使用指南
 
-[返回 README](../README.md) · [部署与配置](../README.md#安装与配置)
+[返回 README](../README.md) · [机器人配置](configuration.md) · [同机 Docker 部署](deployment.md)
+
+<details>
+<summary>消息链路和群聊能力图</summary>
+
+![文本、图片、PDF 和微信语音经 Native 与插件交给 AstrBot，生成文本、图片或原生语音回复](wechat-native-messages.png)
+
+![群聊摘要与排行、聊天工具、权限控制、会话隔离、熔断、回执与面板](wechat-native-capabilities.png)
+
+[消息链路图源文件](wechat-native-messages.html) · [群聊能力图源文件](wechat-native-capabilities.html)
+
+</details>
 
 ## 面板扫码登录与连接通知
 
-Native v2.3.0 账号未认证时，打开插件的 **WeChat Native 面板**，选择已启用的机器人，
+微信账号未认证时，打开插件的 **WeChat Native 面板**，选择已启用的机器人，
 扫描二维码并在手机微信确认；任务失败或过期后点击“重新获取二维码”。
-管理凭据沿用 `admin_token_file`，详细前提见[运维说明](operations.md#面板扫码登录与跨平台告警native-v230)。
+管理凭据沿用 `admin_token_file`。[登录前提与排错](operations.md#面板扫码登录与跨平台告警native-v230) · [自动化验证与真实账号验收](verification-v2.3.0.md)
 
 在已接入 AstrBot 的目标平台**管理员私聊**发送 `/绑定通知 [native_bot_id]`，
 再用 `/测试通知 [native_bot_id]` 确认接收端是否收到。只有一个启用的 Native 实例时可省略 ID。
@@ -20,7 +31,7 @@ Native v2.3.0 账号未认证时，打开插件的 **WeChat Native 面板**，�
 搜索、查询及订阅使用现有的 `read` 凭据；发送和接受使用 `admin_token_file` 中对该账号有
 `admin` 权限的凭据。主 Agent 请求钩子只在已启用功能的 WeChat Native 管理员私聊保留以下工具的 Schema。
 
-AstrBot 4.29.3 和 4.30.0 的核心会在 `INFO` 级别记录工具参数和返回值，其中可能包含微信号、申请人姓名和验证消息。
+AstrBot 4.29.3 和 4.30.0 的核心会在 `INFO` 级别记录工具参数和返回值，其中可能包含微信号、联系人标签、申请人姓名和验证消息。
 如需避免这两类日志，请在启用好友管理前将 AstrBot 的全局 `log_level` 设置为 `WARNING` 或更高。
 
 | AI 工具 | 用法 |
@@ -38,6 +49,22 @@ AstrBot 4.29.3 和 4.30.0 的核心会在 `INFO` 级别记录工具参数和返�
 可以在私聊说“按微信号 alice123 查通讯录，确认是否已经是好友”。
 联系人身份匹配且 `relation=friend` 表示本地已经确认好友关系。按 `nextCursor` 继续查询后续页面。
 查询为空时，可能仍在等待同步。
+
+### 联系人标签与拼音搜索（Native v4.1.0）
+
+使用同一个 `enable_friend_requests` 开关。管理员私聊中的 `wechat_list_contacts` 可以按全拼、
+拼音首字母或标签名搜索本地联系人，并显示已同步的标签。`wechat_search_contact` 仍用于按确切微信号查找可添加的用户。
+
+| AI 工具 | 用法 |
+| --- | --- |
+| `wechat_list_contact_labels` | 查看标签名称和 ID。要求从微信同步时传 `refresh=true` |
+| `wechat_manage_contact_label` | 创建标签，或用列表返回的 ID 重命名、删除标签 |
+| `wechat_set_contact_labels` | 用联系人查询返回的 `username` 和完整标签 ID 列表替换其标签，空列表表示清空 |
+
+标签写操作使用 Native Admin Token。替换联系人标签前读取其当前版本，微信受理后由联系人同步更新查询结果。
+`labelsTruncated` 表示当前工具结果只展示了部分标签，替换时应以管理员明确指定的完整列表为准。
+
+### 好友申请通知
 
 在 Telegram、QQ、LINE、`weixin_oc` 或 WeChat Native 的 AstrBot 管理员私聊中执行：
 
@@ -87,6 +114,8 @@ Native 接受名片发送后，需在接收端确认显示。好友申请已提�
 当前聊天的历史读取和搜索返回卡片文本。插件只读取卡片本身提供的信息，不会打开链接页面或下载其音视频。
 
 ## 支持发送图片
+
+AstrBot 的文本转图片功能也可通过 WeChat Native 把文字回复作为图片发到微信。文件读取支持 PDF，图片和语音均可收发。
 
 表情应使用下面的[原生表情工具](#原生表情native-v240)，不会降级为普通图片发送。
 
@@ -254,7 +283,7 @@ AstrBot 全局管理员，开启 `enable_stickers`，完整重启 AstrBot 后，
 
 ## 微信语音收发
 
-语音服务部署与配置见 [README：微信语音收发](../README.md#微信语音收发)。
+语音服务部署与配置见[机器人配置中的微信语音收发](configuration.md#微信语音收发)。
 
 **接收语音**使用现有 `enable_media` 开关（默认开启）。插件识别微信 `type=34`，
 通过 Native Media API 获取 `normal` 变体，由 Native 将 SILK 解码为 **16 kHz、单声道、16 位 PCM WAV**。
@@ -328,7 +357,7 @@ await event.send(MessageChain([
 ]))
 ```
 
-支持 MP4 和 MOV，来源可为本地路径、`file:` URI、公开 HTTP(S)、`base64://` 或视频 data URI。纯视频回复请使用 `Video.fromFileSystem()`、`Video.fromURL()`、`Video.fromBase64()` 或直接填写 `Video.file`，AstrBot 的回复阶段会检查这个字段。单个源文件最多 **25 MiB**，同时受当前 daemon 的上传和视频大小上限限制。URL 下载沿用公开地址和重定向校验。
+支持 MP4 和 MOV，来源可为本地路径、`file:` URI、公开 HTTP(S)、`base64://` 或视频 data URI。纯视频回复请使用 `Video.fromFileSystem()`、`Video.fromURL()`、`Video.fromBase64()` 或直接填写 `Video.file`，AstrBot 的回复阶段会检查这个字段。单个视频源文件的上限默认 **25 MB**，可在机器人配置中调整 `video_max_mb`。实际大小仍受 Native 上传和视频发送上限限制。URL 下载沿用公开地址和重定向校验。[机器人配置](configuration.md#回复规则)
 
 发送需要 daemon 的账号能力包含 `video`，并使用带 `read`、`send` 权限的现有 Token。Native 在其运行环境中通过 FFmpeg 和 FFprobe 生成播放版与缩略图。v3.4.1 的官方 Native Docker 镜像包含 FFmpeg。[Native 视频画质说明](https://github.com/thisnick/agent-wechat/blob/v3.4.1/docs/src/content/docs/use/quality.mdx) · [Native Dockerfile](https://github.com/thisnick/agent-wechat/blob/v3.4.1/deploy/native/Dockerfile)
 
@@ -455,7 +484,11 @@ await event.send(MessageChain([
 在群里引用一条合并转发的聊天记录并真正 @机器人，随附问题，例如「这段对话里的问题该怎么解决？」。
 插件从本群已记录的引用目标读取 Native 已展开的正文（类型 `49/19` 或 `49/40`），最多 16,384 字符，
 保留原有发言人和对话顺序。读取只需现有 `read` 权限。记录尚未展开时，机器人仍可收到引用自带的标题或状态提示。
-转发中的图片和文件沿用 Native 的占位文本。已撤回的正文不会用于生成回复。
+
+使用 Native `v4.0.0-beta.1` 或更新版本、开启 `enable_media` 并给 Token 配置 `media` 权限后，可以按需读取其中一张图片或一份 PDF。
+引用记录后真正 @ 机器人，说「看第 2 张截图」「读一下说明.pdf」或「读里面的 PDF」。序号按记录内图片或 PDF 的顺序计算，包含能展开的嵌套记录。有多个候选时，指定序号或 PDF 文件名。
+
+普通提问仍使用转发正文。选中的图片或 PDF 和正文一起交给模型，沿用现有的附件大小、内容校验和 PDF 文本上限。记录撤回后，停止使用其正文和附件。
 
 使用 Native v3.4.0 或更高版本时，可以在私聊引用个人、公众号或企业微信等已分享的名片（类型 42、66），
 并问「这张名片是谁的？」。机器人可读取名片类别和昵称、账号标识，以及名片携带的企业或公众号认证信息。
@@ -478,22 +511,36 @@ Loop Breaker 默认开启。每个账号、每个聊天独立统计：60 秒内�
 出现连续 3 轮入站与已接受自动回复交替，且内容重复/高度相似，也会提前静默熔断。
 只分析有界文本指纹，不判断对方是真人还是机器人，不额外调用模型。
 
+## 微信拍一拍
+
+使用 Native `v4.0.0-beta.1` 或更新版本时，群成员直接拍一拍机器人即可唤醒 AstrBot，无需另外 @ 或输入唤醒前缀。私聊也支持。功能默认启用，沿用当前机器人的私聊、群聊和白名单设置。拍其他群成员的记录可在聊天历史里查看。
+
+也可以在当前会话说“拍我一下”，或在群里请机器人“拍一下小林”。机器人会核对当前群的昵称、群名片或微信号，遇到同名时会要求明确目标。发送使用现有账号的 `read` 和 `send` 权限，每条请求最多提交一次。
+
+## 微信群接龙
+
+使用 Native `v4.0.0-beta.1` 或更新版本时，在群里说“@机器人 发个周五聚餐的接龙，填姓名和人数，今晚八点截止”，机器人会发出微信原生接龙。群友直接参与接龙。机器人发起时附带一条填写提示，统计会排除这条提示。每条发起请求只提交一次。
+
+引用接龙后说“@机器人 现在几个人？”，机器人会读取当前群里同一接龙的最新本地版本。也可以 @ 机器人并说出完整标题，同名时用引用区分。群友续接时机器人保持静默。
+
+统计分别给出报名条数、可以确认的人数和人数不明确的条数。建议填写“小林 2 人”或“小周 两人”。统计查找范围为当前群最近 200 条 Native 本地消息，每份接龙最多读取 Native 提供的 200 个条目；达到条目上限时会注明。
+
 ## 当前聊天工具（Native v1.5.1）
 
-机器人可通过自然语言调用 8 个工具，所有目标均由当前可信事件确定，模型不能选择其他账号或聊天。
+机器人可通过自然语言调用以下工具。账号和会话由当前可信事件确定。
 
 | 配置 | 默认值 | 用途 |
 |---|---|---|
-| `enable_history_tools` | `false` | 开启历史搜索、最近消息、群资料及成员查询 |
-| `enable_wechat_actions` | `false` | 开启自身群昵称、群改名及自身消息撤回 |
-| `wechat_action_admins` | `[]` | 可改群名/撤回消息的真实 `senderId`；空列表不授权任何人 |
-| `admin_token_file` | `/run/secrets/wechat-admin-token` | 独立管理凭据文件；群昵称和群改名使用此凭据 |
+| `enable_history_tools` | `false` | 开启历史搜索、最近消息、群资料及成员查询。管理员私聊也可搜索群 |
+| `enable_wechat_actions` | `false` | 开启当前群管理及自身消息撤回 |
+| `wechat_action_admins` | `[]` | 可管理群设置和撤回消息的真实 `senderId`，空列表不授权任何人 |
+| `admin_token_file` | `/run/secrets/wechat-admin-token` | 独立管理凭据文件，群管理使用此凭据 |
 
-群昵称/群改名需要单独配置 `admin_token_file`，且 Native Token 具有目标账号的 `admin` scope。
-按 [README 中的 Docker 示例](../README.md#docker-部署同一台-linux-主机)填写 `/run/secrets/wechat-admin-token`，文件创建、签发及挂载见[管理 Token 步骤](../README.md#签发并保存管理-token)。
-未配置时这两项返回“权限配置尚未准备好”，不会把原有 read/send Token 升级或用于群管理。
+群管理需要单独配置 `admin_token_file`，且 Native Token 具有目标账号的 `admin` scope。
+使用同机 Docker 示例时，填写 `/run/secrets/wechat-admin-token`。[签发并保存管理 Token](deployment.md#签发并保存管理-token)
+缺少管理 Token 时，群管理工具返回“权限配置尚未准备好”。
 撤回使用原有 read/send 凭据，读工具关闭不影响已授权撤回所需的内部目标读取。
-只在写功能开启时初始化管理客户端；凭据文件必须挂载到 AstrBot 容器内，勿将 Token 写入版本库。
+开启群管理或好友管理时，插件按配置初始化管理客户端。凭据文件必须挂载到 AstrBot 容器内。
 
 | 工具 | 示例和范围 |
 |---|---|
@@ -502,6 +549,7 @@ Loop Breaker 默认开启。每个账号、每个聊天独立统计：60 秒内�
 | `wechat_get_group_info` | “群主是谁？”：未知资料保留未知 |
 | `wechat_list_group_members` | “查找群里的某个人”：由 Native 搜索当前群保存成员后分页，支持 ID、微信号、昵称、备注和群昵称；空查询列出一页成员 |
 | `wechat_mention_member` | “提醒潜水冠军看一下群消息”：在当前群真正 @对应成员并发送文本 |
+| `wechat_send_pat` | “拍我一下”或“拍一下小林”：拍当前私聊对方或当前群成员。需要 Native `v4.0.0-beta.1` 或更新版本 |
 | `wechat_set_my_group_nickname` | “你以后叫摸鱼小助手”：允许交互的当前群成员可发起，每群 60 秒最多一次 |
 | `wechat_rename_group` | 管理员“把群名改成快乐摸鱼总部”：还需微信实际权限 |
 | `wechat_recall_own_message` | 管理员“撤回你刚才那条”：仅当前聊天本账号发出的消息，目标含糊会追问 |
@@ -530,4 +578,21 @@ AstrBot 可能在 `INFO` 级别记录含名片信息的工具结果，日志配�
 二者都不能作为成功，也不能自动换 Key 重试。详见[运维说明](operations.md)。
 
 当前验证使用模拟 Native HTTP 和真实 AstrBot SDK；尚未使用真实微信账号验证这些新增功能。
+
+### 群搜索与群设置（Native v4.1.0）
+
+开启 `enable_history_tools` 后，AstrBot 管理员可在机器人私聊里用 `wechat_search_groups` 按群名、
+群备注、群 ID、全拼或首字母查找已保存的群。查询结果遵守已配置的群白名单。
+
+开启 `enable_wechat_actions` 并配置管理 Token 后，`wechat_action_admins` 中的用户可在当前群
+设置或清空机器人对该群的备注（`wechat_set_group_remark`），或将该群加入、移出通讯录（`wechat_save_group_to_contacts`）。
+发布和清空公告分别使用 `wechat_publish_group_announcement` 和 `wechat_clear_group_announcement`。
+发布仅支持纯文字，最多 2000 字符，还需机器人账号在微信有公告权限。
+如需避免 AstrBot 核心记录群备注、公告等工具数据，使用[好友管理的日志设置](#微信好友管理native-v271)。
+
+同时具备 AstrBot 管理员权限和 `wechat_action_admins` 授权的用户，可在当前群发送 `/群邀请二维码`。
+机器人把实时取到的二维码图片发回当前群，邀请一般约 7 天有效。
+
+Native v4.1.0 起，群改名等操作若丢失初始响应且没有操作 ID，插件保留 `needs_review`。
+收到操作 ID 时仍可查原回执。旧版本支持的按原幂等键查询继续可用。
 

@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from calendar import monthrange
 from collections import OrderedDict, defaultdict
 from datetime import UTC, datetime, timedelta
 from datetime import time as dt_time
@@ -123,6 +124,8 @@ async def read_token_usage(
         "by_plugin": [],
         "by_thread": {},
         "daily_tokens": {},
+        "month_token_dates": [],
+        "monthly_tokens_by_thread": {},
     }
     db = getattr(context, "_db", None)
     if db is None or not hasattr(db, "get_db"):
@@ -131,7 +134,8 @@ async def read_token_usage(
     today = (now or datetime.now().astimezone()).date()
     range_start = today - timedelta(days=range_days - 1)
     seven_day_start = today - timedelta(days=6)
-    query_start = datetime.combine(min(range_start, seven_day_start), dt_time.min)
+    month_start = today.replace(day=1)
+    query_start = datetime.combine(min(range_start, seven_day_start, month_start), dt_time.min)
     query_end = datetime.combine(today + timedelta(days=1), dt_time.min)
     # Naive midnights use the server's offset at each boundary, including DST changes.
     query_start_utc = query_start.astimezone(UTC).replace(tzinfo=None)
@@ -161,6 +165,7 @@ async def read_token_usage(
     by_plugin: dict[str, dict] = {}
     by_thread: dict[str, dict] = {}
     daily_tokens: dict[str, dict[str, int]] = defaultdict(lambda: {"tokens": 0, "calls": 0})
+    monthly_tokens_by_thread: dict[str, dict[str, int]] = {}
 
     for record in records:
         parsed = parse_bot_umo(record.umo, bot_id, account_id)
@@ -178,6 +183,9 @@ async def read_token_usage(
         if created_day >= seven_day_start:
             daily_tokens[day_key]["tokens"] += total
             daily_tokens[day_key]["calls"] += 1
+        if created_day >= month_start:
+            thread_days = monthly_tokens_by_thread.setdefault(thread, {})
+            thread_days[day_key] = thread_days.get(day_key, 0) + total
 
         if created_day < range_start:
             continue
@@ -267,6 +275,11 @@ async def read_token_usage(
         "by_plugin": sorted_plugins,
         "by_thread": by_thread,
         "daily_tokens": dict(daily_tokens),
+        "month_token_dates": [
+            today.replace(day=day).isoformat()
+            for day in range(1, monthrange(today.year, today.month)[1] + 1)
+        ],
+        "monthly_tokens_by_thread": monthly_tokens_by_thread,
     }
 
 
@@ -498,6 +511,7 @@ def merge_panel_data(
 
     tok_by_thread = token_stats.get("by_thread") or {}
     daily_tokens = token_stats.get("daily_tokens") or {}
+    monthly_tokens_by_thread = token_stats["monthly_tokens_by_thread"]
     tok_available = bool(token_stats.get("available"))
 
     enriched_split = []
@@ -577,6 +591,7 @@ def merge_panel_data(
                 "last_active_at": last_active_at,
                 "last_active_day": item["last_active_day"],
                 "spark": item["spark"],
+                "monthly_tokens": monthly_tokens_by_thread.get(thread, {}),
                 "tokens": tok_entry["tokens"] if tok_entry else 0,
                 "calls": tok_entry["calls"] if tok_entry else 0,
                 "sessions": sessions_out,
@@ -601,6 +616,7 @@ def merge_panel_data(
     enriched_stats = {
         **journal_stats,
         "daily_split": enriched_split,
+        "month_token_dates": token_stats["month_token_dates"],
         "summary": summary,
         "threads": threads_out,
     }

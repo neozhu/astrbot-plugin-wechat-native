@@ -55,6 +55,12 @@ function formatTokens(value) {
   return number.format(value);
 }
 
+function formatTokenTotal(value) {
+  if (value >= 999_950) return `${(value / 1_000_000).toFixed(1)}M`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`;
+  return number.format(value);
+}
+
 function formatRelativeTime(epochSeconds, fallbackDay) {
   if (typeof epochSeconds === "number" && Number.isFinite(epochSeconds) && epochSeconds > 0) {
     const diff = Math.max(0, Math.floor(Date.now() / 1000 - epochSeconds));
@@ -253,33 +259,57 @@ function svgElement(name, attributes, text) {
   return element;
 }
 
-function buildSparkbars(values) {
-  const series = Array.isArray(values) && values.length ? values : [0, 0, 0, 0, 0, 0, 0];
-  const maxVal = Math.max(1, ...series);
-  const width = 74;
-  const height = 24;
-  const barW = 7;
-  const gap = 4;
-  const svg = svgElement("svg", {
-    viewBox: `0 0 ${width} ${height}`,
-    width: String(width),
-    height: String(height),
-    "aria-hidden": "true",
-    class: "spark-svg",
-  });
-  for (const [index, val] of series.slice(-7).entries()) {
-    const h = val > 0 ? Math.max(3, Math.round((val / maxVal) * (height - 2))) : 2;
-    const cls = index === series.length - 1 ? "spark-bar is-today" : "spark-bar";
-    svg.append(svgElement("rect", {
-      x: String(index * (barW + gap)),
-      y: String(height - h),
-      width: String(barW),
-      height: String(h),
-      rx: "1.5",
-      class: cls,
-    }));
+function buildMonthlyTokenChart(dates, monthlyTokens, today) {
+  const days = dates.filter(date => date <= today);
+  if (!days.length) return document.createTextNode("—");
+
+  const values = days.map(date => monthlyTokens?.[date] ?? 0);
+  const maxValue = Math.max(1, ...values);
+  const trend = document.createElement("div");
+  trend.className = "token-trend";
+  trend.style.gridTemplateColumns = `repeat(${dates.length}, minmax(0, 1fr))`;
+  trend.tabIndex = 0;
+  trend.setAttribute("role", "group");
+  trend.setAttribute("aria-label", "本月每日 Token 消耗");
+  trend.setAttribute("aria-description", "使用左右方向键查看每日明细");
+
+  const tooltip = document.createElement("span");
+  tooltip.className = "token-trend-detail mono";
+  tooltip.setAttribute("role", "status");
+  tooltip.hidden = true;
+  let activeIndex = days.length - 1;
+  const showDay = index => {
+    activeIndex = index;
+    tooltip.hidden = false;
+    const label = days[index].slice(5).replace("-", "/");
+    tooltip.textContent = `${label} · ${formatTokenTotal(values[index])}`;
+  };
+
+  for (const [index, date] of days.entries()) {
+    const bar = document.createElement("span");
+    bar.className = "token-trend-day";
+    bar.classList.toggle("has-tokens", values[index] > 0);
+    bar.classList.toggle("is-today", date === today);
+    bar.dataset.day = date;
+    bar.style.setProperty("--token-height", `${(values[index] / maxValue) * 100}%`);
+    bar.addEventListener("pointerenter", () => showDay(index));
+    bar.addEventListener("pointerleave", () => {
+      if (document.activeElement !== trend) tooltip.hidden = true;
+    });
+    trend.append(bar);
   }
-  return svg;
+
+  trend.addEventListener("focus", () => showDay(activeIndex));
+  trend.addEventListener("blur", () => { tooltip.hidden = true; });
+  trend.addEventListener("keydown", event => {
+    if (event.key === "Escape") tooltip.hidden = true;
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const offset = event.key === "ArrowLeft" ? -1 : 1;
+    showDay(Math.max(0, Math.min(days.length - 1, activeIndex + offset)));
+  });
+  trend.append(tooltip);
+  return trend;
 }
 
 function renderChart() {
@@ -409,11 +439,13 @@ function renderMetrics(stats, tokens) {
   const tokenIo = document.getElementById("metric-token-io");
   if (!tokAvailable) {
     tokensEl.textContent = "—";
+    tokensEl.removeAttribute("title");
     tokenCallsEl.textContent = "";
     cacheBadge.textContent = "待接入";
     tokenIo.textContent = "暂无 AstrBot Token 记录";
   } else {
-    tokensEl.textContent = number.format(tokens.total_tokens);
+    tokensEl.textContent = formatTokenTotal(tokens.total_tokens);
+    tokensEl.title = `${number.format(tokens.total_tokens)} Token`;
     tokenCallsEl.textContent = `${number.format(tokens.calls)} 次调用`;
     cacheBadge.textContent = typeof tokens.cache_hit_rate === "number"
       ? `缓存 ${(tokens.cache_hit_rate * 100).toFixed(0)}%`
@@ -541,15 +573,17 @@ function renderThreads(stats, tokens) {
     const actNums = document.createElement("div");
     actNums.className = "activity-nums mono";
     const recSpan = document.createElement("span");
+    recSpan.className = "truncate";
     const strongNum = document.createElement("span");
     strongNum.className = "strong";
     strongNum.textContent = number.format(item.received || 0);
-    recSpan.append(strongNum, " 条消息");
+    recSpan.append(strongNum, " 条");
     const repSpan = document.createElement("span");
-    repSpan.className = "reply-meta";
+    repSpan.className = "reply-meta truncate";
     const pct = item.received > 0 ? ((item.replied / item.received) * 100).toFixed(1) : "0.0";
-    repSpan.textContent = `${number.format(item.replied || 0)} 回复 · ${pct}%`;
+    repSpan.textContent = `${number.format(item.replied || 0)} 回复`;
     actNums.append(recSpan, repSpan);
+    actCell.title = `${strongNum.textContent} 条消息 · ${repSpan.textContent} · 回复率 ${pct}%`;
 
     const track = document.createElement("div");
     track.className = "dual-track";
@@ -562,12 +596,16 @@ function renderThreads(stats, tokens) {
     const repW = item.replied > 0 ? Math.max(3, Math.round((item.replied / maxHeat) * 100)) : 0;
     repBar.style.width = `${Math.min(100, repW)}%`;
     track.append(incBar, repBar);
-    actCell.append(actNums, track);
+    const rate = document.createElement("div");
+    rate.className = "activity-rate mono";
+    rate.append(track, `${pct}%`);
+    actCell.append(actNums, rate);
     tdAct.append(actCell);
 
-    // Sparkline cell
-    const tdSpark = document.createElement("td");
-    tdSpark.append(buildSparkbars(item.spark));
+    const tdTrend = document.createElement("td");
+    tdTrend.append(buildMonthlyTokenChart(
+      stats.month_token_dates ?? [], item.monthly_tokens, stats.today?.date
+    ));
 
     // Tokens cell
     const tdTok = document.createElement("td");
@@ -605,7 +643,7 @@ function renderThreads(stats, tokens) {
     }
     tdTime.append(timeCell);
 
-    tr.append(th, tdAct, tdSpark, tdTok, tdTime);
+    tr.append(th, tdAct, tdTrend, tdTok, tdTime);
     body.append(tr);
 
     if (hasSubSessions && isExpanded) {

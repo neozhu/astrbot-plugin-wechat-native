@@ -71,6 +71,7 @@ class VoiceEnv:
         self.hooks = {}
         self.adapter = None
         self.media_status = None
+        self.media_error_code = "insufficient_scope"
 
     def add_voice(self, msg, *, data=WAV, state="available", **changes):
         self.messages[msg["id"]] = msg
@@ -97,7 +98,7 @@ class VoiceEnv:
         if req.method == "GET" and path.endswith("/media"):
             if self.media_status:
                 return web.json_response(
-                    {"error": {"code": "insufficient_scope"}}, status=self.media_status
+                    {"error": {"code": self.media_error_code}}, status=self.media_status
                 )
             return web.json_response({"items": self.assets.get(path.split("/")[-2], [])})
         if req.method == "GET" and path.endswith("/content"):
@@ -597,7 +598,19 @@ async def test_voice_respects_existing_admission_rules(serve, tmp_path, options,
 
 
 @pytest.mark.parametrize(
-    "bad", ["integrity", "foreign", "silk", "size", "duration", "scope", "timeout", "float"]
+    "bad",
+    [
+        "integrity",
+        "foreign",
+        "silk",
+        "size",
+        "duration",
+        "scope",
+        "timeout",
+        "float",
+        "media_voice_length_missing",
+        "media_server_id_missing",
+    ],
 )
 async def test_bad_inbound_voice_never_reaches_asr(serve, tmp_path, monkeypatch, bad):
     msg = message(type=34, body=None)
@@ -619,6 +632,9 @@ async def test_bad_inbound_voice_never_reaches_asr(serve, tmp_path, monkeypatch,
         result.add_voice(msg, data=wav(61))
     elif bad == "scope":
         result.media_status = 403
+    elif bad in {"media_voice_length_missing", "media_server_id_missing"}:
+        result.media_status = 409
+        result.media_error_code = bad
     elif bad == "float":
         result.add_voice(msg, data=float_wav())
     else:
@@ -633,6 +649,10 @@ async def test_bad_inbound_voice_never_reaches_asr(serve, tmp_path, monkeypatch,
         assert result.queue.empty()
         assert len(result.posts) == 1
         assert any(word in result.posts[0][1]["text"] for word in ("语音", "音频"))
+        if bad in {"media_voice_length_missing", "media_server_id_missing"}:
+            assert not any(
+                path.endswith(("/media-transfers", "/content")) for _, path in result.requests
+            )
     finally:
         await result.adapter.terminate()
 

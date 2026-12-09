@@ -590,11 +590,12 @@ class StateStore:
                 (status, operation_id, key),
             )
 
-    def recent_action(self, account, thread, action):
+    def recent_action(self, account, thread, action, *, target=None):
         row = self.db.execute(
             "SELECT * FROM action_intents WHERE account=? AND thread=? AND action=? "
+            "AND (? IS NULL OR target=?) "
             "ORDER BY created DESC LIMIT 1",
-            (account, thread, action),
+            (account, thread, action, target, target),
         ).fetchone()
         return dict(row) if row else None
 

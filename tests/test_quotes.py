@@ -281,7 +281,7 @@ async def test_contact_card_quote_adds_details_only_in_private_chats(
 
 
 async def make_forwarded_quote_adapter(
-    serve, tmp_path, *, subtype=19, quoted_subtype=19, group_reply_mode="mention"
+    serve, tmp_path, *, subtype=19, quoted_subtype=19, group_reply_mode="mention", large=False
 ):
     original = message(
         id="forwarded-msg",
@@ -290,8 +290,37 @@ async def make_forwarded_quote_adapter(
         senderId="author",
         type=49,
         appMessageType=subtype,
-        body="[Chat History] 排查记录\n小林：构建失败\n" + "排查过程" * 250 + "\n小周：缺少依赖",
+        body="[Chat History] 排查记录\n小林: 构建失败\n小周: [Image]\n小周: 缺少依赖",
+        chatHistory={
+            "title": "排查记录",
+            "items": [
+                {"id": "0", "kind": "text", "senderName": "小林", "text": "构建失败"},
+                {"id": "1", "kind": "image", "senderName": "小周"},
+                {"id": "2", "kind": "text", "senderName": "小周", "text": "缺少依赖"},
+            ],
+            "truncated": False,
+        },
     )
+    if large:
+        # Beta checks the text budget before each item. The final item's fields
+        # can take it past 256 KiB, and JSON escaping expands the backslashes.
+        field = "\\" * (64 * 1024)
+        original["chatHistory"]["items"] = [
+            {"id": str(i), "kind": "text", "text": field} for i in range(3)
+        ] + [
+            {"id": "3", "kind": "text", "text": field[:-1024]},
+            {
+                "id": "4",
+                "kind": "text",
+                "text": field,
+                "title": field,
+                "senderName": field,
+                "sentAtText": field,
+            },
+        ]
+        original["chatHistory"]["truncated"] = True
+        original["body"] = "[Chat History] 排查记录\n" + field[: 63 * 1024]
+        assert len(web.json_response(original).body) > 1024 * 1024
     msg = message(
         id="forwarded-reply",
         threadId=original["threadId"],
@@ -322,6 +351,7 @@ async def make_forwarded_quote_adapter(
     )
     await adapter.process_native_event(native_event(original))
     assert queue.empty()
+    assert adapter.state.cursor == "1"
     return adapter, queue, msg, original, sent
 
 
@@ -339,8 +369,25 @@ async def test_group_quote_reads_the_referenced_forwarded_chat(
         event = queue.get_nowait()
         reply = next(part for part in event.get_messages() if isinstance(part, Reply))
         assert reply.message_str == original["body"]
-        assert reply.chain[0].text.endswith("小周：缺少依赖")
+        assert "小周: [Image]" in reply.chain[0].text
+        assert reply.chain[0].text.endswith("小周: 缺少依赖")
         assert event.get_message_str() == "该怎么解决？"
+    finally:
+        await adapter.terminate()
+
+
+async def test_large_forwarded_chat_advances_cursor_and_keeps_quote_bounded(serve, tmp_path):
+    from astrbot.api.message_components import Reply
+
+    adapter, queue, msg, _, _ = await make_forwarded_quote_adapter(serve, tmp_path, large=True)
+    try:
+        await adapter.process_native_event(native_event(msg, cursor="2"))
+        event = queue.get_nowait()
+        reply = next(part for part in event.get_messages() if isinstance(part, Reply))
+        assert reply.message_str.startswith("[Chat History] 排查记录\n")
+        assert reply.message_str.endswith("\n[聊天记录已截断]")
+        assert len(reply.message_str) == 16_384
+        assert adapter.state.cursor == "2"
     finally:
         await adapter.terminate()
 

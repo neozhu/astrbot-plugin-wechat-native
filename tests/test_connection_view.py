@@ -522,12 +522,31 @@ async def test_panel_today_and_calendar_month_follow_server_local_dates(tmp_path
         assert month["statistics"]["summary"]["received"] == 2
         trend = {day["date"]: day for day in month["statistics"]["daily_split"]}
         assert trend["2026-11-30"]["tokens"] == 1000
+        assert month["statistics"]["month_token_dates"] == [
+            f"2026-12-{day:02d}" for day in range(1, 32)
+        ]
+        assert month["statistics"]["threads"][0]["monthly_tokens"] == {
+            "2026-12-01": 100,
+            "2026-12-02": 20,
+        }
 
         today = await api(context, "panel", "bot_id=native-1&period=today")
         assert today["tokens"]["total_tokens"] == 20
         assert today["statistics"]["summary"]["received"] == 1
+        assert today["statistics"]["threads"][0]["monthly_tokens"] == {
+            "2026-12-01": 100,
+            "2026-12-02": 20,
+        }
 
         current = datetime(2026, 12, 31, 12)
+        today = await api(context, "panel", "bot_id=native-1&period=today")
+        assert today["tokens"]["total_tokens"] == 3
+        assert today["statistics"]["threads"][0]["monthly_tokens"] == {
+            "2026-12-01": 100,
+            "2026-12-02": 20,
+            "2026-12-31": 3,
+        }
+
         month = await api(context, "panel", "bot_id=native-1&period=month")
         assert month["tokens"]["total_tokens"] == 123
         assert month["statistics"]["summary"]["received"] == 3

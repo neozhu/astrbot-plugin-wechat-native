@@ -1,0 +1,19 @@
+# agent-wechat v4.1.0 与插件 0.4.8 兼容性核对
+
+核对日期为 2026-12-09。对照插件 `0.4.8`（`2aec35af4748b0a3720daa61846840eadeeb4800`）与 Native `v4.0.0`、`v4.1.0`（`8c12211e8e397dbdc1c3c2dd7da00d9dbdd6fc0e`）。按 HTTP 方法和路径比较正式标签的 OpenAPI，路由新增 20 项，删除 1 项。唯一删除的是群操作的按 Key 查询。现有群设置、联系人标签和群二维码的正常请求已对齐 4.1.0。[插件版本](../metadata.yaml) · [v4.0.0 OpenAPI](https://github.com/thisnick/agent-wechat/blob/v4.0.0/interfaces/http/openapi.json) · [v4.1.0 OpenAPI](https://github.com/thisnick/agent-wechat/blob/v4.1.0/interfaces/http/openapi.json) · [v4.1.0 发布说明](https://github.com/thisnick/agent-wechat/releases/tag/v4.1.0)
+
+## 群操作回执
+
+| 场景 | 0.4.8 在 Native v4.1.0 上的行为 |
+| --- | --- |
+| 正常提交 | 群改名和发布公告仍发送 `Idempotency-Key`。群备注、通讯录状态、清空公告走无键请求。修改自己的群昵称沿用带键请求，4.1.0 接收并忽略该键，旧版仍可使用它。拿到操作 ID 后，插件继续通过 `/operations/{id}` 查询，4.1.0 保留这条兼容路径。 [插件请求](../native_client.py#L1167) · [上游受理实现](https://github.com/thisnick/agent-wechat/blob/v4.1.0/packages/native-client-rust/crates/wechat-api/src/groups.rs#L150-L215) · [v4.1.0 路由表](https://github.com/thisnick/agent-wechat/blob/v4.1.0/interfaces/http/routes.txt#L2313-L2316) |
+| 丢失初始 HTTP 响应，未拿到操作 ID | 旧有的群改名和群昵称分支仍尝试 `GET /group-mutations/by-idempotency-key`，该路由在 4.1.0 已删除，插件会保留 `needs_review`。新群设置同样保留 `needs_review`。群改名和发布公告在上游支持用相同请求和原键取回原操作，前提是能重建完整请求。插件的意图表只保存参数摘要，后台恢复无法重建原请求。对没有操作 ID 的设置类请求，插件也无法查证微信是否已应用原值。 [插件恢复和写入](../wechat_actions.py#L47) · [意图表](../state.py#L240) · [上游变更 #1057](https://github.com/thisnick/agent-wechat/pull/1057) · [原键匹配实现](https://github.com/thisnick/agent-wechat/blob/v4.1.0/packages/native-client-rust/crates/wechat-core/src/groups.rs#L234-L249) |
+| 已有操作 ID，微信响应丢失 | 对群备注、通讯录状态、群昵称和清空公告等设值操作，Native 将未收到微信回执标为 `state: failed`、`result.retryable: true`、`result.remoteOutcome: unknown`。插件把它记为 `needs_review`，后续独立触发的同一群同一操作也会因前一条待核查而被拦截。收到微信响应但无法核验时，Native 自己仍会返回 `needs_review`。若要支持管理员再次明确发起，可针对已核验操作 ID 的设值回执识别这组三个字段，保留原请求去重，以及群改名、发布公告和无操作 ID 场景的保护。 [插件回执判断](../wechat_actions.py#L105) · [插件同类操作检查](../wechat_actions.py#L284) · [上游失败状态实现](https://github.com/thisnick/agent-wechat/blob/v4.1.0/packages/native-client-rust/crates/wechat-core/src/groups.rs#L590-L615) · [上游设值范围](https://github.com/thisnick/agent-wechat/blob/v4.1.0/packages/native-client-rust/crates/wechat-core/src/group_handle.rs#L11-L24) |
+
+## 其他接口与部署
+
+- **联系人和群读取。** 新增的标签读写、群二维码、群备注、通讯录状态和公告接口已有插件调用。联系人标签写入继续使用现有联系人回执查询。拼音匹配由 Native 的 `search` 参数实现。收藏、朋友圈和待收领转账属于独立接口，当前插件功能无对应调用。 [联系人请求](../native_client.py#L1230) · [群管理入口](../main.py#L242) · [上游路由与数据结构](https://github.com/thisnick/agent-wechat/blob/v4.1.0/interfaces/http/routes.txt) · [拼音搜索实现](https://github.com/thisnick/agent-wechat/pull/1061)
+- **表情和转发媒体。** Native 扩大 WXGF 预览支持，无法生成预览时可保留原文件。插件优先读取已有预览，无预览时仍按既有格式检查处理原文件。原文件可留存并不保证 AstrBot 能识图。WeCom 合并转发媒体可以通过既有条目媒体路径读取，插件的身份、类型和体积检查继续适用。上游修复的合并转发发送由原生 `/forwards` 实现，插件当前使用的是转发条目读取。 [插件表情读取](../native_client.py#L1301) · [插件转发附件读取](../adapter.py#L868) · [WXGF 修复](https://github.com/thisnick/agent-wechat/pull/1041) · [合并转发表情](https://github.com/thisnick/agent-wechat/pull/1030) · [WeCom 媒体](https://github.com/thisnick/agent-wechat/pull/1032)
+- **SSE 与部署。** 续期成功新增 `account.connection` 的 `renewed` 状态，插件会按既有规则推进游标。发送、联系人回执和媒体作业接口继续保留。两个正式标签的 `deploy/native` 和 `interfaces/storage` 无文件差异。镜像仍是 `ghcr.io/thisnick/agent-wechat-native:v4.1.0`，公开镜像索引为 `sha256:c47ae0be6049680f2c495c09ba591c1a6d72ab13b6250fbfd20be8b447c860da`，包含 `linux/amd64` 和 `linux/arm64`。npm 已发布 `@agent-wechat/cli@4.1.0`，依旧以 `wx serve` 启动。 [插件 SSE 处理](../adapter.py#L1167) · [上游会话续期](https://github.com/thisnick/agent-wechat/pull/1080) · [Native 部署目录](https://github.com/thisnick/agent-wechat/tree/v4.1.0/deploy/native) · [公开镜像](https://github.com/thisnick/agent-wechat/pkgs/container/agent-wechat-native?tag=v4.1.0) · [npm 发布元数据](https://registry.npmjs.org/@agent-wechat%2Fcli/4.1.0)
+
+本地使用项目 Python 3.12 环境和模拟 Native HTTP/SSE，运行群操作、好友与联系人标签、历史工具、工具契约、表情、合并转发附件、连接面板后端、连接恢复及适配器测试，共通过 399 项。已解析插件元数据与文档的 Compose 示例，并确认 v4.1.0 镜像已发布。真实微信账号的断线续期、群操作和媒体处理仍待实测。

@@ -203,6 +203,93 @@ async def test_quoted_sticker_uses_reply_media_and_delivers_image(serve, tmp_pat
         await adapter.terminate()
 
 
+@pytest.mark.parametrize("quoted_message", [False, True], ids=["group-direct", "private-quote"])
+@pytest.mark.parametrize("source_changed", [False, True], ids=["same-source", "changed-source"])
+async def test_sticker_delivers_regenerated_preview_only_for_same_source(
+    serve, tmp_path, quoted_message, source_changed
+):
+    from astrbot.api.message_components import Image
+    from test_native_client import VALID_PNG
+
+    raw = quoted() if quoted_message else message(threadId="room@chatroom", type=47, body=None)
+
+    async def regenerating_serve(default_handler):
+        async def handler(req):
+            if req.path.endswith("/content") and req.query.get("representation") == "preview":
+                if source_changed:
+                    native.asset["sha256"] = "0" * 64
+                native.asset["preview"].update(
+                    sourceSha256=native.asset["sha256"],
+                    contentType="image/png",
+                    byteLength=len(VALID_PNG),
+                    sha256=hashlib.sha256(VALID_PNG).hexdigest(),
+                )
+                return web.Response(body=VALID_PNG, content_type="image/png")
+            return await default_handler(req)
+
+        return await serve(handler)
+
+    native, adapter = await setup(regenerating_serve, tmp_path, raw, group_reply_mode="probability")
+    native.asset["preview"] = {
+        "sourceSha256": native.asset["sha256"],
+        "contentType": "image/gif",
+        "byteLength": len(GIF),
+        "sha256": hashlib.sha256(GIF).hexdigest(),
+    }
+    try:
+        await process_quote(adapter, raw)
+        if source_changed:
+            assert adapter._event_queue.empty()
+        else:
+            event = adapter._event_queue.get_nowait()
+            assert any(isinstance(component, Image) for component in event.message_obj.message)
+    finally:
+        await adapter.terminate()
+
+
+@pytest.mark.parametrize("quoted_message", [False, True], ids=["group-direct", "private-quote"])
+@pytest.mark.parametrize("preview_unavailable", [True, False], ids=["unavailable", "forbidden"])
+async def test_sticker_uses_verified_original_when_native_preview_is_unavailable(
+    serve, tmp_path, quoted_message, preview_unavailable
+):
+    from astrbot.api.message_components import Image
+
+    raw = quoted() if quoted_message else message(threadId="room@chatroom", type=47, body=None)
+
+    async def preview_error_serve(default_handler):
+        async def handler(req):
+            if req.path.endswith("/content") and req.query.get("representation") == "preview":
+                status, error = 403, "forbidden"
+                if preview_unavailable:
+                    native.asset.pop("preview", None)
+                    status, error = 404, "media_preview_unavailable"
+                return web.json_response({"error": {"code": error}}, status=status)
+            return await default_handler(req)
+
+        return await serve(handler)
+
+    native, adapter = await setup(
+        preview_error_serve, tmp_path, raw, group_reply_mode="probability"
+    )
+    native.asset["preview"] = {
+        "sourceSha256": native.asset["sha256"],
+        "contentType": "image/gif",
+        "byteLength": len(GIF),
+        "sha256": native.asset["sha256"],
+    }
+    try:
+        await process_quote(adapter, raw)
+        if preview_unavailable:
+            event = adapter._event_queue.get_nowait()
+            assert any(isinstance(component, Image) for component in event.message_obj.message)
+            assert native.content_requests == [{}]
+        else:
+            assert adapter._event_queue.empty()
+            assert native.content_requests == []
+    finally:
+        await adapter.terminate()
+
+
 @pytest.mark.parametrize(
     "mode,options,asset_state,delivered",
     [

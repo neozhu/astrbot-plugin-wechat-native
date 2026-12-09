@@ -12,6 +12,52 @@ async def tool_event(serve, tmp_path, **options):
     return adapter, queue.get_nowait(), msg
 
 
+async def test_group_search_is_private_admin_and_uses_native_pinyin(serve, tmp_path):
+    adapter, event, _ = await tool_event(
+        serve, tmp_path, enable_history_tools=True, allowed_groups=["room@chatroom"]
+    )
+    calls = []
+
+    async def handler(req):
+        calls.append(dict(req.query))
+        assert req.path == "/v1/accounts/a/groups"
+        return web.json_response(
+            {
+                "items": [
+                    {
+                        "id": "room@chatroom",
+                        "roomId": "room@chatroom",
+                        "name": "项目组",
+                        "remark": "工作群",
+                        "savedToContacts": False,
+                    },
+                    {"id": "other@chatroom", "roomId": "other@chatroom", "name": "另一个群"},
+                ]
+            }
+        )
+
+    try:
+        adapter.client.api_url = (await serve(handler)) + "/v1"
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        assert json.loads(await plugin.wechat_search_groups(event, "xmz"))["status"] == (
+            "permission_denied"
+        )
+        assert not calls
+        event.role = "admin"
+        output = json.loads(await plugin.wechat_search_groups(event, " xmz "))
+        assert calls == [{"limit": "12", "search": "xmz"}]
+        assert output["items"] == [
+            {
+                "roomId": "room@chatroom",
+                "name": "项目组",
+                "remark": "工作群",
+                "savedToContacts": False,
+            }
+        ]
+    finally:
+        await adapter.terminate()
+
+
 async def test_recent_history_is_scoped_and_disabled_by_default(serve, tmp_path):
     adapter, event, msg = await tool_event(serve, tmp_path)
     try:
@@ -229,6 +275,56 @@ async def test_search_encodes_chinese_and_only_queries_current_thread(serve, tmp
             data = json.loads(await plugin.wechat_search_messages(event, query))
             assert data["status"] == "invalid_request"
         assert len(requests) == 1
+    finally:
+        await adapter.terminate()
+
+
+async def test_search_paginates_large_native_forwarded_history(serve, tmp_path):
+    adapter, event, msg = await tool_event(serve, tmp_path, enable_history_tools=True)
+    requests = []
+    history = {
+        "title": "记录",
+        "items": [{"id": str(i), "kind": "text", "text": "x" * (60 * 1024)} for i in range(4)],
+        "truncated": False,
+    }
+    first_page = [
+        dict(
+            msg,
+            id=f"history-{i}",
+            type=49,
+            appMessageType=19,
+            body="[Chat History] 记录\n" + "x" * (63 * 1024),
+            chatHistory=history,
+        )
+        for i in range(5)
+    ]
+
+    async def handler(req):
+        requests.append((req.path, dict(req.query)))
+        if req.query.get("cursor") == "native-next":
+            return web.json_response({"items": [msg], "nextCursor": None})
+        return web.json_response({"items": first_page, "nextCursor": "native-next"})
+
+    adapter.client.api_url = await serve(handler) + "/v1"
+    try:
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        data = json.loads(await plugin.wechat_search_messages(event, "记录", limit=5))
+        assert data["ok"]
+        assert [item["messageId"] for item in data["items"]] == [msg["id"] for msg in first_page]
+        assert all(item["text"].startswith("[Chat History] 记录\n") for item in data["items"])
+        assert all(len(item["text"]) == 800 and item["truncated"] for item in data["items"])
+        assert data["hasMore"] and data["nextCursor"] != "native-next"
+        next_page = json.loads(
+            await plugin.wechat_search_messages(event, "记录", limit=5, cursor=data["nextCursor"])
+        )
+        assert next_page["ok"] and not next_page["hasMore"]
+        assert [item["messageId"] for item in next_page["items"]] == [msg["id"]]
+        path = "/v1/accounts/a/threads/peer/messages"
+        assert requests == [
+            (path, {"limit": "5", "query": "记录"}),
+            (path, {"limit": "5", "query": "记录", "cursor": "native-next"}),
+        ]
+        assert adapter.state.cursor == "1"
     finally:
         await adapter.terminate()
 

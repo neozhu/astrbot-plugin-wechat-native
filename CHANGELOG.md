@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.8 — 2026-12-08
+
+- Add contact label management for Native v4.1.0. In administrator private chats, list and refresh labels, create, rename or delete a label, and replace a contact's labels using its current version.
+- Search saved contacts and groups by full pinyin or initials. Contact search also matches label names and shows synced labels. Group search in administrator private chats respects the configured group allowlist.
+- Let authorized users set or clear the current group's private remark, save the group to Contacts or remove it, and publish or clear a text announcement. Administrators can use `/群邀请二维码` in the current group to receive its invitation QR code as an image.
+- Check the original operation receipt when Native returns an operation ID. On v4.1.0, group changes that lose the initial response and have no operation ID stay in `needs_review` without resubmission.
+- Add a per-robot `video_max_mb` setting for video source files. It defaults to 25 MB and respects Native's upload and video limits. [#35](https://github.com/neozhu/astrbot-plugin-wechat-native/issues/35)
+
+## 0.4.6 — 2026-12-07
+
+- Adapt dashboard sign-in to the Native v4 API and increase the response limits for messages and chat history. The final v4.0.0 routes and OpenAPI match beta.1. Testing with the final daemon and a WeChat account is pending. [Native v4.0.0 adaptation and deployment checks](docs/native-v4.0.0-adaptation.md)
+- Process incoming PDFs when Native reports that the upload is complete. Keep upload notices silent and deliver each completed message once.
+- Wake the bot when someone pats it in an enabled chat. Let users ask the bot to pat someone in the current chat.
+- Create native Group Notes and count entries from the latest copy when someone quotes an earlier copy.
+- Read a selected image or PDF from a quoted forwarded chat history when someone mentions the bot in a group.
+- Refresh sticker preview metadata when Native regenerates a preview. Read the original sticker if its preview is unavailable.
+- When users ask for the bot's contact card, send the card by itself if the chat's wake rules allow a reply.
+- Show each conversation's daily token use for the current month in the dashboard.
+
 ## 0.4.5 — 2026-12-03
 
 - Add native WeChat contact cards for Native v3.9.0 and newer. Receive cards silently and let users read and share cards in the current chat.
@@ -59,7 +78,7 @@
 - Send the staged bytes when a compressed GIF falls back to an ordinary image, so the payload and the source identity describe the same media.
 - Mention in the form hint that compression composites transparency onto white.
 
-## 0.3.24 — 2026-11-22
+## 0.3.24 — 2026-11-22你
 
 - Fit oversized GIFs into the sticker limits before preparing them, so chat GIFs above 1 MiB still become animated stickers instead of falling back to a static image. A GIF that already fits is uploaded unchanged and Native keeps its exact bytes.
 - Add the `gif_sticker_compression` setting: `auto` shrinks, samples frames and reduces colours; `conservative` only shrinks and reduces colours; `none` leaves the bytes alone. Compression runs off the event loop with a 30 s budget and never fails the send.

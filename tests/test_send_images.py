@@ -79,7 +79,11 @@ async def image_adapter(
                     "kind": "send",
                     "threadId": thread,
                     "sourceId": payload["sourceId"],
-                    "state": "queued" if state in {"poll", "http503", "read503"} else state,
+                    "state": (
+                        "queued"
+                        if state in {"poll", "http503", "read503", "auth_changed"}
+                        else state
+                    ),
                     "serverMessageId": "901",
                     "result": {"messageIds": ["out-1"], "profileProjection": "complete"},
                 }
@@ -114,6 +118,9 @@ async def image_adapter(
             job = dict(jobs[req.path.rsplit("/", 1)[-1]])
             if outcome in {"poll", "http503"}:
                 job["state"] = "accepted"
+            if outcome == "auth_changed":
+                assert job["state"] == "queued"
+                job.update(state="needs_review", phase="uploading", serverMessageId=None, result={})
             if outcome == "read503":
                 return web.json_response({}, status=503)
             return web.json_response(job)
@@ -452,6 +459,7 @@ async def test_quote_and_mentions_stay_on_first_text(serve, tmp_path):
         ("running", "needs_review"),
         ("unknown", "needs_review"),
         ("needs_review", "needs_review"),
+        ("auth_changed", "needs_review"),
         ("lost", "needs_review"),
         ("http408", "needs_review"),
         ("projection_unknown", "needs_review"),
@@ -460,7 +468,9 @@ async def test_quote_and_mentions_stay_on_first_text(serve, tmp_path):
     ],
 )
 async def test_upload_success_send_failure_blocks_resend(serve, tmp_path, outcome, expected):
-    adapter, event, _, uploads, posts, _ = await image_adapter(serve, tmp_path, outcome=outcome)
+    adapter, event, requests, uploads, posts, _ = await image_adapter(
+        serve, tmp_path, outcome=outcome
+    )
     if outcome in {"queued", "running", "read503", "missing_receipt"}:
         adapter.client.send_timeout = 0.1
     try:
@@ -471,6 +481,10 @@ async def test_upload_success_send_failure_blocks_resend(serve, tmp_path, outcom
         assert row["state"] == ("cancelled" if outcome == "cancelled" else expected)
         if outcome not in {"http400", "lost", "http408"}:
             assert row["send_id"] == "job-1"
+        if outcome == "auth_changed":
+            assert [call for call in requests if "/jobs/" in call[1]] == [
+                ("GET", "/v1/accounts/a/jobs/job-1")
+            ]
         with pytest.raises(RuntimeError, match="人工检查"):
             await event.send(MessageChain([Image.fromBytes(VALID_JPEG)]))
         assert len(uploads) == len(posts) == 1

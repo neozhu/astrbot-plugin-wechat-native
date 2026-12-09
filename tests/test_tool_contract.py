@@ -11,14 +11,25 @@ TOOLS = {
     "wechat_get_recent_messages": {"limit", "cursor"},
     "wechat_get_group_info": set(),
     "wechat_list_group_members": {"query", "limit", "cursor"},
+    "wechat_search_groups": {"search", "cursor"},
     "wechat_set_my_group_nickname": {"nickname"},
     "wechat_rename_group": {"name"},
+    "wechat_set_group_remark": {"remark"},
+    "wechat_save_group_to_contacts": {"saved"},
+    "wechat_publish_group_announcement": {"text"},
+    "wechat_clear_group_announcement": set(),
     "wechat_recall_own_message": {"message_id"},
     "wechat_mention_member": {"username", "text"},
+    "wechat_send_pat": {"target"},
+    "wechat_start_group_note": {"title", "entry_format", "extra"},
+    "wechat_group_note_stats": {"title"},
     "wechat_find_stickers": {"query", "limit"},
     "wechat_send_sticker": {"selection_id"},
     "wechat_search_contact": {"query"},
     "wechat_list_contacts": {"search", "relation", "cursor"},
+    "wechat_list_contact_labels": {"refresh"},
+    "wechat_manage_contact_label": {"action", "name", "label_id"},
+    "wechat_set_contact_labels": {"username", "label_ids"},
     "wechat_send_friend_request": {"recipient_ref", "message"},
     "wechat_list_friend_requests": {"search"},
     "wechat_accept_friend_request": {"request_id"},
@@ -45,6 +56,8 @@ def test_real_astrbot_registry_exposes_scoped_tools():
         if "cursor" in params:
             assert signature.parameters["cursor"].default == ""
         assert signature.return_annotation is str
+    label_ids = registered["wechat_set_contact_labels"].parameters["properties"]["label_ids"]
+    assert label_ids["type"] == "array" and label_ids["items"] == {"type": "number"}
     assert llm_tools.get_func("loop_breaker") is None
     assert llm_tools.get_func("wechat_exit_chat") is None
 
@@ -58,6 +71,13 @@ def test_real_astrbot_registry_exposes_scoped_tools():
         ("wechat_list_group_members", {}),
         ("wechat_set_my_group_nickname", {"nickname": "new"}),
         ("wechat_rename_group", {"name": "new"}),
+        ("wechat_set_group_remark", {"remark": "new"}),
+        ("wechat_save_group_to_contacts", {"saved": True}),
+        ("wechat_publish_group_announcement", {"text": "new"}),
+        ("wechat_clear_group_announcement", {}),
+        ("wechat_list_contact_labels", {}),
+        ("wechat_manage_contact_label", {"action": "create", "name": "new"}),
+        ("wechat_set_contact_labels", {"username": "wxid_person", "label_ids": [7]}),
         ("wechat_recall_own_message", {}),
         ("wechat_find_stickers", {}),
         ("wechat_send_sticker", {"selection_id": "untrusted"}),
