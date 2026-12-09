@@ -62,6 +62,8 @@ _SAFE_CODES = {
     "article_unavailable",
     "article_upstream_rejected",
     "contact_discovery_rejected",
+    "wecom_context_required",
+    "wecom_contact_required",
     "contact_request_not_found",
     "contact_request_not_actionable",
     "invalid_recipient_reference",
@@ -1247,8 +1249,11 @@ class NativeClient:
             "GET", self.prefix + "/group-mutations/by-idempotency-key", params={"key": key}
         )
 
-    async def search_contact(self, query: str):
-        return await self._request("POST", self.prefix + "/search/contacts", json={"query": query})
+    async def search_contact(self, query: str, *, group_id: str = ""):
+        body = {"query": query}
+        if group_id:
+            body["groupId"] = group_id
+        return await self._request("POST", self.prefix + "/search/contacts", json=body)
 
     async def contacts(self, *, limit, relation, search="", cursor=""):
         params = {"limit": str(limit), "relation": relation}
@@ -1260,6 +1265,10 @@ class NativeClient:
 
     async def contact(self, username: str):
         return await self._request("GET", self.prefix + "/contacts/" + quote(username, safe=""))
+
+    async def refresh_contact(self, username: str):
+        path = self.prefix + "/contacts/" + quote(username, safe="") + "/refresh"
+        return await self._request("POST", path)
 
     async def contact_labels(self):
         return await self._request("GET", self.prefix + "/contact-labels")

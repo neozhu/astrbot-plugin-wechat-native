@@ -507,3 +507,94 @@ async def test_group_card_send_follows_astrbot_wake(
         assert [payload for _, payload in posts] == ([expected] if sends_card else [])
     finally:
         await adapter.terminate()
+
+
+@pytest.mark.parametrize(
+    "username,ref,can_add",
+    [
+        ("corp@openim", "native-ref", True),
+        ("corp@openim", None, False),
+        ("wxid_lin", "native-ref", False),
+    ],
+)
+async def test_wecom_card_read_requires_the_confirmed_type_identity_and_reference(
+    serve, tmp_path, username, ref, can_add
+):
+    adapter, queue, _, _ = await make_adapter(serve, tmp_path)
+    adapter.client.native_version = (4, 2, 0)
+    item = card(type=66)
+    item["summary"].update(cardKind="wecom", username=username, recipientRef=ref)
+    plugin = object.__new__(module("main").WeChatNativePlugin)
+    try:
+        event = await deliver(adapter, queue, {"card": item, "m1": message()})
+        output = await plugin.wechat_read_contact_card(event)
+        assert "native-ref" not in output
+        assert json.loads(output)["canAddFriend"] is can_add
+    finally:
+        await adapter.terminate()
+
+
+@pytest.mark.parametrize(
+    "wecom_outcome,projection,initial,repeat",
+    [
+        ("added", "awaiting_contact_sync", "success", "already_contact"),
+        ("request_sent", "complete", "submitted", "already_submitted"),
+    ],
+)
+async def test_wecom_cards_for_the_same_contact_use_one_verified_admission(
+    serve, tmp_path, wecom_outcome, projection, initial, repeat
+):
+    token = tmp_path / "admin-token"
+    token.write_text("synthetic-admin")
+    adapter, queue, _, _ = await make_adapter(
+        serve, tmp_path, enable_friend_requests=True, admin_token_file=str(token)
+    )
+    adapter.client.native_version = (4, 2, 0)
+    item = card(type=66)
+    item["summary"].update(cardKind="wecom", username="corp@openim")
+    second = card(id="second", serverId="902", type=66, summary=item["summary"].copy())
+    cards = {entry["id"]: entry for entry in (item, second)}
+    reads, posts = [], []
+
+    async def native(req):
+        if req.path.endswith("/contacts/corp@openim"):
+            assert req.headers["Authorization"] == "Bearer fake"
+            return web.json_response(
+                {"id": "corp@openim", "username": "corp@openim", "relation": "non_contact"}
+            )
+        if req.method == "GET":
+            target = req.path.rsplit("/", 1)[-1]
+            reads.append(target)
+            row = cards[target]
+            return web.json_response(
+                row | {"summary": row["summary"] | {"recipientRef": f"fresh-{len(reads)}"}}
+            )
+        assert req.headers["Authorization"] == "Bearer synthetic-admin"
+        assert req.headers["Idempotency-Key"].startswith("astrbot-friend-")
+        assert req.path == "/v1/accounts/a/contact-requests"
+        posts.append(await req.json())
+        return web.json_response(
+            contact_operation(
+                "send_request",
+                peerId="corp@openim",
+                wecomOutcome=wecom_outcome,
+                profileProjection=projection,
+            )
+        )
+
+    try:
+        event = await deliver(adapter, queue, cards | {"m1": message()})
+        event.role = "admin"
+        del adapter.client.message
+        adapter.client.api_url = adapter.admin_client.api_url = (await serve(native)) + "/v1"
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        first = json.loads(await plugin.wechat_add_friend_from_card(event, "card", "你好"))
+        assert first["status"] == initial and first["wecomOutcome"] == wecom_outcome
+        assert first["syncPending"] is (projection == "awaiting_contact_sync")
+        assert (
+            json.loads(await plugin.wechat_add_friend_from_card(event, "second", "你好"))["status"]
+            == repeat
+        )
+        assert posts == [{"recipientRef": "fresh-2", "message": "你好"}]
+    finally:
+        await adapter.terminate()

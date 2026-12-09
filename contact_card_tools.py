@@ -5,7 +5,7 @@ import time
 from dataclasses import dataclass
 
 from .event import has_real_mention
-from .friend_requests import _hash, _opaque, _text
+from .friend_requests import _hash, _opaque, _text, supports_wecom, wecom_id
 from .native_client import NativeAPIError, SendError
 from .tool_support import ToolError, context, encode, error_result, result
 
@@ -258,7 +258,15 @@ class ContactCards:
             "ok",
             messageId=source.message_id,
             relationship=relation,
-            canAddFriend=fields["cardKind"] == "personal" and relation == "non_contact",
+            canAddFriend=relation == "non_contact" and (
+                fields["cardKind"] == "personal"
+                or (
+                    fields["cardKind"] == "wecom"
+                    and wecom_id(fields.get("username"))
+                    and fields.get("username") == summary.get("username")
+                    and supports_wecom(self.adapter.client)
+                )
+            ),
             **fields,
         )
 

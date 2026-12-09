@@ -423,7 +423,7 @@ class WeChatNativePlugin(Star):
     async def wechat_add_friend_from_card(
         self, event: AstrMessageEvent, message_id: str = "", message: str = ""
     ) -> str:
-        """仅按管理员的当前私聊请求从个人名片提交好友申请，结果未知时勿重复提交。
+        """仅按管理员的当前私聊请求从个人或企微名片提交好友申请，结果未知时勿重复提交。
 
         Args:
             message_id(str): 可选的 Native 名片消息 ID。留空时使用引用或唯一近期名片。
@@ -432,13 +432,16 @@ class WeChatNativePlugin(Star):
         return await run_card(event, ADD_FROM_CARD, message_id=message_id, message=message)
 
     @filter.llm_tool(name="wechat_search_contact")
-    async def wechat_search_contact(self, event: AstrMessageEvent, query: str) -> str:
-        """按微信号查找用户和好友关系。
+    async def wechat_search_contact(
+        self, event: AstrMessageEvent, query: str, group_id: str = ""
+    ) -> str:
+        """按确切的微信号或企微 ID 查找用户和好友关系。
 
         Args:
-            query(str): 确切微信号。
+            query(str): 确切微信号或以 @openim 结尾的企微 ID。
+            group_id(str): 可选。企微用户所属的已确认来源群 ID，必须以 @chatroom 结尾。
         """
-        return await run_friend(event, "search_contact", query=query)
+        return await run_friend(event, "search_contact", query=query, group_id=group_id)
 
     @filter.llm_tool(name="wechat_list_contacts")
     async def wechat_list_contacts(
@@ -455,6 +458,31 @@ class WeChatNativePlugin(Star):
         """
         return await run_friend(
             event, "list_contacts", search=search, relation=relation, cursor=cursor
+        )
+
+    @filter.llm_tool(name="wechat_get_contact_details")
+    async def wechat_get_contact_details(
+        self,
+        event: AstrMessageEvent,
+        username: str,
+        include_profile: bool = False,
+        refresh: bool = False,
+    ) -> str:
+        """在管理员私聊按已确认的联系人 ID 查询好友关系、备注和标签。
+
+        只有昵称、备注或拼音时，先用 wechat_list_contacts 搜索。同名时列出候选并请管理员确认。
+
+        Args:
+            username(str): 联系人查询返回的精确 username，包括以 @openim 结尾的企微 ID。
+            include_profile(bool): 明确需要个性签名、地区、添加来源等资料时传 true。
+            refresh(bool): 管理员明确要求刷新这个联系人的资料时传 true，默认读取已保存资料。
+        """
+        return await run_friend(
+            event,
+            "get_contact_details",
+            username=username,
+            include_profile=include_profile,
+            refresh=refresh,
         )
 
     @filter.llm_tool(name="wechat_list_contact_labels")

@@ -891,3 +891,319 @@ async def test_plugin_lifecycle_preserves_astrbot_log_filters():
     finally:
         await instance.terminate()
     assert tuple(logger.filters) == filters
+
+
+async def test_wecom_group_search_keeps_native_reference_out_of_tools(serve, tmp_path):
+    token = tmp_path / "admin-token"
+    token.write_text("synthetic-admin")
+    adapter, event, _ = await tool_event(
+        serve,
+        tmp_path,
+        enable_friend_requests=True,
+        admin_token_file=str(token),
+        allowed_groups=["known@chatroom"],
+    )
+    adapter.client.native_version = (4, 2, 0)
+    event.role = "admin"
+    plugin = object.__new__(module("main").WeChatNativePlugin)
+    group_id, peer_id = "known@chatroom", "corp@openim"
+    posts, lookups = [], []
+
+    async def native(req):
+        path = req.path.removeprefix("/v1/accounts/a")
+        lookups.append(path)
+        if path == f"/groups/{group_id}":
+            return web.json_response({"id": group_id, "roomId": group_id, "isInGroup": True})
+        if path == f"/groups/{group_id}/members/{peer_id}":
+            return web.json_response(
+                {
+                    "groupId": group_id,
+                    "username": peer_id,
+                    "state": "present",
+                    "member": {"id": peer_id, "username": peer_id},
+                }
+            )
+        if path == "/search/contacts":
+            assert req.headers["Authorization"] == "Bearer fake"
+            assert await req.json() == {"query": peer_id, "groupId": group_id}
+            return web.json_response(
+                {
+                    "source": "wecom",
+                    "displayName": "公司联系人",
+                    "contactId": None,
+                    "recipientRef": "native-secret",
+                    "expiresAt": int(time.time()) + 60,
+                }
+            )
+        assert path == "/contact-requests" and req.method == "POST"
+        assert req.headers["Authorization"] == "Bearer synthetic-admin"
+        posts.append((req.headers["Idempotency-Key"], await req.json()))
+        return web.json_response(
+            contact_operation(
+                "send_request",
+                peerId=peer_id,
+                wecomOutcome="request_sent",
+                profileProjection="complete",
+            )
+        )
+
+    try:
+        url = (await serve(native)) + "/v1"
+        adapter.client.api_url = adapter.admin_client.api_url = url
+        denied = await plugin.wechat_search_contact(event, peer_id, "foreign@chatroom")
+        assert json.loads(denied)["status"] == "permission_denied" and not lookups
+        found = await plugin.wechat_search_contact(event, peer_id, group_id)
+        assert "native-secret" not in found
+        handle = json.loads(found)["recipientRef"]
+        denied = await plugin.wechat_send_friend_request(event, "native-secret")
+        assert json.loads(denied)["reason"] == "stale_recipient_reference" and not posts
+        output = json.loads(await plugin.wechat_send_friend_request(event, handle, "你好"))
+        assert output["wecomOutcome"] == "request_sent"
+        assert posts == [(posts[0][0], {"recipientRef": "native-secret", "message": "你好"})]
+    finally:
+        await adapter.terminate()
+
+
+async def test_contact_details_returns_exact_contact_and_requested_public_profile(serve, tmp_path):
+    adapter, event, _ = await tool_event(serve, tmp_path, enable_friend_requests=True)
+    peer = "corp@openim"
+    plugin = object.__new__(module("main").WeChatNativePlugin)
+    calls = []
+
+    async def native(req):
+        calls.append(req.path)
+        assert req.path == f"/v1/accounts/a/contacts/{peer}"
+        assert req.headers["Authorization"] == "Bearer fake"
+        return web.json_response(
+            {
+                "id": peer,
+                "username": peer,
+                "displayName": "张三",
+                "remark": "同事",
+                "relation": "unknown",
+                "labels": [{"id": 7, "name": "客户"}],
+                "region": {"country": "CN", "city": "深圳"},
+                "gender": "female",
+                "signature": "公开签名",
+                "source": {"code": 17, "kind": "contact_card"},
+                "addedAt": "2026-10-10T01:02:03Z",
+                "privacyVersion": "secret-version",
+                "classification": {
+                    "category": "openim",
+                    "openIm": {
+                        "customInfo": [
+                            {
+                                "title": "公司",
+                                "text": "示例公司",
+                                "imageUrls": ["https://private.invalid/a"],
+                            },
+                            {"title": "职位", "text": "工程师", "action": {"tel": "1234567890"}},
+                            {"title": "电话", "text": "1234567890"},
+                            {"title": "部门", "text": "https://private.invalid/b"},
+                        ]
+                    },
+                },
+            }
+        )
+
+    try:
+        adapter.client.api_url = (await serve(native)) + "/v1"
+        denied = await plugin.wechat_get_contact_details(event, peer)
+        assert json.loads(denied)["status"] == "permission_denied" and not calls
+        event.role = "admin"
+        nickname = await plugin.wechat_get_contact_details(event, "张三")
+        assert json.loads(nickname)["status"] == "invalid_request" and not calls
+        default = json.loads(await plugin.wechat_get_contact_details(event, peer))
+        assert default["contact"] == {
+            "username": peer,
+            "displayName": "张三",
+            "remark": "同事",
+            "relation": "unknown",
+            "labels": [{"id": 7, "name": "客户"}],
+        }
+        assert "尚无法确认" in default["message"]
+        output = await plugin.wechat_get_contact_details(event, peer, include_profile=True)
+        assert all(
+            secret not in output for secret in ("secret-version", "1234567890", "private.invalid")
+        )
+        profile = json.loads(output)["contact"]["profile"]
+        assert profile["source"] == "通过名片添加" and profile["gender"] == "female"
+        assert profile["region"] == {"country": "CN", "city": "深圳"}
+        assert profile["addedAt"] == "2026-10-10T01:02:03Z"
+        assert profile["wecom"] == [
+            {"title": "公司", "text": "示例公司"},
+            {"title": "职位", "text": "工程师"},
+        ]
+    finally:
+        await adapter.terminate()
+
+
+async def test_contact_details_rechecks_pending_refresh_and_reads_same_target(serve, tmp_path):
+    adapter, event, _ = await tool_event(serve, tmp_path, enable_friend_requests=True)
+    adapter.client.poll_interval = 0
+    event.role = "admin"
+    plugin = object.__new__(module("main").WeChatNativePlugin)
+    calls = []
+    peer, done = "wxid_person", False
+    contact = {"id": peer, "username": peer, "relation": "friend"}
+    op = {"id": "refresh-op", "accountId": "a", "kind": "metadata", "state": "running"}
+
+    async def native(req):
+        calls.append((req.method, req.path))
+        assert req.headers["Authorization"] == "Bearer fake"
+        if req.method == "POST":
+            assert req.path == f"/v1/accounts/a/contacts/{peer}/refresh"
+            return web.json_response(op, status=202)
+        if req.path == "/v1/accounts/a/operations/refresh-op":
+            return web.json_response(
+                op
+                | {
+                    "state": "succeeded",
+                    "result": {
+                        "coverage": "known_identity",
+                        "profileProjection": "complete",
+                        "recordCount": 1,
+                        "failedItems": 0,
+                    },
+                }
+                if done
+                else op
+            )
+        assert req.path == f"/v1/accounts/a/contacts/{peer}"
+        return web.json_response(contact | {"remark": "新备注" if done else "旧备注"})
+
+    try:
+        adapter.client.api_url = (await serve(native)) + "/v1"
+        first = json.loads(await plugin.wechat_get_contact_details(event, peer, refresh=True))
+        assert first["status"] == "pending" and first["operationId"] == "refresh-op"
+        assert first["contact"]["remark"] == "旧备注" and first["savedProfile"] is True
+        done = True
+        again = json.loads(await plugin.wechat_get_contact_details(event, peer, refresh=True))
+        assert again["status"] == "success" and again["operationId"] == "refresh-op"
+        assert again["contact"]["remark"] == "新备注" and again["savedProfile"] is False
+        assert [path for method, path in calls if method == "POST"] == [
+            f"/v1/accounts/a/contacts/{peer}/refresh"
+        ]
+        assert calls[-2:] == [
+            ("GET", "/v1/accounts/a/operations/refresh-op"),
+            ("GET", f"/v1/accounts/a/contacts/{peer}"),
+        ]
+    finally:
+        await adapter.terminate()
+
+
+@pytest.mark.parametrize("code", ["wecom_context_required", "wecom_contact_required"])
+async def test_wecom_search_reports_the_native_reason_for_missing_context(serve, tmp_path, code):
+    adapter, event, _ = await tool_event(serve, tmp_path, enable_friend_requests=True)
+    adapter.client.native_version = (4, 2, 0)
+    event.role = "admin"
+    plugin = object.__new__(module("main").WeChatNativePlugin)
+
+    async def native(req):
+        assert await req.json() == {"query": "corp@openim"}
+        return web.json_response({"error": {"code": code, "message": "private"}}, status=400)
+
+    try:
+        adapter.client.api_url = (await serve(native)) + "/v1"
+        output = await plugin.wechat_search_contact(event, "corp@openim")
+        assert json.loads(output)["reason"] == code and "private" not in output
+    finally:
+        await adapter.terminate()
+
+
+async def test_wecom_search_handle_is_bound_to_admin_and_expires(serve, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from test_adapter import native_event
+
+    token = tmp_path / "admin-token"
+    token.write_text("synthetic-admin")
+    adapter, event, _ = await tool_event(
+        serve, tmp_path, enable_friend_requests=True, admin_token_file=str(token)
+    )
+    adapter.client.native_version = (4, 2, 0)
+    event.role = "admin"
+    plugin = object.__new__(module("main").WeChatNativePlugin)
+    second = message(id="m2", serverId="902", threadId="second", senderId="second")
+    now = 1760123123
+    monkeypatch.setattr(module("friend_requests"), "time", SimpleNamespace(time=lambda: now))
+    calls = []
+
+    async def native(req):
+        calls.append(req.path)
+        if req.path.endswith("/messages/m2"):
+            return web.json_response(second)
+        assert req.path.endswith("/search/contacts")
+        return web.json_response(
+            {
+                "source": "wecom",
+                "displayName": "公司联系人",
+                "contactId": None,
+                "recipientRef": "native-secret",
+                "expiresAt": now + 60,
+            }
+        )
+
+    try:
+        adapter.client.api_url = adapter.admin_client.api_url = (await serve(native)) + "/v1"
+        found = json.loads(await plugin.wechat_search_contact(event, "corp@openim"))
+        await adapter.process_native_event(native_event(second, "2"))
+        other = adapter._event_queue.get_nowait()
+        other.role = "admin"
+        handle = found["recipientRef"]
+        output = json.loads(await plugin.wechat_send_friend_request(other, handle))
+        assert output["reason"] == "stale_recipient_reference"
+        now += 60
+        output = json.loads(await plugin.wechat_send_friend_request(event, handle))
+        assert output["reason"] == "stale_recipient_reference"
+        assert calls == ["/v1/accounts/a/search/contacts", "/v1/accounts/a/messages/m2"]
+    finally:
+        await adapter.terminate()
+
+
+async def test_wecom_acceptance_recovers_by_original_key_and_waits_for_sync(serve, tmp_path):
+    token = tmp_path / "admin-token"
+    token.write_text("synthetic-admin")
+    adapter, event, _ = await tool_event(
+        serve, tmp_path, enable_friend_requests=True, admin_token_file=str(token)
+    )
+    event.role = "admin"
+    adapter.client.native_version = (4, 2, 0)
+    plugin = object.__new__(module("main").WeChatNativePlugin)
+    posts, synced = [], False
+    request_id, peer = "fr_corp", "corp@openim"
+
+    async def native(req):
+        path = req.path.removeprefix("/v1/accounts/a")
+        if path == f"/contact-requests/{request_id}":
+            assert req.headers["Authorization"] == "Bearer fake"
+            return web.json_response(pending(request_id, peerId=peer, isContact=synced))
+        assert req.headers["Authorization"] == "Bearer synthetic-admin"
+        if path.endswith("/accept"):
+            assert path == f"/contact-requests/{request_id}/accept" and req.method == "POST"
+            posts.append(req.headers["Idempotency-Key"])
+            assert await req.json() == {"expectedVersion": "new-version"}
+            return web.json_response({}, status=503)
+        if path == "/contact-mutations/by-idempotency-key":
+            assert req.query["key"] == posts[0]
+        else:
+            assert path == "/operations/op-1"
+        return web.json_response(
+            contact_operation(
+                "accept_request",
+                requestId=request_id,
+                peerId=peer,
+                relationship="contact" if synced else "awaiting_contact_sync",
+            )
+        )
+
+    try:
+        adapter.client.api_url = adapter.admin_client.api_url = (await serve(native)) + "/v1"
+        first = json.loads(await plugin.wechat_accept_friend_request(event, request_id))
+        assert first["ok"] and "待微信同步" in first["message"]
+        synced = True
+        next_read = json.loads(await plugin.wechat_accept_friend_request(event, request_id))
+        assert next_read["message"] == "已成功添加好友。" and next_read["operationId"] == "op-1"
+        assert len(posts) == 1 and posts[0].startswith("astrbot-friend-")
+    finally:
+        await adapter.terminate()
