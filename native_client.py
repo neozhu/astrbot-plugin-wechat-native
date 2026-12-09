@@ -56,6 +56,11 @@ _SAFE_CODES = {
     "session_superseded",
     "push_session_superseded",
     "not_found",
+    "message_not_found",
+    "article_link_required",
+    "article_response_too_large",
+    "article_unavailable",
+    "article_upstream_rejected",
     "contact_discovery_rejected",
     "contact_request_not_found",
     "contact_request_not_actionable",
@@ -194,6 +199,10 @@ class NativeAPIError(Exception):
         self.status = status
         self.code = code if code in _SAFE_CODES else "request_failed"
         super().__init__(f"Native API HTTP {status}: {self.code}")
+
+
+class _OversizedJSON(NativeAPIError):
+    pass
 
 
 class MediaError(Exception):
@@ -943,7 +952,7 @@ class NativeClient:
         async for part in response.content.iter_chunked(16384):
             data.extend(part)
             if len(data) > max_bytes:
-                raise NativeAPIError(502)
+                raise _OversizedJSON(502)
         try:
             value = json.loads(data)
             if not isinstance(value, dict):
@@ -1122,6 +1131,16 @@ class NativeClient:
             self.prefix + "/messages/" + quote(message_id, safe=""),
             max_json_bytes=_MAX_MESSAGE_JSON_BYTES,
         )
+
+    async def message_article(self, message_id: str):
+        try:
+            return await self._request(
+                "GET",
+                self.prefix + "/messages/" + quote(message_id, safe="") + "/article",
+                max_json_bytes=_MAX_MESSAGE_JSON_BYTES,
+            )
+        except _OversizedJSON:
+            raise NativeAPIError(502, "article_response_too_large") from None
 
     async def messages(self, thread: str, *, limit: int, cursor: str = "", query: str = ""):
         params = {"limit": str(limit)}

@@ -9,6 +9,7 @@ from test_history_tools import tool_event
 TOOLS = {
     "wechat_search_messages": {"query", "limit", "cursor"},
     "wechat_get_recent_messages": {"limit", "cursor"},
+    "wechat_read_article": {"message_id"},
     "wechat_get_group_info": set(),
     "wechat_list_group_members": {"query", "limit", "cursor"},
     "wechat_search_groups": {"search", "cursor"},
@@ -68,6 +69,7 @@ def test_real_astrbot_registry_exposes_scoped_tools():
     "name,params",
     [
         ("wechat_get_recent_messages", {}),
+        ("wechat_read_article", {}),
         ("wechat_search_messages", {"query": "Docker"}),
         ("wechat_get_group_info", {}),
         ("wechat_list_group_members", {}),

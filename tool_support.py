@@ -10,6 +10,8 @@ from astrbot.api.platform import Platform
 from .event import WeChatNativeEvent, session_id, session_target
 from .native_client import NativeAPIError
 
+TOOL_RESULT_MAX_BYTES = 16 * 1024
+
 MESSAGES = {
     "ok": "名片读取成功。名片资料来自微信消息，仅供参考。",
     "accepted": "Native 已受理名片发送，对方是否看到尚待确认。",
@@ -17,6 +19,12 @@ MESSAGES = {
     "already_contact": "已是好友。",
     "already_submitted": "已有好友申请提交，请等待对方处理。",
     "card_not_found": "找不到有效名片，请重新发送名片或引用原消息。",
+    "article_response_too_large": "公众号正文超过读取上限。",
+    "article_unsupported_version": "读取公众号正文需要 Native v4.2.0 或更高版本。",
+    "article_upstream_rejected": "微信未授权读取这篇公众号文章。",
+    "article_unavailable": "暂时无法读取公众号正文，或文章没有可用正文。",
+    "article_link_required": "这条消息没有可读取的微信公众号文章链接。",
+    "article_source_unavailable": "找不到有效的公众号原卡片，请重新分享并引用原卡片。",
     "ambiguous_card": "无法唯一确定名片，请引用具体名片。",
     "card_not_actionable": "这张名片不支持添加好友。",
     "stale_reference": "名片添加引用无效或已过期，请重新分享名片。",
@@ -74,12 +82,34 @@ def result(action, status, **fields):
     }
 
 
-def encode(value):
+def _encode(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _trim_text(value, field):
+    original = value[field]
+    value[field] = ""
+    value["truncated"] = True
+    budget = TOOL_RESULT_MAX_BYTES - len(_encode(value).encode("utf-8"))
+    # JSON adds escape characters for quotes, backslashes, and line breaks.
+    low, high = 0, min(len(original), max(0, budget))
+    while low < high:
+        midpoint = (low + high + 1) // 2
+        if len(_encode(original[:midpoint]).encode("utf-8")) - 2 <= budget:
+            low = midpoint
+        else:
+            high = midpoint - 1
+    value[field] = original[:low]
+
+
+def encode(value, *, truncate_text=None):
     while True:
-        text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-        if len(text.encode("utf-8")) <= 16384:
+        text = _encode(value)
+        if len(text.encode("utf-8")) <= TOOL_RESULT_MAX_BYTES:
             return text
-        if value.get("items"):
+        if truncate_text and value.get(truncate_text):
+            _trim_text(value, truncate_text)
+        elif value.get("items"):
             value["items"].pop()
             value["count"] = len(value["items"])
             value["truncated"] = True
