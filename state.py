@@ -242,6 +242,7 @@ class StateStore:
                 action TEXT NOT NULL, key TEXT NOT NULL UNIQUE, param_hash TEXT NOT NULL,
                 target TEXT NOT NULL, server_id TEXT, own_sender TEXT NOT NULL,
                 operation_id TEXT, status TEXT NOT NULL, created REAL NOT NULL,
+                legacy_key_missing INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(account, thread, trigger));
             CREATE TABLE IF NOT EXISTS recalls (
                 thread TEXT NOT NULL, server_id TEXT NOT NULL, PRIMARY KEY(thread, server_id));
@@ -294,6 +295,14 @@ class StateStore:
                 PRIMARY KEY(account, content_id));
         """)
         with self.db:
+            action_columns = {
+                row["name"] for row in self.db.execute("PRAGMA table_info(action_intents)")
+            }
+            if "legacy_key_missing" not in action_columns:
+                self.db.execute(
+                    "ALTER TABLE action_intents ADD COLUMN "
+                    "legacy_key_missing INTEGER NOT NULL DEFAULT 0"
+                )
             self.db.execute(
                 "INSERT OR IGNORE INTO settings VALUES ('statistics_since', ?)",
                 (datetime.now().astimezone().isoformat(),),
@@ -565,7 +574,9 @@ class StateStore:
     ):
         with self.db:
             inserted = self.db.execute(
-                "INSERT OR IGNORE INTO action_intents VALUES "
+                "INSERT OR IGNORE INTO action_intents "
+                "(account, thread, trigger, action, key, param_hash, target, server_id, "
+                "own_sender, operation_id, status, created) VALUES "
                 "(?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'needs_review', ?)",
                 (
                     account,
@@ -599,12 +610,30 @@ class StateStore:
         ).fetchone()
         return dict(row) if row else None
 
+    def mark_legacy_action_key_missing(self, key):
+        with self.db:
+            self.db.execute(
+                "UPDATE action_intents SET legacy_key_missing=1 WHERE key=?",
+                (key,),
+            )
+
+    def recent_label_set(self, account, target, legacy_target):
+        row = self.db.execute(
+            "SELECT * FROM action_intents WHERE account=? AND action='set_labels' "
+            "AND target IN (?, ?) "
+            "AND status IN ('pending','needs_review','success','state_confirmed') "
+            "ORDER BY created DESC, rowid DESC LIMIT 1",
+            (account, target, legacy_target),
+        ).fetchone()
+        return dict(row) if row else None
+
     def pending_actions(self, account):
         return [
             dict(row)
             for row in self.db.execute(
                 "SELECT * FROM action_intents WHERE account=? "
-                "AND status IN ('pending','needs_review') ORDER BY created LIMIT 100",
+                "AND status IN ('pending','needs_review') "
+                "ORDER BY (action='set_labels' AND operation_id IS NULL), created LIMIT 100",
                 (account,),
             )
         ]

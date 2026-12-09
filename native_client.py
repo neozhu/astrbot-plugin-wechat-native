@@ -1254,12 +1254,14 @@ class NativeClient:
             path += "/" + str(label_id)
         return await self._request(method, path, **({"json": {"name": name}} if name else {}))
 
-    async def set_contact_labels(self, username: str, label_ids: list[int], version: str, key: str):
+    async def set_contact_labels(
+        self, username: str, label_ids: list[int], version: str, key: str | None
+    ):
         return await self._request(
             "PATCH",
             self.prefix + "/contacts/" + quote(username, safe=""),
             json={"labelIds": label_ids, "expectedVersion": version},
-            headers={"Idempotency-Key": key},
+            **({"headers": {"Idempotency-Key": key}} if key is not None else {}),
         )
 
     async def contact_requests(self, *, cursor="", search=""):

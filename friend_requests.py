@@ -67,17 +67,62 @@ def _safe_label(value):
     return None
 
 
+LABEL_KEYLESS = "v1:state:"
+LABEL_KEYED = "v1:key:"
+
+
+def _valid_label_ids(values):
+    return (
+        isinstance(values, list)
+        and all(_label_id(value) for value in values)
+        and len(set(values)) == len(values)
+    )
+
+
+def label_set_hash(label_ids, *, keyed):
+    return (LABEL_KEYED if keyed else LABEL_KEYLESS) + _hash(sorted(label_ids))
+
+
+def label_set_target(username):
+    return "v1:" + _hash(username)
+
+
+def legacy_label_target(username):
+    return _hash(username)
+
+
+def label_set_matches(row, username, label_ids):
+    if not _valid_label_ids(label_ids):
+        return False
+    if row["target"] == label_set_target(username):
+        return row["param_hash"] in {
+            label_set_hash(label_ids, keyed=True),
+            label_set_hash(label_ids, keyed=False),
+        }
+    if row["target"] == legacy_label_target(username):
+        data = {"username": username, "label_ids": label_ids}
+        return row["param_hash"] == hashlib.sha256(json.dumps(data).encode()).hexdigest()
+    return False
+
+
+def contact_label_ids(item):
+    labels = item.get("labels")
+    if isinstance(labels, list) and all(isinstance(label, dict) for label in labels):
+        ids = [label.get("id") for label in labels]
+        if _valid_label_ids(ids):
+            return ids
+    return None
+
+
 def label_edit(action, *, username="", label_ids=None, label_id=None, name=""):
     if action == "set_labels":
         if (
             not _opaque(username)
             or username.endswith("@chatroom")
-            or not isinstance(label_ids, list)
-            or any(not _label_id(value) for value in label_ids)
-            or len(set(label_ids)) != len(label_ids)
+            or not _valid_label_ids(label_ids)
         ):
             raise ToolError("invalid_request")
-        return _hash(username), {"username": username, "label_ids": label_ids}
+        return label_set_target(username), {"username": username, "label_ids": label_ids}
     if action != "create_label" and not _label_id(label_id):
         raise ToolError("invalid_request")
     if action == "delete_label":
@@ -99,9 +144,6 @@ def label_edit(action, *, username="", label_ids=None, label_id=None, name=""):
 
 def label_receipt(row, payload):
     action = row["action"]
-    if action == "set_labels":
-        matches = _hash(payload.get("peerId")) == row["target"]
-        return matches, {}  # Contact sync supplies the new labels to future reads.
     if action == "delete_label":
         return _hash(payload.get("labelId")) == row["target"], {}
     label = _safe_label(payload.get("label"))
@@ -114,16 +156,23 @@ def label_receipt(row, payload):
     return _hash(identifier) == row["target"], fields
 
 
-async def contact_label_version(ctx, username):
+async def read_contact_for_labels(ctx, username):
+    if ctx.adapter.client.account_id != ctx.account:
+        raise ToolError("permission_denied")
     item = await ctx.adapter.client.contact(username)
-    version = item.get("privacyVersion")
     if (
         item.get("accountId", ctx.account) != ctx.account
         or item.get("username") != username
         or item.get("id") != username
         or item.get("deleted") is True
-        or not _opaque(version)
     ):
+        raise ToolError("not_available")
+    return item
+
+
+def contact_label_version(item):
+    version = item.get("privacyVersion")
+    if not _opaque(version):
         raise ToolError("not_available")
     return version
 

@@ -29,7 +29,7 @@ TOOLS = {
     "wechat_list_contacts": {"search", "relation", "cursor"},
     "wechat_list_contact_labels": {"refresh"},
     "wechat_manage_contact_label": {"action", "name", "label_id"},
-    "wechat_set_contact_labels": {"username", "label_ids"},
+    "wechat_set_contact_labels": {"username", "label_ids", "retry_unconfirmed"},
     "wechat_send_friend_request": {"recipient_ref", "message"},
     "wechat_list_friend_requests": {"search"},
     "wechat_accept_friend_request": {"request_id"},

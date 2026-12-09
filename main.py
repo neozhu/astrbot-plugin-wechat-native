@@ -474,15 +474,26 @@ class WeChatNativePlugin(Star):
 
     @filter.llm_tool(name="wechat_set_contact_labels")
     async def wechat_set_contact_labels(
-        self, event: AstrMessageEvent, username: str, label_ids: list[int]
+        self,
+        event: AstrMessageEvent,
+        username: str,
+        label_ids: list[int],
+        retry_unconfirmed: bool = False,
     ) -> str:
         """按管理员私聊中的明确请求替换本地联系人完整标签集合。勿自动重试。
 
         Args:
             username(str): 联系人查询返回的精确 username。
             label_ids(list[int]): 完整的整数标签 ID 列表。明确要求清空时传空列表。
+            retry_unconfirmed(bool): 仅当管理员在新消息中明确授权重试同一组标签时传 true。
         """
-        return await run_action(event, "set_labels", username=username, label_ids=label_ids)
+        return await run_action(
+            event,
+            "set_labels",
+            username=username,
+            label_ids=label_ids,
+            retry_unconfirmed=retry_unconfirmed,
+        )
 
     @filter.llm_tool(name="wechat_send_friend_request")
     async def wechat_send_friend_request(
