@@ -1231,7 +1231,6 @@ class WeChatNativeAdapter(Platform):
             and data.get("authentication") in ("logged_out", "saved_unvalidated")
         ):
             self.contact_cards.clear()
-            self.music_cards.clear()
         if event["kind"] == "friend_request.updated" and self.native_config.enable_friend_requests:
             await self.friend_requests.notify(event)
         upload_completed = (
@@ -1444,7 +1443,6 @@ class WeChatNativeAdapter(Platform):
                     own_username = account.get("ownUsername") or self.native_config.account_id
                     if own_username != self.bot_self_id or not account.get("authenticated"):
                         self.contact_cards.clear()
-                        self.music_cards.clear()
                     self.bot_self_id = own_username
                     self.contact_cards.set_native_version(status)
                     if recovery is None:
@@ -1969,7 +1967,6 @@ class WeChatNativeAdapter(Platform):
             event.stop_event()
         self.summary_cache.clear()
         self.contact_cards.clear()
-        self.music_cards.clear()
         self._recent_group_images.clear()
         self._recent_group_pdfs.clear()
         self._recent_group_voices.clear()

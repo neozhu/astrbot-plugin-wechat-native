@@ -85,8 +85,6 @@ AstrBot 的模型开关、全局白名单和插件权限仍需正确配置。
 | `enable_friend_requests` | `false` | 启用微信好友管理工具与好友申请通知，Native v2.7.1 起可用。Native v4.1.0 起也开启联系人标签工具，v4.2.0 起支持企微名片加好友及新增联系人资料字段 |
 | `enable_contact_cards` | `true` | 启用原生名片工具，需 Native v3.9.0 或更高版本。收到名片时保持静默 |
 | `enable_music_cards` | `false` | 启用音乐卡片发送工具，需要 Native v4.2.0 |
-| `enable_music_search` | `false` | 允许向 Apple 曲库发送歌名和歌手搜索词。需同时开启音乐卡片 |
-| `music_search_country` | `CN` | Apple 曲库的两位国家或地区代码 |
 | `contact_card_context_ttl_seconds` | `300` | 近期名片定位时限，范围 1–300 秒 |
 
 群昵称/群改名需要单独配置 `admin_token_file`，且 Native Token 具有目标账号的 `admin` scope。
