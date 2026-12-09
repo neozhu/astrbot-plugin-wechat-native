@@ -3,8 +3,10 @@
 import asyncio
 import hashlib
 import json
+import secrets
 import time
 import unicodedata
+from dataclasses import dataclass
 
 from astrbot.api import logger
 from astrbot.core.star.star import star_map
@@ -16,6 +18,7 @@ from .tool_support import ToolError, context, encode, error_result, page_args, r
 FRIEND_TOOLS = {
     "wechat_search_contact",
     "wechat_list_contacts",
+    "wechat_get_contact_details",
     "wechat_send_friend_request",
     "wechat_list_friend_requests",
     "wechat_accept_friend_request",
@@ -25,6 +28,7 @@ FRIEND_TOOLS = {
 }
 LABEL_METHODS = {"create_label": "POST", "rename_label": "PATCH", "delete_label": "DELETE"}
 LABEL_ACTIONS = {*LABEL_METHODS, "set_labels"}
+WECOM_RECEIPTS = {"wecom_added", "wecom_added_pending", "wecom_request_sent"}
 NOT_FOUND = {"not_found", "contact_request_not_found"}
 CONTACT_RELATIONS = ("friend", "non_contact", "unknown")
 ERROR_MESSAGES = {
@@ -49,6 +53,26 @@ def _opaque(value, limit=512):
     )
 
 
+def wecom_id(value):
+    return (
+        _opaque(value)
+        and value.endswith("@openim")
+        and value.count("@") == 1
+        and len(value) > len("@openim")
+    )
+
+
+def supports_wecom(client):
+    version = getattr(client, "native_version", None)
+    return version is None or version >= (4, 2, 0)
+
+
+def wecom_unsupported(action):
+    return result(
+        action, "unsupported_version", message="企微好友管理需要 Native v4.2.0 或更高版本。"
+    )
+
+
 def _text(value, limit):
     return " ".join(value.split())[:limit] if isinstance(value, str) else ""
 
@@ -67,17 +91,62 @@ def _safe_label(value):
     return None
 
 
+LABEL_KEYLESS = "v1:state:"
+LABEL_KEYED = "v1:key:"
+
+
+def _valid_label_ids(values):
+    return (
+        isinstance(values, list)
+        and all(_label_id(value) for value in values)
+        and len(set(values)) == len(values)
+    )
+
+
+def label_set_hash(label_ids, *, keyed):
+    return (LABEL_KEYED if keyed else LABEL_KEYLESS) + _hash(sorted(label_ids))
+
+
+def label_set_target(username):
+    return "v1:" + _hash(username)
+
+
+def legacy_label_target(username):
+    return _hash(username)
+
+
+def label_set_matches(row, username, label_ids):
+    if not _valid_label_ids(label_ids):
+        return False
+    if row["target"] == label_set_target(username):
+        return row["param_hash"] in {
+            label_set_hash(label_ids, keyed=True),
+            label_set_hash(label_ids, keyed=False),
+        }
+    if row["target"] == legacy_label_target(username):
+        data = {"username": username, "label_ids": label_ids}
+        return row["param_hash"] == hashlib.sha256(json.dumps(data).encode()).hexdigest()
+    return False
+
+
+def contact_label_ids(item):
+    labels = item.get("labels")
+    if isinstance(labels, list) and all(isinstance(label, dict) for label in labels):
+        ids = [label.get("id") for label in labels]
+        if _valid_label_ids(ids):
+            return ids
+    return None
+
+
 def label_edit(action, *, username="", label_ids=None, label_id=None, name=""):
     if action == "set_labels":
         if (
             not _opaque(username)
             or username.endswith("@chatroom")
-            or not isinstance(label_ids, list)
-            or any(not _label_id(value) for value in label_ids)
-            or len(set(label_ids)) != len(label_ids)
+            or not _valid_label_ids(label_ids)
         ):
             raise ToolError("invalid_request")
-        return _hash(username), {"username": username, "label_ids": label_ids}
+        return label_set_target(username), {"username": username, "label_ids": label_ids}
     if action != "create_label" and not _label_id(label_id):
         raise ToolError("invalid_request")
     if action == "delete_label":
@@ -99,9 +168,6 @@ def label_edit(action, *, username="", label_ids=None, label_id=None, name=""):
 
 def label_receipt(row, payload):
     action = row["action"]
-    if action == "set_labels":
-        matches = _hash(payload.get("peerId")) == row["target"]
-        return matches, {}  # Contact sync supplies the new labels to future reads.
     if action == "delete_label":
         return _hash(payload.get("labelId")) == row["target"], {}
     label = _safe_label(payload.get("label"))
@@ -114,16 +180,23 @@ def label_receipt(row, payload):
     return _hash(identifier) == row["target"], fields
 
 
-async def contact_label_version(ctx, username):
+async def read_contact_for_labels(ctx, username):
+    if ctx.adapter.client.account_id != ctx.account:
+        raise ToolError("permission_denied")
     item = await ctx.adapter.client.contact(username)
-    version = item.get("privacyVersion")
     if (
         item.get("accountId", ctx.account) != ctx.account
         or item.get("username") != username
         or item.get("id") != username
         or item.get("deleted") is True
-        or not _opaque(version)
     ):
+        raise ToolError("not_available")
+    return item
+
+
+def contact_label_version(item):
+    version = item.get("privacyVersion")
+    if not _opaque(version):
         raise ToolError("not_available")
     return version
 
@@ -147,8 +220,21 @@ def _preview(item):
     return {key: value for key, value in fields.items() if value != ""}
 
 
-def _outcome(action, status, operation_id=None):
-    if status in ERROR_MESSAGES:
+def _outcome(action, status, operation_id=None, *, replay_card=False):
+    if status in WECOM_RECEIPTS:
+        added = status != "wecom_request_sent"
+        sync_pending = status == "wecom_added_pending"
+        message = "微信已确认添加企微好友。" if added else "好友申请已提交，等待对方接受。"
+        if sync_pending:
+            message += "联系人资料仍待同步。"
+        output = result(
+            action,
+            ("already_contact" if added else "already_submitted") if replay_card else "success",
+            message=message,
+            wecomOutcome="added" if added else "request_sent",
+            syncPending=sync_pending,
+        )
+    elif status in ERROR_MESSAGES:
         output = result(
             action,
             status if status in {"configuration_error", "failed"} else "invalid_request",
@@ -183,9 +269,20 @@ def friend_bindings():
     return None
 
 
+@dataclass(frozen=True)
+class RecipientReference:
+    native: str
+    target: str
+    expires_at: int
+    owner: tuple[str, str, int] | None = None
+
+
 class FriendRequests:
     def __init__(self, adapter):
+        from .contact_details import ContactDetails
+
         self.adapter = adapter
+        self.contact_details = ContactDetails(adapter)
         self._references = {}
         self._mutation_lock = asyncio.Lock()
 
@@ -193,7 +290,44 @@ class FriendRequests:
     def account(self):
         return self.adapter.native_config.account_id
 
-    async def search(self, ctx, query):
+    def reference_owner(self, ctx):
+        return ctx.account, ctx.sender, self.adapter.contact_cards.generation
+
+    async def check_wecom_source(self, ctx, group_id, peer_id):
+        adapter = self.adapter
+        allowed = adapter.native_config.allowed_groups
+        if allowed and group_id not in allowed:
+            raise ToolError("permission_denied", "wecom_group_not_allowed")
+        group = await adapter.client.group(group_id)
+        if (
+            group.get("accountId", ctx.account) != ctx.account
+            or group.get("id") != group_id
+            or group.get("roomId") != group_id
+            or group.get("deleted") is True
+            or group.get("isInGroup") is not True
+        ):
+            raise ToolError("permission_denied", "wecom_group_not_verified")
+        context(ctx.event, friends=True)
+        lookup = await adapter.client.group_member(group_id, peer_id)
+        member = lookup.get("member")
+        if (
+            lookup.get("accountId", ctx.account) != ctx.account
+            or lookup.get("groupId") != group_id
+            or lookup.get("username") != peer_id
+            or lookup.get("state") != "present"
+            or not isinstance(member, dict)
+            or member.get("accountId", ctx.account) != ctx.account
+            or member.get("groupId", group_id) != group_id
+            or member.get("threadId", group_id) != group_id
+            or member.get("id") != peer_id
+            or member.get("username") != peer_id
+            or member.get("deleted") is True
+        ):
+            raise ToolError("permission_denied", "wecom_group_member_not_verified")
+
+    async def search(self, ctx, query, group_id=""):
+        action = "search_contact"
+        client = self.adapter.client
         if (
             not isinstance(query, str)
             or not query.strip()
@@ -202,10 +336,44 @@ class FriendRequests:
         ):
             raise ToolError("invalid_request")
         query = query.strip()
+        wecom = wecom_id(query)
+        if group_id != "" and (
+            not wecom
+            or not _opaque(group_id)
+            or not group_id.endswith("@chatroom")
+            or group_id.count("@") != 1
+            or group_id == "@chatroom"
+        ):
+            raise ToolError("invalid_request")
+        if wecom and not supports_wecom(client):
+            return wecom_unsupported(action)
+        owner = self.reference_owner(ctx)
+        if group_id:
+            if getattr(client, "native_version", None) is None:
+                return result(
+                    action, "not_available", message="无法确认 Native 支持企微群来源查询。"
+                )
+            await self.check_wecom_source(ctx, group_id, query)
+            context(ctx.event, friends=True)
+            if owner != self.reference_owner(ctx):
+                raise ToolError("permission_denied", "login_generation_changed")
+            allowed = self.adapter.native_config.allowed_groups
+            if allowed and group_id not in allowed:
+                raise ToolError("permission_denied", "wecom_group_not_allowed")
         try:
-            item = await self.adapter.client.search_contact(query)
+            item = await client.search_contact(query, group_id=group_id)
         except NativeAPIError as error:
-            if error.status == 404 or error.code == "contact_discovery_rejected":
+            wecom_errors = {
+                "wecom_context_required": "请提供该企微联系人所在的已确认微信群作为来源。",
+                "wecom_contact_required": "请核对是否为以 @openim 结尾的企微联系人 ID。",
+            }
+            if error.code in wecom_errors:
+                return result(
+                    action, "invalid_request", reason=error.code, message=wecom_errors[error.code]
+                )
+            if (error.status == 404 and error.code != "account_not_found") or (
+                error.code == "contact_discovery_rejected"
+            ):
                 return result(
                     "search_contact",
                     "success",
@@ -213,24 +381,42 @@ class FriendRequests:
                     message="未找到可添加的微信用户，请核对微信号。",
                 )
             raise
-        if item.get("accountId", ctx.account) != ctx.account:
+        context(ctx.event, friends=True)
+        if item.get("accountId", ctx.account) != ctx.account or (
+            wecom and owner != self.reference_owner(ctx)
+        ):
             raise ToolError("permission_denied")
-        name = _text(item.get("displayName"), 80)
-        if not name:
-            return result("search_contact", "success", found=False, message="未找到微信用户。")
-        fields = {"found": True, "displayName": name, "isContact": bool(item.get("contactId"))}
+        contact_id = item.get("contactId")
+        if (item.get("source") == "wecom") != wecom or (
+            wecom and contact_id is not None and contact_id != query
+        ):
+            raise NativeAPIError(502)
         ref, expiry = item.get("recipientRef"), item.get("expiresAt")
+        name = item.get("displayName")
+        if wecom and isinstance(name, str) and isinstance(ref, str) and ref and ref in name:
+            name = query
+        name = _text(name, 80)
+        if not name:
+            return result(action, "success", found=False, message="未找到微信用户。")
+        fields = {"found": True, "displayName": name, "isContact": bool(contact_id)}
         now = time.time()
         if fields["isContact"]:
             message = "已是好友。"
         elif _opaque(ref, 8192) and type(expiry) is int and expiry > now:
             self._references = {
-                key: value for key, value in self._references.items() if value[0] > now
+                key: value for key, value in self._references.items() if value.expires_at > now
             }
             if len(self._references) >= 128:
                 self._references.pop(next(iter(self._references)))
-            self._references[ref] = (expiry, _hash(query.casefold()))
-            fields.update(recipientRef=ref, expiresAt=expiry)
+            if wecom:
+                handle = "wecom-" + secrets.token_urlsafe(24)
+                expiry = min(expiry, int(now) + 600)
+                saved = RecipientReference(ref, _hash("wecom-contact", query), expiry, owner)
+            else:
+                handle = ref
+                saved = RecipientReference(ref, _hash(query.casefold()), expiry)
+            self._references[handle] = saved
+            fields.update(recipientRef=handle, expiresAt=expiry)
             message = "找到可申请的微信用户。"
         else:
             message = "找到微信用户，当前无法发送好友申请。"
@@ -269,7 +455,7 @@ class FriendRequests:
             ):
                 raise NativeAPIError(502)
             item = {"username": username, "relation": actual}
-            for key in ("displayName", "alias"):
+            for key in ("displayName", "alias", "remark"):
                 if value := _text(row.get(key), 80):
                     item[key] = value
             labels = row.get("labels")
@@ -410,28 +596,51 @@ class FriendRequests:
             source = cards.locate(ctx, message_id)
             generation = cards.generation
             first = await cards.load(ctx, source, add=True)
-            if first["cardKind"] != "personal" or relationship(first) == "self":
+            kind, username = first["cardKind"], first.get("username")
+            wecom = kind == "wecom"
+            if (
+                kind not in {"personal", "wecom"}
+                or (wecom and username not in (None, "") and not wecom_id(username))
+                or relationship(first) == "self"
+                or username == adapter.bot_self_id
+            ):
                 return result(ADD_FROM_CARD, "card_not_actionable")
             if relationship(first) == "friend":
                 return result(ADD_FROM_CARD, "already_contact")
+            if wecom and not supports_wecom(adapter.client):
+                return wecom_unsupported(ADD_FROM_CARD)
+            if wecom and wecom_id(username):
+                try:
+                    contact = await self.contact_details.load(ctx, username)
+                except NativeAPIError as error:
+                    if error.status != 404 or error.code == "account_not_found":
+                        raise
+                else:
+                    if contact.get("relation") == "friend":
+                        return result(ADD_FROM_CARD, "already_contact")
             await admin.open()
             fresh = await cards.load(ctx, source, add=True)
-            if cards.generation != generation:
+            if (
+                cards.generation != generation
+                or fresh["cardKind"] != kind
+                or fresh.get("username") != username
+            ):
                 raise ToolError("card_not_found")
-            if fresh["cardKind"] != "personal" or relationship(fresh) == "self":
+            if relationship(fresh) == "self":
                 return result(ADD_FROM_CARD, "card_not_actionable")
             if relationship(fresh) == "friend":
                 return result(ADD_FROM_CARD, "already_contact")
-            username = fresh.get("username")
-            if first.get("username") != username:
-                raise ToolError("card_not_found")
-            target = (
-                _hash(username.casefold())
-                if isinstance(username, str)
+            peer_hash = _hash("wecom-contact", username) if wecom and wecom_id(username) else None
+            if peer_hash:
+                target = peer_hash
+            elif (
+                isinstance(username, str)
                 and username.startswith("wxid_")
                 and SHAREABLE_ID.fullmatch(username)
-                else _hash("card-message", ctx.account, source.message_id)
-            )
+            ):
+                target = _hash(username.casefold())
+            else:
+                target = _hash("card-message", ctx.account, source.message_id)
             outcome = await self._mutate(
                 ctx,
                 "send_request",
@@ -440,7 +649,13 @@ class FriendRequests:
                 message,
                 "",
                 card_target=target,
+                wecom=wecom,
+                peer_hash=peer_hash,
             )
+        if outcome.get("wecomOutcome"):
+            if outcome["status"] == "success" and outcome["wecomOutcome"] == "request_sent":
+                outcome["status"] = "submitted"
+            return {**outcome, "action": ADD_FROM_CARD}
         status = {
             "success": "submitted",
             "pending": "needs_review",
@@ -454,7 +669,17 @@ class FriendRequests:
         )
 
     async def _mutate(
-        self, ctx, action, admin, recipient_ref, message, request_id, *, card_target=None
+        self,
+        ctx,
+        action,
+        admin,
+        recipient_ref,
+        message,
+        request_id,
+        *,
+        card_target=None,
+        wecom=False,
+        peer_hash=None,
     ):
         store = self.adapter.state
         sending = action == "send_request"
@@ -467,10 +692,15 @@ class FriendRequests:
             ):
                 raise ToolError("invalid_request")
             if card_target is None:
-                expiry, target = self._references.get(recipient_ref, (0, None))
-                if expiry <= time.time():
+                selected = self._references.get(recipient_ref)
+                if selected is None or selected.expires_at <= time.time():
                     self._references.pop(recipient_ref, None)
                     return _outcome(action, "stale_recipient_reference")
+                if selected.owner is not None and selected.owner != self.reference_owner(ctx):
+                    return _outcome(action, "stale_recipient_reference")
+                recipient_ref, target = selected.native, selected.target
+                if selected.owner is not None:
+                    wecom, peer_hash = True, target
             else:
                 target = card_target
             revision = _hash(ctx.message_id)
@@ -488,6 +718,13 @@ class FriendRequests:
             "rate_limited",
         }
         if existing and existing["status"] not in retryable:
+            if existing["status"] in WECOM_RECEIPTS:
+                return _outcome(
+                    action,
+                    existing["status"],
+                    existing["operation_id"],
+                    replay_card=card_target is not None,
+                )
             if existing["status"] == "contact" or (sending and existing["status"] == "submitted"):
                 if card_target is not None:
                     status = (
@@ -498,7 +735,13 @@ class FriendRequests:
                     return _outcome(action, status, existing["operation_id"])
                 return _outcome(action, existing["status"], existing["operation_id"])
             return await self.inspect(
-                admin, action, existing["key"], existing["operation_id"], request_id
+                admin,
+                action,
+                existing["key"],
+                existing["operation_id"],
+                request_id,
+                wecom=wecom,
+                peer_hash=peer_hash,
             )
         if card_target is not None and not _opaque(recipient_ref, 8192):
             return _outcome(action, "stale_recipient_reference")
@@ -514,6 +757,8 @@ class FriendRequests:
             if not _incoming(item) or not _opaque(version := item.get("version")):
                 return _outcome(action, "contact_request_not_actionable")
             revision = _hash(version)
+            if wecom_id(peer_id := item.get("peerId")):
+                peer_hash = _hash("wecom-contact", peer_id)
         if existing and existing["revision_hash"] == revision:
             return _outcome(action, existing["status"], existing["operation_id"])
         context(ctx.event, friends=True)
@@ -541,9 +786,31 @@ class FriendRequests:
                 store.finish_friend_operation(key, status)
                 return _outcome(action, status)
             op = None
-        return await self.inspect(admin, action, key, None, request_id, op, refresh=True)
+        return await self.inspect(
+            admin,
+            action,
+            key,
+            None,
+            request_id,
+            op,
+            refresh=True,
+            wecom=wecom,
+            peer_hash=peer_hash,
+        )
 
-    async def inspect(self, admin, action, key, op_id, request_id, op=None, *, refresh=False):
+    async def inspect(
+        self,
+        admin,
+        action,
+        key,
+        op_id,
+        request_id,
+        op=None,
+        *,
+        refresh=False,
+        wecom=False,
+        peer_hash=None,
+    ):
         store = self.adapter.state
         status = "needs_review"
         try:
@@ -571,11 +838,44 @@ class FriendRequests:
                 raise NativeAPIError(502)
             op_id = new_id
             state, remote = op.get("state"), payload.get("remoteOutcome")
+            peer = payload.get("peerId")
+            if (
+                request_id
+                and state == "succeeded"
+                and (peer_hash or wecom_id(peer))
+                and (
+                    payload.get("requestId") != request_id
+                    or not wecom_id(peer)
+                    or (peer_hash and _hash("wecom-contact", peer) != peer_hash)
+                )
+            ):
+                raise NativeAPIError(502)
             if state in {"queued", "running", "projecting", "submitting", "received"}:
                 store.finish_friend_operation(key, "pending", op_id)
                 if refresh:
-                    return await self.inspect(admin, action, key, op_id, request_id)
+                    return await self.inspect(
+                        admin, action, key, op_id, request_id, wecom=wecom, peer_hash=peer_hash
+                    )
                 status = "pending"
+            elif (
+                state == "succeeded"
+                and remote == "accepted"
+                and (wecom or (request_id and "wecomOutcome" in payload))
+            ):
+                if (
+                    not wecom_id(peer)
+                    or (peer_hash and _hash("wecom-contact", peer) != peer_hash)
+                    or (request_id and payload.get("requestId") != request_id)
+                ):
+                    raise NativeAPIError(502)
+                if payload.get("wecomOutcome") == "added":
+                    status = (
+                        "wecom_added"
+                        if payload.get("profileProjection") == "complete"
+                        else "wecom_added_pending"
+                    )
+                elif payload.get("wecomOutcome") == "request_sent":
+                    status = "wecom_request_sent"
             elif state == "succeeded" and remote == "accepted":
                 status = (
                     "contact"
@@ -662,9 +962,11 @@ async def run_friend(event, action, **params):
         ctx = context(event, friends=True)
         service = ctx.adapter.friend_requests
         if action == "search_contact":
-            output = await service.search(ctx, params["query"])
+            output = await service.search(ctx, **params)
         elif action == "list_contacts":
             output = await service.list_contacts(**params)
+        elif action == "get_contact_details":
+            output = await service.contact_details.read(ctx, **params)
         elif action == "list_contact_labels":
             output = await service.list_labels(params["refresh"])
         elif action == "list_requests":

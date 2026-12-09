@@ -9,6 +9,7 @@ from test_history_tools import tool_event
 TOOLS = {
     "wechat_search_messages": {"query", "limit", "cursor"},
     "wechat_get_recent_messages": {"limit", "cursor"},
+    "wechat_read_article": {"message_id"},
     "wechat_get_group_info": set(),
     "wechat_list_group_members": {"query", "limit", "cursor"},
     "wechat_search_groups": {"search", "cursor"},
@@ -25,17 +26,19 @@ TOOLS = {
     "wechat_group_note_stats": {"title"},
     "wechat_find_stickers": {"query", "limit"},
     "wechat_send_sticker": {"selection_id"},
-    "wechat_search_contact": {"query"},
+    "wechat_search_contact": {"query", "group_id"},
     "wechat_list_contacts": {"search", "relation", "cursor"},
+    "wechat_get_contact_details": {"username", "include_profile", "refresh"},
     "wechat_list_contact_labels": {"refresh"},
     "wechat_manage_contact_label": {"action", "name", "label_id"},
-    "wechat_set_contact_labels": {"username", "label_ids"},
+    "wechat_set_contact_labels": {"username", "label_ids", "retry_unconfirmed"},
     "wechat_send_friend_request": {"recipient_ref", "message"},
     "wechat_list_friend_requests": {"search"},
     "wechat_accept_friend_request": {"request_id"},
     "wechat_read_contact_card": {"message_id"},
     "wechat_send_contact_card": {"contact_id"},
     "wechat_add_friend_from_card": {"message_id", "message"},
+    "wechat_send_music_card": {"url", "title", "singer"},
 }
 
 
@@ -66,6 +69,7 @@ def test_real_astrbot_registry_exposes_scoped_tools():
     "name,params",
     [
         ("wechat_get_recent_messages", {}),
+        ("wechat_read_article", {}),
         ("wechat_search_messages", {"query": "Docker"}),
         ("wechat_get_group_info", {}),
         ("wechat_list_group_members", {}),
@@ -76,6 +80,7 @@ def test_real_astrbot_registry_exposes_scoped_tools():
         ("wechat_publish_group_announcement", {"text": "new"}),
         ("wechat_clear_group_announcement", {}),
         ("wechat_list_contact_labels", {}),
+        ("wechat_get_contact_details", {"username": "wxid_person"}),
         ("wechat_manage_contact_label", {"action": "create", "name": "new"}),
         ("wechat_set_contact_labels", {"username": "wxid_person", "label_ids": [7]}),
         ("wechat_recall_own_message", {}),

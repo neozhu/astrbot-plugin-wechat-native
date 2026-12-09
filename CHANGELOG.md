@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.9 — 2026-12-09
+
+- Recover uncertain contact label updates on Native v4.2.0 by checking the operation receipt or reading back the contact's saved labels. Native v4.1.x continues to use the original idempotency key.
+- Read Official Account articles from quoted cards or messages in the current chat's history. Return a limited amount of text for summaries and questions.
+- Extend administrator friend tools to WeCom contacts. Use eligible shared cards or a verified group member as the source for a friend request, and support accepting incoming WeCom requests.
+- Let administrators read a contact's saved relationship, remark, labels, and profile details, or explicitly refresh that contact.
+- Read song and music-video card details. Send a song card when the user provides a title and song page link in the same message.
+
+The new article, WeCom, and music-send features require Native v4.2.0. Verification with a live WeChat account is pending. [Native v4.2.0 adaptation](docs/SPEC-native-v4.2.0-adaptation.md)
+
 ## 0.4.8 — 2026-12-08
 
 - Add contact label management for Native v4.1.0. In administrator private chats, list and refresh labels, create, rename or delete a label, and replace a contact's labels using its current version.

@@ -88,7 +88,7 @@ def link_card_text(raw: dict) -> str:
     link = raw.get("link")
     if (
         raw.get("type") != 49
-        or raw.get("appMessageType") not in (3, 4, 5)
+        or raw.get("appMessageType") not in (3, 4, 5, 76)
         or raw.get("recall") is not None
         or not isinstance(link, dict)
     ):
@@ -124,6 +124,11 @@ def link_card_text(raw: dict) -> str:
     lines = [f"[链接卡片] {title}" if title else "[链接卡片]"]
     if source:
         lines.append(f"来源：{source}")
+    music = link.get("music")
+    if raw.get("appMessageType") in (3, 76) and isinstance(music, dict):
+        for key, label in (("singer", "歌手"), ("album", "专辑")):
+            if isinstance(value := music.get(key), str) and (value := " ".join(value.split())):
+                lines.append(f"{label}：{value[:160]}")
     if url:
         lines.append(f"链接：{url}")
     if description:
@@ -277,6 +282,14 @@ def convert_message(
                 else ""
             )
             embedded_text = quote.get("embeddedText")
+            if quote.get("type") == 49 and quote.get("appMessageType") in (3, 76):
+                card_text = link_card_text(
+                    {
+                        "type": 49,
+                        "appMessageType": quote["appMessageType"],
+                        "link": quote.get("embeddedLink"),
+                    }
+                )
             fallback = embedded_text if isinstance(embedded_text, str) else ""
             if quote.get("type") in (42, 66, 67) and (
                 not fallback.startswith("[Shared contact]") or "<" in fallback or ">" in fallback

@@ -55,6 +55,7 @@ DEFAULT_CONFIG = {
     "enable_wechat_actions": False,
     "enable_friend_requests": False,
     "enable_contact_cards": True,
+    "enable_music_cards": False,
     "contact_card_context_ttl_seconds": 300,
     "wechat_action_admins": [],
     "admin_token_file": "/run/secrets/wechat-admin-token",
@@ -63,6 +64,11 @@ DEFAULT_CONFIG = {
 }
 
 CONFIG_METADATA = {
+    "enable_music_cards": {
+        "type": "bool",
+        "description": "启用微信音乐卡片发送",
+        "hint": "使用用户提供的歌曲页链接发送卡片，需要 Native v4.2.0 或更高版本。",
+    },
     "enable_contact_cards": {
         "type": "bool",
         "description": "启用微信名片工具",
@@ -281,6 +287,7 @@ class NativeConfig:
     enable_wechat_actions: bool = False
     enable_friend_requests: bool = False
     enable_contact_cards: bool = True
+    enable_music_cards: bool = False
     contact_card_context_ttl_seconds: int = 300
     wechat_action_admins: frozenset[str] = frozenset()
     admin_token_file: str = field(default="", repr=False)
@@ -333,6 +340,7 @@ class NativeConfig:
             "enable_wechat_actions",
             "enable_friend_requests",
             "enable_contact_cards",
+            "enable_music_cards",
         ):
             if key in data and not isinstance(data[key], bool):
                 raise ValueError(f"{key} 必须是布尔值")
@@ -373,6 +381,7 @@ class NativeConfig:
             enable_wechat_actions=data.get("enable_wechat_actions", False),
             enable_friend_requests=data.get("enable_friend_requests", False),
             enable_contact_cards=data.get("enable_contact_cards", True),
+            enable_music_cards=data.get("enable_music_cards", False),
             contact_card_context_ttl_seconds=data.get("contact_card_context_ttl_seconds", 300),
             admin_token_file=data.get("admin_token_file", ""),
             summary_max_messages=data.get("summary_max_messages", 200),

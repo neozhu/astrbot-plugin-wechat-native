@@ -55,6 +55,7 @@ from .friend_requests import FriendRequests
 from .gif_compress import fit_sticker_gif
 from .history_tools import HistoryTools
 from .loop_guard import LoopGuard
+from .music_tools import MusicCards
 from .native_client import (
     GroupMembersUnavailable,
     MediaError,
@@ -186,6 +187,7 @@ class WeChatNativeAdapter(Platform):
         self.actions = WeChatActions(self)
         self.friend_requests = FriendRequests(self)
         self.contact_cards = ContactCards(self)
+        self.music_cards = MusicCards(self)
         self.stickers = StickerService(self)
         self._terminate_lock = asyncio.Lock()
         self._last_time_warning = float("-inf")

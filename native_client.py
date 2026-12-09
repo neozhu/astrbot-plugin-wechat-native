@@ -56,7 +56,14 @@ _SAFE_CODES = {
     "session_superseded",
     "push_session_superseded",
     "not_found",
+    "message_not_found",
+    "article_link_required",
+    "article_response_too_large",
+    "article_unavailable",
+    "article_upstream_rejected",
     "contact_discovery_rejected",
+    "wecom_context_required",
+    "wecom_contact_required",
     "contact_request_not_found",
     "contact_request_not_actionable",
     "invalid_recipient_reference",
@@ -194,6 +201,10 @@ class NativeAPIError(Exception):
         self.status = status
         self.code = code if code in _SAFE_CODES else "request_failed"
         super().__init__(f"Native API HTTP {status}: {self.code}")
+
+
+class _OversizedJSON(NativeAPIError):
+    pass
 
 
 class MediaError(Exception):
@@ -911,6 +922,7 @@ class NativeClient:
         self.video_send_timeout = video_send_timeout
         self.video_max_bytes = video_max_mb * 1024 * 1024
         self.idle_timeout = idle_timeout
+        self.native_version: tuple[int, int, int] | None = None
         self._session: aiohttp.ClientSession | None = None
 
     async def __aenter__(self):
@@ -942,7 +954,7 @@ class NativeClient:
         async for part in response.content.iter_chunked(16384):
             data.extend(part)
             if len(data) > max_bytes:
-                raise NativeAPIError(502)
+                raise _OversizedJSON(502)
         try:
             value = json.loads(data)
             if not isinstance(value, dict):
@@ -1000,7 +1012,18 @@ class NativeClient:
         return await self._request("GET", "/accounts")
 
     async def status(self):
-        return await self._request("GET", "/status")
+        info = await self._request("GET", "/status")
+        identity = info.get("version")
+        version = identity.get("version") if isinstance(identity, dict) else identity
+        match = (
+            re.fullmatch(r"v?(\d{1,5})\.(\d{1,5})\.(\d{1,5})(?:[-+].+)?", version)
+            if isinstance(version, str)
+            else None
+        )
+        self.native_version = (
+            (int(match[1]), int(match[2]), int(match[3])) if match is not None else None
+        )
+        return info
 
     async def account(self):
         return await self._request("GET", self.prefix)
@@ -1111,6 +1134,16 @@ class NativeClient:
             max_json_bytes=_MAX_MESSAGE_JSON_BYTES,
         )
 
+    async def message_article(self, message_id: str):
+        try:
+            return await self._request(
+                "GET",
+                self.prefix + "/messages/" + quote(message_id, safe="") + "/article",
+                max_json_bytes=_MAX_MESSAGE_JSON_BYTES,
+            )
+        except _OversizedJSON:
+            raise NativeAPIError(502, "article_response_too_large") from None
+
     async def messages(self, thread: str, *, limit: int, cursor: str = "", query: str = ""):
         params = {"limit": str(limit)}
         if cursor:
@@ -1216,8 +1249,11 @@ class NativeClient:
             "GET", self.prefix + "/group-mutations/by-idempotency-key", params={"key": key}
         )
 
-    async def search_contact(self, query: str):
-        return await self._request("POST", self.prefix + "/search/contacts", json={"query": query})
+    async def search_contact(self, query: str, *, group_id: str = ""):
+        body = {"query": query}
+        if group_id:
+            body["groupId"] = group_id
+        return await self._request("POST", self.prefix + "/search/contacts", json=body)
 
     async def contacts(self, *, limit, relation, search="", cursor=""):
         params = {"limit": str(limit), "relation": relation}
@@ -1229,6 +1265,10 @@ class NativeClient:
 
     async def contact(self, username: str):
         return await self._request("GET", self.prefix + "/contacts/" + quote(username, safe=""))
+
+    async def refresh_contact(self, username: str):
+        path = self.prefix + "/contacts/" + quote(username, safe="") + "/refresh"
+        return await self._request("POST", path)
 
     async def contact_labels(self):
         return await self._request("GET", self.prefix + "/contact-labels")
@@ -1242,12 +1282,14 @@ class NativeClient:
             path += "/" + str(label_id)
         return await self._request(method, path, **({"json": {"name": name}} if name else {}))
 
-    async def set_contact_labels(self, username: str, label_ids: list[int], version: str, key: str):
+    async def set_contact_labels(
+        self, username: str, label_ids: list[int], version: str, key: str | None
+    ):
         return await self._request(
             "PATCH",
             self.prefix + "/contacts/" + quote(username, safe=""),
             json={"labelIds": label_ids, "expectedVersion": version},
-            headers={"Idempotency-Key": key},
+            **({"headers": {"Idempotency-Key": key}} if key is not None else {}),
         )
 
     async def contact_requests(self, *, cursor="", search=""):
@@ -2260,6 +2302,10 @@ class NativeClient:
         value = await self._submit_send(
             {"kind": "contact_card", "threadId": thread, "contactId": contact_id}, key
         )
+        return await self._await_send_receipt(thread, key, value)
+
+    async def send_music_card(self, thread: str, card: dict, key: str) -> dict:
+        value = await self._submit_send({**card, "kind": "music", "threadId": thread}, key)
         return await self._await_send_receipt(thread, key, value)
 
     async def send_pat(
