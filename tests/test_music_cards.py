@@ -1,6 +1,8 @@
 import json
 
 import pytest
+from astrbot.api.event import MessageChain
+from astrbot.api.message_components import Plain
 from astrbot.api.provider import ProviderRequest
 from astrbot.core.agent.tool import ToolSet
 from astrbot.core.provider.register import llm_tools
@@ -185,5 +187,89 @@ async def test_older_native_does_not_attempt_music_send(serve, tmp_path):
         await adapter.client.status()
         data = json.loads(await plugin.wechat_send_music_card(event, url=SONG_URL, title="晴天"))
         assert data["status"] == "unsupported_version" and "v4.2.0" in data["message"]
+    finally:
+        await adapter.terminate()
+
+
+def music_component(**fields):
+    from astrbot.api.message_components import Music
+
+    values = {
+        "_type": "163",
+        "url": SONG_URL,
+        "audio": "https://cdn.example/sunny.mp3",
+        "title": "晴天",
+        "content": "周杰伦",
+        "image": "https://cdn.example/sunny.jpg",
+    }
+    return Music(**{**values, **fields})
+
+
+async def test_music_component_in_reply_chain_sends_native_card(serve, tmp_path):
+    raw = message(body="点歌 晴天")
+    adapter, queue, _, posts = await make_adapter(serve, tmp_path, raw, enable_music_cards=True)
+    try:
+        await adapter.process_native_event(native_event(raw))
+        event = queue.get_nowait()
+        await event.send(MessageChain([music_component()]))
+        assert [payload for _, payload in posts] == [
+            {
+                "kind": "music",
+                "threadId": "peer",
+                "url": SONG_URL,
+                "title": "晴天",
+                "singer": "周杰伦",
+                "dataUrl": "https://cdn.example/sunny.mp3",
+                "coverUrl": "https://cdn.example/sunny.jpg",
+            }
+        ]
+    finally:
+        await adapter.terminate()
+
+
+async def test_music_component_leaves_out_unusable_optional_addresses(serve, tmp_path):
+    raw = message(body="点歌 晴天")
+    adapter, queue, _, posts = await make_adapter(serve, tmp_path, raw, enable_music_cards=True)
+    try:
+        await adapter.process_native_event(native_event(raw))
+        event = queue.get_nowait()
+        component = music_component(
+            url="", audio=SONG_URL, content="", image="http://10.0.0.1/cover.jpg"
+        )
+        await event.send(MessageChain([component]))
+        assert [payload for _, payload in posts] == [
+            {
+                "kind": "music",
+                "threadId": "peer",
+                "url": SONG_URL,
+                "title": "晴天",
+                "dataUrl": SONG_URL,
+            }
+        ]
+    finally:
+        await adapter.terminate()
+
+
+@pytest.mark.parametrize(
+    ("options", "fields", "error"),
+    [
+        ({}, {}, "未启用微信音乐卡片发送"),
+        ({"enable_music_cards": True}, {"title": " "}, "需要歌名"),
+        ({"enable_music_cards": True}, {"url": "ftp://x", "audio": ""}, "需要歌名"),
+    ],
+)
+async def test_music_component_rejects_whole_chain_before_sending(
+    serve, tmp_path, options, fields, error
+):
+    raw = message(body="点歌 晴天")
+    adapter, queue, _, posts = await make_adapter(serve, tmp_path, raw, **options)
+    try:
+        await adapter.process_native_event(native_event(raw))
+        event = queue.get_nowait()
+        chain = MessageChain([Plain("为你点播"), music_component(**fields)])
+        with pytest.raises(ValueError, match=error):
+            await event.send(chain)
+        assert posts == []
+        assert adapter.state.message_status(raw["id"]) == "failed"
     finally:
         await adapter.terminate()

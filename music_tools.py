@@ -1,6 +1,7 @@
 """Send music cards from links provided in the current chat."""
 
 import hashlib
+import ipaddress
 import json
 import re
 import unicodedata
@@ -48,6 +49,46 @@ def _song_url(value):
     if not valid:
         raise ToolError("invalid_request")
     return value
+
+
+def _optional_url(value, *, public=False):
+    """Return a usable card address, or None so an optional field is left out."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        value = _song_url(value)
+        url = urlsplit(value)
+    except (ToolError, ValueError):
+        return None
+    if url.fragment and public:
+        return None
+    if public:
+        try:
+            if not ipaddress.ip_address(url.hostname).is_global:
+                return None
+        except ValueError:
+            pass
+    return value
+
+
+def music_component_card(component):
+    """Build a Native `kind: music` body from an AstrBot Music component.
+
+    Lets other plugins, such as song-request plugins, send a music card by
+    putting a Music component in the reply chain.
+    """
+    url = _optional_url(component.url) or _optional_url(component.audio)
+    title = component.title.strip() if isinstance(component.title, str) else ""
+    if not url or not title:
+        raise ValueError("音乐卡片需要歌名和 http(s) 歌曲链接")
+    card = {"url": url, "title": title[:100]}
+    if isinstance(component.content, str) and component.content.strip():
+        card["singer"] = component.content.strip()[:80]
+    if data_url := _optional_url(component.audio):
+        card["dataUrl"] = data_url
+    if cover_url := _optional_url(component.image, public=True):
+        card["coverUrl"] = cover_url
+    return card
 
 
 def music_context(event):
