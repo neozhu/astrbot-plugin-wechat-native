@@ -39,7 +39,8 @@ TOOLS = {
     "wechat_send_contact_card": {"contact_id"},
     "wechat_add_friend_from_card": {"message_id", "message"},
     "wechat_send_music_card": {"url", "title", "singer"},
-    "wechat_publish_moment": {"text"},
+    "wechat_publish_moment": {"text", "include_quote"},
+    "wechat_delete_moment": {"moment_id"},
 }
 
 
@@ -62,6 +63,10 @@ def test_real_astrbot_registry_exposes_scoped_tools():
         assert signature.return_annotation is str
     label_ids = registered["wechat_set_contact_labels"].parameters["properties"]["label_ids"]
     assert label_ids["type"] == "array" and label_ids["items"] == {"type": "number"}
+    publish_schema = registered["wechat_publish_moment"].parameters
+    assert publish_schema["properties"]["include_quote"]["type"] == "boolean"
+    publish_params = inspect.signature(plugin.wechat_publish_moment).parameters
+    assert publish_params["include_quote"].default is False
     assert llm_tools.get_func("loop_breaker") is None
     assert llm_tools.get_func("wechat_exit_chat") is None
     assert llm_tools.get_func("publish_moment") is None

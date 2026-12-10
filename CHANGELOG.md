@@ -1,10 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.4.11 — 2026-12-10
 
-- Add AstrBot command descriptions for `/发朋友圈` and `/删朋友圈`.
-- Rename the scheduled Moments tool to `wechat_publish_moment`. Update existing task prompts and persona tool selections that use the previous name.
+- Replace the `/发朋友圈` and `/删朋友圈` commands with natural-language requests in administrator private chats. The agent composes the post when asked and replies based on the Native receipt.
+- Use `wechat_publish_moment` for both private chats and authorized scheduled jobs. Update task prompts and persona tool selections that use the previous name. Enable `wechat_delete_moment` for deletion in a private chat.
+- Share verified quoted web links and Official Account articles as clickable Moments cards on Native v4.4.0 or later, with an optional caption.
 - Report when the running Native client needs an AstrBot restart before it can publish or delete Moments.
+
+Text publishing and deletion require Native v4.3.0 or later. Clickable cards require Native v4.4.0 or later. Verification used mock Native HTTP/SSE and the v4.4.0 OpenAPI schema. Live WeChat verification is pending. [Moments usage](docs/features.md#发布和删除朋友圈native-v430) · [Native v4.4.0 compatibility](docs/agent-wechat-v4.4.0-compatibility.md)
 
 ## 0.4.10 — 2026-12-10
 

@@ -84,6 +84,22 @@ def session_target(value: str, account: str) -> str:
     return thread
 
 
+def link_card_url(value: object) -> str | None:
+    if (
+        not isinstance(value, str)
+        or not 0 < len(value) <= 8192
+        or any(c.isspace() or ord(c) < 32 for c in value)
+    ):
+        return None
+    try:
+        parsed = urlsplit(value)
+        if parsed.scheme in ("http", "https") and parsed.hostname and "@" not in parsed.netloc:
+            return value
+    except ValueError:
+        pass
+    return None
+
+
 def link_card_text(raw: dict) -> str:
     link = raw.get("link")
     if (
@@ -101,24 +117,7 @@ def link_card_text(raw: dict) -> str:
     title = field("title", 16384)
     description = field("description", 16384)
     source = field("sourceName", 1024)
-    url = link.get("url")
-    if (
-        isinstance(url, str)
-        and 0 < len(url) <= 8192
-        and not any(c.isspace() or ord(c) < 32 for c in url)
-    ):
-        try:
-            parsed = urlsplit(url)
-            if (
-                parsed.scheme not in ("http", "https")
-                or not parsed.hostname
-                or "@" in parsed.netloc
-            ):
-                url = None
-        except ValueError:
-            url = None
-    else:
-        url = None
+    url = link_card_url(link.get("url"))
     if not (title or description or url):
         return ""
     lines = [f"[链接卡片] {title}" if title else "[链接卡片]"]

@@ -1,27 +1,37 @@
-"""Administrator commands and scheduled publication of WeChat Moments."""
+"""WeChat Moments tools for administrators and authorized scheduled jobs."""
 
 import asyncio
 import hashlib
 import json
 import re
 import time
+import unicodedata
+from urllib.parse import urlsplit
 
-from .event import link_card_text
+from .event import link_card_text, link_card_url
 from .native_client import NativeAPIError
-from .tool_support import ToolError, context, encode, result, scheduled_moment_context
+from .tool_support import (
+    ToolError,
+    context,
+    encode,
+    is_native_event,
+    result,
+    scheduled_moment_context,
+)
 
 POST_MOMENT = "post_moment"
 DELETE_MOMENT = "delete_moment"
 # Keep the action name recorded in existing journals.
 SCHEDULED_MOMENT_ACTION = "publish_moment"
 PUBLISH_MOMENT_TOOL = "wechat_publish_moment"
+DELETE_MOMENT_TOOL = "wechat_delete_moment"
+MOMENT_TOOLS = {PUBLISH_MOMENT_TOOL, DELETE_MOMENT_TOOL}
 POST_ACTIONS = {POST_MOMENT, SCHEDULED_MOMENT_ACTION}
 MOMENT_ACTIONS = POST_ACTIONS | {DELETE_MOMENT}
-REVIEW = "朋友圈操作结果暂未确认，请勿重复提交。"
-FAILED = "朋友圈操作失败。"
+NATIVE_CARD_VERSION = (4, 4, 0)
 RESTART_REQUIRED = "当前机器人仍在使用旧版 Native 客户端，请重启 AstrBot 后再试。"
 SOURCE_UNAVAILABLE = "引用内容不可用。请引用当前私聊中的文字或链接卡片。"
-PUBLISH_USAGE = "用法：/发朋友圈 正文，或引用文字或链接卡片后发送 /发朋友圈。"
+CARD_UNAVAILABLE = "引用卡片缺少有效的标题或链接，请重新分享卡片后再试。"
 
 
 def _moment_id(value):
@@ -33,17 +43,51 @@ def _moment_id(value):
 
 
 def _admin_context(event):
+    if not is_native_event(event):
+        raise ToolError("permission_denied")
     ctx = context(event, account_admin=True, send=True)
     if ctx.thread.endswith("@im.chatroom"):
         raise ToolError("permission_denied")
     return ctx
 
 
-async def _quoted_text(ctx, raw):
+def available_moment_tools(event):
+    if is_native_event(event):
+        _admin_context(event)
+        return MOMENT_TOOLS
+    scheduled_moment_context(event)
+    return {PUBLISH_MOMENT_TOOL}
+
+
+async def _current_source(ctx, raw):
+    current = await ctx.adapter.client.message(ctx.message_id)
+    if (
+        current.get("recall") is not None
+        or current.get("deleted") is True
+        or any(
+            current.get(key) != raw.get(key)
+            for key in (
+                "id",
+                "accountId",
+                "threadId",
+                "serverId",
+                "senderId",
+                "direction",
+                "type",
+                "appMessageType",
+            )
+        )
+    ):
+        raise ToolError("permission_denied")
+    return current
+
+
+async def _quoted_message(ctx, raw):
     reference = raw.get("quote")
     if not isinstance(reference, dict):
         raise ToolError("invalid_request", "moment_quote")
     server_id, sender = reference.get("serverId"), reference.get("senderId")
+    app_type = reference.get("appMessageType")
     store, client = ctx.adapter.state, ctx.adapter.client
 
     def matches(item):
@@ -54,6 +98,7 @@ async def _quoted_text(ctx, raw):
             and item.get("serverId") == server_id
             and item.get("senderId") == sender
             and item.get("type") == reference.get("type")
+            and (app_type is None or item.get("appMessageType") == app_type)
             and item.get("recall") is None
             and item.get("deleted") is not True
         )
@@ -84,38 +129,18 @@ async def _quoted_text(ctx, raw):
         ):
             raise ToolError("invalid_request", "moment_quote")
         original = await client.message(message_id)
-        current = await client.message(ctx.message_id)
+        current = await _current_source(ctx, raw)
     except NativeAPIError:
         raise ToolError("invalid_request", "moment_quote") from None
-    text = (
-        original.get("body")
-        if original.get("type") == 1
-        else link_card_text(original).removeprefix("[链接卡片]")
-    )
     if (
         not matches(original)
         or original.get("id") != message_id
         or current.get("quote") != reference
-        or current.get("recall") is not None
-        or current.get("deleted") is True
-        or any(
-            current.get(key) != raw.get(key)
-            for key in (
-                "id",
-                "accountId",
-                "threadId",
-                "serverId",
-                "senderId",
-                "type",
-                "appMessageType",
-            )
-        )
         or store.is_recalled(ctx.thread, server_id)
-        or not isinstance(text, str)
-        or not text.strip()
+        or ctx.event.get_extra("wechat_native_quote_invalidated")
     ):
         raise ToolError("invalid_request", "moment_quote")
-    return text.strip()
+    return original
 
 
 def _post_state(job, account, operation_id=None):
@@ -174,31 +199,74 @@ async def _post_receipt(adapter, row, status, operation_id, moment_id):
     return status, operation_id, moment_id
 
 
-def _post_reply(status, operation_id, moment_id):
-    if status == "pending":
-        return f"朋友圈发布处理中，Native 作业 ID：{operation_id}。请勿重复提交。"
-    if status == "success":
-        return f"朋友圈已发布，ID：{moment_id}。" if moment_id else "朋友圈已发布。"
-    return FAILED if status == "failed" else REVIEW
+def _post_result(status, operation_id, moment_id):
+    fields = {}
+    if operation_id:
+        fields["operationId"] = operation_id
+    if moment_id:
+        fields["momentId"] = moment_id
+    return encode(result(PUBLISH_MOMENT_TOOL, status, **fields))
 
 
-def _public_post(text):
-    return {"content": {"kind": "text", "text": text}, "visibility": {"kind": "everyone"}}
+def _public_post(content):
+    return {"content": content, "visibility": {"kind": "everyone"}}
 
 
-async def _post_body(ctx, argument):
-    parts = argument.split(maxsplit=1)
-    if parts and parts[0] == "仅自己":
-        raise ToolError("invalid_request", "moment_private_visibility")
-    if parts and parts[0] == "公开":
-        argument = parts[1] if len(parts) > 1 else ""
+def _card_field(value, limit):
+    if not isinstance(value, str) or any(
+        unicodedata.category(char) in ("Cc", "Cs") and char not in "\t\n\r" for char in value
+    ):
+        return ""
+    value = value.strip()
+    return value if len(value.encode("utf-8")) <= limit else ""
+
+
+def _native_card_post(original, text):
+    card = original.get("link")
+    if not isinstance(card, dict):
+        raise ToolError("invalid_request", "moment_card")
+    title = _card_field(card.get("title"), 4096)
+    url = _card_field(link_card_url(card.get("url")), 4096)
+    if not title or not url.startswith(("http://", "https://")):
+        raise ToolError("invalid_request", "moment_card")
+    parsed = urlsplit(url)
+    article = parsed.hostname == "mp.weixin.qq.com" and (
+        parsed.path in ("/s", "/mp/appmsg/show") or parsed.path.startswith("/s/")
+    )
+    content = {"kind": "article" if article else "link", "title": title, "url": url, "text": text}
+    if article and (account := _card_field(card.get("sourceName"), 256)):
+        content["accountName"] = account
+    return _public_post(content)
+
+
+async def _chat_post_body(ctx, text, include_quote):
     raw = ctx.event.message_obj.raw_message
     if raw.get("type") == 49 and raw.get("appMessageType") == 57:
-        original = await _quoted_text(ctx, raw)
-        argument = "\n\n".join(part for part in (argument, original) if part)
-    if not argument:
-        raise ToolError("invalid_request", "moment_post_usage")
-    return _public_post(argument)
+        original = await _quoted_message(ctx, raw)
+        version = ctx.adapter.client.native_version
+        if (
+            include_quote
+            and version is not None
+            and version >= NATIVE_CARD_VERSION
+            and original.get("type") == 49
+            and original.get("appMessageType") in (4, 5)
+        ):
+            return _native_card_post(original, text)
+        source_text = (
+            original.get("body")
+            if original.get("type") == 1
+            else link_card_text(original).removeprefix("[链接卡片]")
+        )
+        if not isinstance(source_text, str) or not source_text.strip():
+            raise ToolError("invalid_request", "moment_quote")
+        if include_quote:
+            source_text = source_text.strip()
+            text = f"{text}\n\n{source_text}" if text else source_text
+    else:
+        if include_quote:
+            raise ToolError("invalid_request", "moment_quote")
+        await _current_source(ctx, raw)
+    return _public_post({"kind": "text", "text": text})
 
 
 def _digest(value):
@@ -251,15 +319,25 @@ async def _existing_receipt(adapter, row):
     return row["status"], None, None
 
 
-async def publish_scheduled_moment(event, text):
+async def publish_moment(event, text, include_quote):
+    if is_native_event(event):
+        return await _run_chat_moment(event, POST_MOMENT, text, include_quote=include_quote)
+    return await _publish_scheduled_moment(event, text, include_quote)
+
+
+async def delete_moment(event, moment_id):
+    return await _run_chat_moment(event, DELETE_MOMENT, moment_id)
+
+
+async def _publish_scheduled_moment(event, text, include_quote):
     from .adapter import track_send_task
 
     try:
         ctx, job_id = scheduled_moment_context(event)
         adapter = ctx.adapter
-        if not isinstance(text, str) or not text.strip():
+        if include_quote is not False or not isinstance(text, str) or not text.strip():
             raise ToolError("invalid_request")
-        body = _public_post(text.strip())
+        body = _public_post({"kind": "text", "text": text.strip()})
         async with track_send_task(adapter), adapter.loop_guard.gate(ctx.thread):
             async with adapter._send_lock:
                 client = adapter.client
@@ -304,79 +382,76 @@ async def publish_scheduled_moment(event, text):
                     receipt = await _submit(ctx, SCHEDULED_MOMENT_ACTION, body, key=key)
                 event.set_extra("wechat_native_scheduled_moment_key", key)
             status, operation_id, moment_id = await _post_receipt(adapter, row, *receipt)
-        fields = {}
-        if operation_id:
-            fields["operationId"] = operation_id
-        if moment_id:
-            fields["momentId"] = moment_id
-        return encode(result(PUBLISH_MOMENT_TOOL, status, **fields))
+        return _post_result(status, operation_id, moment_id)
     except ToolError as error:
         return encode(result(PUBLISH_MOMENT_TOOL, error.status))
     except NativeAPIError:
         return encode(result(PUBLISH_MOMENT_TOOL, "not_available"))
 
 
-async def run_moment_command(event, action):
+async def _run_chat_moment(event, action, argument, *, include_quote=False):
     from .adapter import track_send_task
 
+    post = action == POST_MOMENT
+    tool = PUBLISH_MOMENT_TOOL if post else DELETE_MOMENT_TOOL
     try:
         ctx = _admin_context(event)
         adapter = ctx.adapter
         client, store = adapter.client, adapter.state
         version = client.native_version
         if version is not None and version < (4, 3, 0):
-            return "朋友圈发布和删除需要 Native v4.3.0 或更高版本。"
-        post = action == POST_MOMENT
-        command = "发朋友圈" if post else "删朋友圈"
-        parts = event.get_message_str().split(maxsplit=1)
-        if not parts or parts[0].removeprefix("/") != command:
+            return encode(result(tool, "not_available", reason="native_version"))
+        if post:
+            if not isinstance(argument, str) or type(include_quote) is not bool:
+                raise ToolError("invalid_request")
+            argument = argument.strip()
+            if not argument and not include_quote:
+                raise ToolError("invalid_request")
+        elif not _moment_id(argument):
             raise ToolError("invalid_request")
-        argument = parts[1].strip() if len(parts) > 1 else ""
-        if not post and not _moment_id(argument):
-            return "用法：/删朋友圈 <朋友圈 ID>。"
         async with track_send_task(adapter), adapter.loop_guard.gate(ctx.thread):
             async with adapter._send_lock:
-                _admin_context(event)
+                if _admin_context(event) != ctx:
+                    raise ToolError("permission_denied")
                 supported = (
                     _can_post(client) if post else callable(getattr(client, "delete_moment", None))
                 )
                 if not supported:
-                    return RESTART_REQUIRED
+                    return encode(result(tool, "not_available", message=RESTART_REQUIRED))
                 row = store.action_intent(ctx.account, ctx.thread, ctx.message_id)
+                raw = event.message_obj.raw_message
                 if row:
                     if row["action"] != action or row["own_sender"] != adapter.bot_self_id:
-                        return REVIEW
-                    status, operation_id, moment_id = row["status"], row["operation_id"], None
-                    if post and operation_id:
-                        status, operation_id, moment_id = await _existing_receipt(adapter, row)
+                        return encode(result(tool, "needs_review"))
+                    if not post and row["param_hash"] != _digest({"id": argument}):
+                        return encode(result(tool, "needs_review"))
+                    receipt = await _existing_receipt(adapter, row)
                 else:
-                    body = await _post_body(ctx, argument) if post else {"id": argument}
-                    _admin_context(event)
+                    if post:
+                        body = await _chat_post_body(ctx, argument, include_quote)
+                    else:
+                        await _current_source(ctx, raw)
+                        body = {"id": argument}
+                    if _admin_context(event) != ctx:
+                        raise ToolError("permission_denied")
                     identity = [ctx.account, ctx.thread, ctx.message_id, action, _digest(body)]
                     key = "astrbot-moment-" + _digest(identity)
-                    status, operation_id, moment_id = await _submit(
-                        ctx,
-                        action,
-                        body,
-                        key=key,
-                        server_id=event.message_obj.raw_message.get("serverId"),
+                    receipt = await _submit(
+                        ctx, action, body, key=key, server_id=raw.get("serverId")
                     )
                     row = {"key": key, "account": ctx.account}
             if post:
-                receipt = await _post_receipt(adapter, row, status, operation_id, moment_id)
-                return _post_reply(*receipt)
+                receipt = await _post_receipt(adapter, row, *receipt)
+                return _post_result(*receipt)
+            status = receipt[0]
             if status == "success":
-                return f"朋友圈已删除，ID：{argument}。"
-            return FAILED if status == "failed" else REVIEW
+                return encode(result(tool, status, momentId=argument))
+            return encode(result(tool, status))
     except ToolError as error:
-        if error.reason == "loop_cooldown":
-            return ""
         if error.reason == "moment_quote":
-            return SOURCE_UNAVAILABLE
-        if error.reason == "moment_post_usage":
-            return PUBLISH_USAGE
-        if error.reason == "moment_private_visibility":
-            return "机器人发布的朋友圈统一公开。本次指定了「仅自己」，未提交。"
-        if error.status == "permission_denied":
-            return "仅当前微信账号的 AstrBot 管理员可在私聊中执行朋友圈命令。"
-        return "当前无法执行朋友圈命令。"
+            return encode(result(tool, error.status, message=SOURCE_UNAVAILABLE))
+        if error.reason == "moment_card":
+            return encode(result(tool, error.status, message=CARD_UNAVAILABLE))
+        return encode(result(tool, error.status))
+    except NativeAPIError:
+        return encode(result(tool, "not_available"))
