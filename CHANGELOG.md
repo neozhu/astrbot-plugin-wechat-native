@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Add AstrBot command descriptions for `/发朋友圈` and `/删朋友圈`.
+- Rename the scheduled Moments tool to `wechat_publish_moment`. Update existing task prompts and persona tool selections that use the previous name.
+- Report when the running Native client needs an AstrBot restart before it can publish or delete Moments.
+
 ## 0.4.10 — 2026-12-10
 
 - Publish public text Moments from an administrator private chat with `/发朋友圈`. Publish original text or quote a link card, a prepared article summary, or a briefing. Use `/删朋友圈 <ID>` to delete a Moment published by the current WeChat account.

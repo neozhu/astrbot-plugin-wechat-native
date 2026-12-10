@@ -50,7 +50,7 @@ from .mention_tools import run_mention
 from .moments import (
     DELETE_MOMENT,
     POST_MOMENT,
-    SCHEDULED_MOMENT,
+    PUBLISH_MOMENT_TOOL,
     publish_scheduled_moment,
     run_moment_command,
 )
@@ -588,8 +588,8 @@ class WeChatNativePlugin(Star):
     async def terminate(self):
         await self.connection_monitor.stop()
 
-    @filter.llm_tool(name=SCHEDULED_MOMENT)
-    async def publish_moment(self, event: AstrMessageEvent, text: str) -> str:
+    @filter.llm_tool(name=PUBLISH_MOMENT_TOOL)
+    async def wechat_publish_moment(self, event: AstrMessageEvent, text: str) -> str:
         """由已授权的 AstrBot 定时任务公开发布一条文字朋友圈。
 
         Args:
@@ -600,6 +600,7 @@ class WeChatNativePlugin(Star):
     @filter.command("发朋友圈")
     @filter.permission_type(filter.PermissionType.ADMIN)
     async def post_moment(self, event: AstrMessageEvent):
+        """管理员私聊发布公开文字朋友圈。发送 /发朋友圈 正文，也可引用文字或链接卡片后执行。"""
         try:
             if reply := await run_moment_command(event, POST_MOMENT):
                 yield event.plain_result(reply)
@@ -609,6 +610,7 @@ class WeChatNativePlugin(Star):
     @filter.command("删朋友圈")
     @filter.permission_type(filter.PermissionType.ADMIN)
     async def delete_moment(self, event: AstrMessageEvent):
+        """管理员私聊删除当前微信账号发布的朋友圈。发送 /删朋友圈 <朋友圈 ID>。"""
         try:
             if reply := await run_moment_command(event, DELETE_MOMENT):
                 yield event.plain_result(reply)
@@ -698,12 +700,12 @@ class WeChatNativePlugin(Star):
 
     @filter.on_llm_request()
     async def scope_scheduled_moment_tool(self, event: AstrMessageEvent, req: ProviderRequest):
-        if not req.func_tool or not req.func_tool.get_tool(SCHEDULED_MOMENT):
+        if not req.func_tool or not req.func_tool.get_tool(PUBLISH_MOMENT_TOOL):
             return
         try:
             scheduled_moment_context(event)
         except ToolError:
-            tools = [tool for tool in req.func_tool.tools if tool.name != SCHEDULED_MOMENT]
+            tools = [tool for tool in req.func_tool.tools if tool.name != PUBLISH_MOMENT_TOOL]
             req.func_tool = ToolSet(tools) if tools else None
 
     @filter.on_llm_request()

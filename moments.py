@@ -12,11 +12,14 @@ from .tool_support import ToolError, context, encode, result, scheduled_moment_c
 
 POST_MOMENT = "post_moment"
 DELETE_MOMENT = "delete_moment"
-SCHEDULED_MOMENT = "publish_moment"
-POST_ACTIONS = {POST_MOMENT, SCHEDULED_MOMENT}
+# Keep the action name recorded in existing journals.
+SCHEDULED_MOMENT_ACTION = "publish_moment"
+PUBLISH_MOMENT_TOOL = "wechat_publish_moment"
+POST_ACTIONS = {POST_MOMENT, SCHEDULED_MOMENT_ACTION}
 MOMENT_ACTIONS = POST_ACTIONS | {DELETE_MOMENT}
 REVIEW = "朋友圈操作结果暂未确认，请勿重复提交。"
 FAILED = "朋友圈操作失败。"
+RESTART_REQUIRED = "当前机器人仍在使用旧版 Native 客户端，请重启 AstrBot 后再试。"
 SOURCE_UNAVAILABLE = "引用内容不可用。请引用当前私聊中的文字或链接卡片。"
 PUBLISH_USAGE = "用法：/发朋友圈 正文，或引用文字或链接卡片后发送 /发朋友圈。"
 
@@ -202,6 +205,12 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value).encode()).hexdigest()
 
 
+def _can_post(client):
+    return callable(getattr(client, "post_moment", None)) and callable(
+        getattr(client, "moment_post_operation", None)
+    )
+
+
 async def _submit(ctx, action, body, *, key, server_id=None):
     adapter = ctx.adapter
     store, client = adapter.state, adapter.client
@@ -254,6 +263,10 @@ async def publish_scheduled_moment(event, text):
         async with track_send_task(adapter), adapter.loop_guard.gate(ctx.thread):
             async with adapter._send_lock:
                 client = adapter.client
+                if not _can_post(client):
+                    return encode(
+                        result(PUBLISH_MOMENT_TOOL, "not_available", message=RESTART_REQUIRED)
+                    )
                 account = await client.account()
                 status = await client.status()
                 if scheduled_moment_context(event) != (ctx, job_id):
@@ -267,7 +280,7 @@ async def publish_scheduled_moment(event, text):
                     raise ToolError("not_available")
                 if client.native_version is not None and client.native_version < (4, 3, 0):
                     return encode(
-                        result(SCHEDULED_MOMENT, "not_available", reason="native_version")
+                        result(PUBLISH_MOMENT_TOOL, "not_available", reason="native_version")
                     )
                 identity = [ctx.account, ctx.thread, adapter.bot_self_id, job_id, body]
                 key = "astrbot-cron-moment-" + _digest(identity)
@@ -278,17 +291,17 @@ async def publish_scheduled_moment(event, text):
                     row = store.action_intent_by_key(previous_key)
                 if row:
                     if (
-                        row["action"] != SCHEDULED_MOMENT
+                        row["action"] != SCHEDULED_MOMENT_ACTION
                         or row["own_sender"] != adapter.bot_self_id
                         or row["account"] != ctx.account
                         or row["thread"] != ctx.thread
                     ):
-                        return encode(result(SCHEDULED_MOMENT, "needs_review"))
+                        return encode(result(PUBLISH_MOMENT_TOOL, "needs_review"))
                     key = row["key"]
                     receipt = await _existing_receipt(adapter, row)
                 else:
                     row = {"key": key, "account": ctx.account}
-                    receipt = await _submit(ctx, SCHEDULED_MOMENT, body, key=key)
+                    receipt = await _submit(ctx, SCHEDULED_MOMENT_ACTION, body, key=key)
                 event.set_extra("wechat_native_scheduled_moment_key", key)
             status, operation_id, moment_id = await _post_receipt(adapter, row, *receipt)
         fields = {}
@@ -296,11 +309,11 @@ async def publish_scheduled_moment(event, text):
             fields["operationId"] = operation_id
         if moment_id:
             fields["momentId"] = moment_id
-        return encode(result(SCHEDULED_MOMENT, status, **fields))
+        return encode(result(PUBLISH_MOMENT_TOOL, status, **fields))
     except ToolError as error:
-        return encode(result(SCHEDULED_MOMENT, error.status))
+        return encode(result(PUBLISH_MOMENT_TOOL, error.status))
     except NativeAPIError:
-        return encode(result(SCHEDULED_MOMENT, "not_available"))
+        return encode(result(PUBLISH_MOMENT_TOOL, "not_available"))
 
 
 async def run_moment_command(event, action):
@@ -324,6 +337,11 @@ async def run_moment_command(event, action):
         async with track_send_task(adapter), adapter.loop_guard.gate(ctx.thread):
             async with adapter._send_lock:
                 _admin_context(event)
+                supported = (
+                    _can_post(client) if post else callable(getattr(client, "delete_moment", None))
+                )
+                if not supported:
+                    return RESTART_REQUIRED
                 row = store.action_intent(ctx.account, ctx.thread, ctx.message_id)
                 if row:
                     if row["action"] != action or row["own_sender"] != adapter.bot_self_id:

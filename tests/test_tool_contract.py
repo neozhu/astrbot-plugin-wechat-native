@@ -39,6 +39,7 @@ TOOLS = {
     "wechat_send_contact_card": {"contact_id"},
     "wechat_add_friend_from_card": {"message_id", "message"},
     "wechat_send_music_card": {"url", "title", "singer"},
+    "wechat_publish_moment": {"text"},
 }
 
 
@@ -63,6 +64,7 @@ def test_real_astrbot_registry_exposes_scoped_tools():
     assert label_ids["type"] == "array" and label_ids["items"] == {"type": "number"}
     assert llm_tools.get_func("loop_breaker") is None
     assert llm_tools.get_func("wechat_exit_chat") is None
+    assert llm_tools.get_func("publish_moment") is None
 
 
 @pytest.mark.parametrize(

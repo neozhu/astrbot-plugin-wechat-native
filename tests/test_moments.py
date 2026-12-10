@@ -10,9 +10,21 @@ from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
 from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.provider.register import llm_tools
+from astrbot.core.star.star_handler import star_handlers_registry
 from conftest import module
 from test_adapter import make_adapter, message
 from test_history_tools import tool_event
+
+
+@pytest.mark.parametrize(
+    "handler, usage",
+    [("post_moment", "/发朋友圈 正文"), ("delete_moment", "/删朋友圈 <朋友圈 ID>")],
+)
+def test_moment_command_describes_usage_in_astrbot_registry(handler, usage):
+    plugin = module("main").WeChatNativePlugin
+    metadata = star_handlers_registry.get_handler_by_full_name(f"{plugin.__module__}_{handler}")
+    assert "管理员私聊" in metadata.desc
+    assert usage in metadata.desc
 
 
 def published():
@@ -69,26 +81,28 @@ async def test_scheduled_publish_uses_public_receipt_with_deduplication(serve, t
             role="admin",
         )
         event = queue.get_nowait()
-        tool = llm_tools.get_func("publish_moment")
+        tool = llm_tools.get_func("wechat_publish_moment")
         assert set(tool.parameters["properties"]) == {"text"}
         request = ProviderRequest(func_tool=ToolSet([tool]))
         await plugin.scope_scheduled_moment_tool(event, request)
-        assert request.func_tool.get_tool("publish_moment") is tool
+        assert request.func_tool.get_tool("wechat_publish_moment") is tool
 
         for wakeup, text in (
             (event, "开源动态"),
             (event, "本次运行再次尝试发布"),
             (cron_event(adapter), "开源动态"),
         ):
-            result = json.loads(await plugin.publish_moment(wakeup, text))
+            result = json.loads(await plugin.wechat_publish_moment(wakeup, text))
             assert result["status"] == "success"
+            assert result["action"] == "wechat_publish_moment"
             assert result["momentId"] == "123"
         assert len(posts) == 1
+        assert adapter.state.action_intent_by_key(posts[0][0])["action"] == "publish_moment"
         assert posts[0][1] == {
             "content": {"kind": "text", "text": "开源动态"},
             "visibility": {"kind": "everyone"},
         }
-        assert json.loads(await plugin.publish_moment(cron_event(adapter), "下一期"))["ok"]
+        assert json.loads(await plugin.wechat_publish_moment(cron_event(adapter), "下一期"))["ok"]
         assert len(posts) == 2
     finally:
         await adapter.terminate()
@@ -116,10 +130,10 @@ async def test_scheduled_moment_denies_other_events(serve, tmp_path, overrides):
         adapter.client._request = forbidden
         plugin = object.__new__(module("main").WeChatNativePlugin)
         for event in (chat, cron_event(adapter, **overrides)):
-            req = ProviderRequest(func_tool=ToolSet([llm_tools.get_func("publish_moment")]))
+            req = ProviderRequest(func_tool=ToolSet([llm_tools.get_func("wechat_publish_moment")]))
             await plugin.scope_scheduled_moment_tool(event, req)
             assert req.func_tool is None
-            result = json.loads(await plugin.publish_moment(event, "正文"))
+            result = json.loads(await plugin.wechat_publish_moment(event, "正文"))
             assert result["status"] == "permission_denied"
     finally:
         await adapter.terminate()
@@ -140,9 +154,29 @@ async def test_scheduled_moment_checks_bound_native_server(serve, tmp_path, chan
     try:
         adapter.client.api_url = await serve(native)
         plugin = object.__new__(module("main").WeChatNativePlugin)
-        outcome = json.loads(await plugin.publish_moment(cron_event(adapter), "正文"))
+        outcome = json.loads(await plugin.wechat_publish_moment(cron_event(adapter), "正文"))
         assert outcome["status"] == "not_available"
         assert calls == [("GET", "/accounts/a"), ("GET", "/status")]
+    finally:
+        await adapter.terminate()
+
+
+async def test_scheduled_moment_requires_restarting_old_client(serve, tmp_path, monkeypatch):
+    adapter, _, _, _ = await make_adapter(serve, tmp_path, moments_cron_job_ids=["allowed-job"])
+    adapter.state.bind_server("server-1")
+    monkeypatch.delattr(type(adapter.client), "post_moment")
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("the old client must not make a Moments request")
+
+    monkeypatch.setattr(adapter.client, "_request", forbidden)
+    try:
+        event = cron_event(adapter)
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        outcome = json.loads(await plugin.wechat_publish_moment(event, "正文"))
+        assert outcome["status"] == "not_available"
+        assert "重启 AstrBot" in outcome["message"]
+        assert adapter.state.pending_actions("a") == []
     finally:
         await adapter.terminate()
 
@@ -265,6 +299,29 @@ async def test_publish_unknown_result_keeps_original_intent(serve, tmp_path):
         row = adapter.state.action_intent("a", "peer", "m1")
         assert row["status"] == "needs_review"
         assert row["key"] == writes[0]
+    finally:
+        await adapter.terminate()
+
+
+@pytest.mark.parametrize(
+    "handler, body, method",
+    [
+        ("post_moment", "/发朋友圈 测试", "post_moment"),
+        ("delete_moment", "/删朋友圈 123", "delete_moment"),
+    ],
+)
+async def test_moment_command_requires_restarting_old_client(
+    serve, tmp_path, monkeypatch, handler, body, method
+):
+    adapter, event, _ = await tool_event(serve, tmp_path, msg=message(body=body))
+    event.role = "admin"
+    monkeypatch.delattr(type(adapter.client), method)
+
+    try:
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        response = [item async for item in getattr(plugin, handler)(event)]
+        assert "重启 AstrBot" in response[0].chain[0].text
+        assert adapter.state.action_intent("a", "peer", "m1") is None
     finally:
         await adapter.terminate()
 
