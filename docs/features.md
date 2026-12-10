@@ -159,6 +159,18 @@ Native 接受名片发送后，需在接收端确认显示。好友申请已提�
 
 成功处理上述发卡请求时会发送一张卡片。音乐卡片发送需要该账号的 Native `send` 权限，卡片可打开所提供的歌曲页，显示与播放效果以手机微信为准。
 
+### 配合点歌插件发送音乐卡片
+
+其他插件在回复中放入 AstrBot 的 `Music` 消息组件时，本插件会把它作为微信音乐卡片发送。以 [聚合点歌插件](https://github.com/Zhalstar/astrbot_plugin_music) 为例：
+
+1. 部署 agent-wechat-native v4.2.0 或更新版本，并确认该账号有 Native `send` 权限。
+2. 在本插件配置中开启 `enable_music_cards`（启用音乐卡片发送），保存后重载插件。此步无需启用人格工具 `wechat_send_music_card`。
+3. 安装支持 WeChat Native 原生卡片的点歌插件版本（[Zhalstar/astrbot_plugin_music#9](https://github.com/Zhalstar/astrbot_plugin_music/pull/9)）。
+4. 在点歌插件配置「发歌配置 → 发送模式」中加入「原生卡片」(`native_card`)，并放在第一位。默认列表不含此项，未加入时会改发语音或文件。
+5. 在微信中发送点歌指令（如「点歌 晴天」）并选歌，应收到一张可播放的音乐卡片。
+
+组件字段对应关系：`url` 为歌曲页，缺省时使用 `audio`；`audio` 作为播放地址，`content` 作为歌手，`image` 作为封面。缺少歌名或可用的 http(s) 链接时，整条回复不发送；不可用的音频或封面地址会被省略。未开启 `enable_music_cards` 时，`Music` 组件仍按不支持的消息拒绝，点歌插件会改用发送模式列表中的下一种方式。
+
 ## 链接卡片读取
 
 文章、音乐和视频分享卡片会把标题、来源、链接和摘要交给 AstrBot。群聊遵循当前的触发模式和白名单，私聊遵循私聊回复设置。
