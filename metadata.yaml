@@ -27,6 +27,8 @@ desc: |
   联系人标签、拼音搜索和新增群管理功能需要 Native v4.2.0 或更新版本。
   部分应用场景依赖 AstrBot 的模型、工具及扩展配置。
   详细配置与使用说明请参阅项目 README。
+
+  欢迎访问作者网站 BlazorStudio，了解 Blazor 开源项目和应用案例。
 version: 0.4.11
 author: neozhu
 category: platform_adapter
@@ -45,9 +47,12 @@ contributors:
     contact:
       homepage: https://github.com/X-Immortal
 links:
-  homepage: https://github.com/neozhu/astrbot-plugin-wechat-native
+  homepage: https://www.blazorserver.com
   issues: https://github.com/neozhu/astrbot-plugin-wechat-native/issues
-  documentation: https://github.com/neozhu/astrbot-plugin-wechat-native/blob/main/README.md#%E8%AF%A6%E7%BB%86%E6%96%87%E6%A1%A3
+  documentation: https://github.com/neozhu/astrbot-plugin-wechat-native/blob/main/docs/features.md
+  installation: https://github.com/neozhu/astrbot-plugin-wechat-native/blob/main/docs/deployment.md
+  configuration: https://github.com/neozhu/astrbot-plugin-wechat-native/blob/main/docs/configuration.md
+  architecture: https://github.com/neozhu/astrbot-plugin-wechat-native/blob/main/docs/architecture.md
 views:
   - name: connection
     target: plugin_page

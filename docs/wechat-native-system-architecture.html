@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WeChat Native 系统架构</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #fafbf8; }
+    main { max-width: 1280px; margin: 0 auto; }
+    .diagram-container { width: 100%; overflow-x: auto; }
+    svg { display: block; width: 100%; min-width: 1280px; }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1 class="sr-only">WeChat Native 系统架构</h1>
+    <div class="diagram-container">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" role="img" aria-labelledby="wechat-native-system-architecture-title wechat-native-system-architecture-desc">
+        <title id="wechat-native-system-architecture-title">WeChat Native 系统架构</title>
+        <desc id="wechat-native-system-architecture-desc">微信通过独立的 Native 守护进程与 AstrBot 进程内插件通信，插件处理事件、发送、工具、SQLite 状态、管理面板与告警。</desc>
+        <defs>
+          <style>
+            .name, .heading, .detail, .tag, .label {
+              font-family: Geist, "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+            }
+            .heading { font-size: 38px; font-weight: 650; fill: #172d25; }
+            .name { font-size: 23px; font-weight: 650; fill: #172d25; }
+            .detail { font-size: 17px; fill: #3c564c; }
+            .tag { font-size: 15px; font-weight: 650; fill: #415e53; }
+            .mono { font-family: "Geist Mono", Consolas, "Noto Sans SC", "Microsoft YaHei", monospace; }
+            .label { font-size: 15px; font-weight: 600; text-anchor: middle; fill: #3c564c; }
+            .link-label { fill: #245b89; }
+          </style>
+          <marker id="arrow" viewBox="0 0 10 8" markerWidth="8" markerHeight="7" refX="9" refY="4" orient="auto-start-reverse">
+            <path d="M0 0L10 4L0 8Z" fill="#405a51"/>
+          </marker>
+          <marker id="arrow-accent" viewBox="0 0 10 8" markerWidth="8" markerHeight="7" refX="9" refY="4" orient="auto">
+            <path d="M0 0L10 4L0 8Z" fill="#176447"/>
+          </marker>
+          <marker id="arrow-link" viewBox="0 0 10 8" markerWidth="8" markerHeight="7" refX="9" refY="4" orient="auto">
+            <path d="M0 0L10 4L0 8Z" fill="#245b89"/>
+          </marker>
+        </defs>
+
+        <rect width="1280" height="720" fill="#fafbf8"/>
+        <rect x="28" y="28" width="40" height="4" fill="#176447"/>
+        <text x="28" y="76" class="heading">WeChat Native 系统架构</text>
+        <text x="28" y="104" class="detail">微信消息、回复回执与管理通道</text>
+
+        <rect x="512" y="128" width="740" height="508" rx="8" fill="#f0f5f1" stroke="#71877b" stroke-dasharray="6 5"/>
+        <rect x="532" y="119" width="132" height="20" fill="#fafbf8"/>
+        <text x="540" y="134" class="tag">AstrBot 进程</text>
+
+        <!-- Connections. Arrowheads follow the data or call direction. -->
+        <g fill="none" stroke="#405a51" stroke-width="2">
+          <path d="M168 372H224" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+          <path d="M824 208H944" marker-end="url(#arrow)"/>
+          <path d="M680 448V512" marker-end="url(#arrow)"/>
+          <path d="M1088 448V512" marker-end="url(#arrow)"/>
+          <path d="M944 552H888Q880 552 880 544V436Q880 428 872 428H824" marker-end="url(#arrow)"/>
+        </g>
+        <g fill="none" stroke="#245b89" stroke-width="2.2">
+          <path d="M460 348H560" marker-end="url(#arrow-link)"/>
+          <path d="M560 400H460" marker-end="url(#arrow-link)"/>
+          <path d="M560 208H400Q392 208 392 216V296" stroke-dasharray="5 4" marker-end="url(#arrow-link)"/>
+        </g>
+        <g fill="none" stroke="#176447" stroke-width="2.2">
+          <path d="M824 348H944" marker-end="url(#arrow-accent)"/>
+          <path d="M944 400H824" marker-end="url(#arrow-accent)"/>
+        </g>
+
+        <!-- Each label has opaque paper and a separate gap from its connector. -->
+        <g fill="#fafbf8">
+          <rect x="468" y="316" width="84" height="24" rx="2"/>
+          <rect x="464" y="368" width="92" height="24" rx="2"/>
+          <rect x="432" y="176" width="112" height="24" rx="2"/>
+        </g>
+        <g fill="#f0f5f1">
+          <rect x="844" y="176" width="80" height="24" rx="2"/>
+          <rect x="832" y="316" width="104" height="24" rx="2"/>
+          <rect x="832" y="368" width="104" height="24" rx="2"/>
+          <rect x="688" y="468" width="84" height="24" rx="2"/>
+          <rect x="1096" y="468" width="84" height="24" rx="2"/>
+          <rect x="888" y="474" width="100" height="24" rx="2"/>
+        </g>
+        <g class="label">
+          <text x="510" y="334" class="label link-label">SSE 事件</text>
+          <text x="510" y="386" class="label link-label">HTTP /v1</text>
+          <text x="488" y="194" class="label link-label">探测与登录</text>
+          <text x="884" y="194">状态读写</text>
+          <text x="884" y="334">AstrBot 事件</text>
+          <text x="884" y="386">消息链</text>
+          <text x="730" y="486">事务读写</text>
+          <text x="1138" y="486">调用</text>
+          <text x="938" y="492">复用客户端</text>
+        </g>
+
+        <!-- WeChat and the independent Native process -->
+        <rect x="24" y="320" width="144" height="104" rx="8" fill="#fafbf8" stroke="#71877b"/>
+        <text x="40" y="363" class="name">微信客户端</text>
+        <text x="40" y="393" class="detail">私聊 · 群聊</text>
+
+        <rect x="224" y="296" width="236" height="152" rx="8" fill="#fafbf8" stroke="#71877b"/>
+        <text x="244" y="326" class="tag">独立守护进程</text>
+        <text x="244" y="361" class="name" style="font-size: 20px">agent-wechat-native</text>
+        <text x="244" y="393" class="detail">微信协议 · 账号登录态</text>
+        <text x="244" y="420" class="detail">媒体 · 发送作业与回执</text>
+
+        <!-- AstrBot runtime -->
+        <rect x="560" y="160" width="264" height="88" rx="6" fill="#fafbf8" stroke="#71877b"/>
+        <text x="580" y="193" class="name">运维面板与监控</text>
+        <text x="580" y="217" class="detail">只读统计 · 管理员扫码</text>
+        <text x="580" y="238" class="detail">通过 AstrBot 发送跨平台告警</text>
+
+        <rect x="944" y="160" width="284" height="88" rx="6" fill="#e8eeeb" stroke="#71877b"/>
+        <text x="964" y="193" class="name">Plugin KV</text>
+        <text x="964" y="224" class="detail">登录任务 · 通知绑定 · 事故状态</text>
+
+        <rect x="560" y="296" width="264" height="152" rx="8" fill="#e5f3e8" stroke="#176447" stroke-width="2"/>
+        <text x="580" y="326" class="tag">WeChat Native 插件</text>
+        <text x="580" y="362" class="name" style="font-size: 26px">消息适配器</text>
+        <text x="580" y="391" class="detail">准入 · 转换 · 媒体 · 撤回</text>
+        <text x="580" y="419" class="detail">循环熔断 · 串行发送 · 回执</text>
+
+        <rect x="944" y="296" width="284" height="152" rx="8" fill="#fafbf8" stroke="#71877b"/>
+        <text x="964" y="326" class="tag">AstrBot 主机</text>
+        <text x="964" y="362" class="name" style="font-size: 26px">消息流水线</text>
+        <text x="964" y="391" class="detail">会话路由 · 指令 · 插件</text>
+        <text x="964" y="419" class="detail">Agent · 模型 · STT / TTS</text>
+
+        <rect x="560" y="512" width="264" height="100" rx="6" fill="#e8eeeb" stroke="#71877b"/>
+        <text x="580" y="546" class="name">SQLite 日志库</text>
+        <text x="580" y="572" class="detail">游标 · 撤回 · 去重</text>
+        <text x="580" y="596" class="detail">意图 · 回执 · 活跃统计</text>
+
+        <rect x="944" y="512" width="284" height="100" rx="6" fill="#fafbf8" stroke="#71877b"/>
+        <text x="964" y="546" class="name">插件工具与会话功能</text>
+        <text x="964" y="572" class="detail">历史 · 联系人 · 群管理</text>
+        <text x="964" y="596" class="detail">朋友圈 · 摘要 · 排行 · 表情</text>
+
+        <path d="M28 656H1252" stroke="#bac8bf"/>
+        <path d="M28 684H64" stroke="#176447" stroke-width="2.2" marker-end="url(#arrow-accent)"/>
+        <text x="76" y="690" class="detail">AstrBot 消息与回复</text>
+        <path d="M304 684H340" stroke="#245b89" stroke-width="2.2" marker-end="url(#arrow-link)"/>
+        <text x="352" y="690" class="detail">Native 事件与 HTTP 请求</text>
+        <path d="M644 684H680" stroke="#245b89" stroke-width="2.2" stroke-dasharray="5 4" marker-end="url(#arrow-link)"/>
+        <text x="692" y="690" class="detail">独立探测与授权登录</text>
+      </svg>
+    </div>
+  </main>
+</body>
+</html>

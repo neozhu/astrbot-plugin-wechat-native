@@ -1,107 +1,61 @@
 # 架构说明
 
-[返回 README](../README.md) | [图片识别实现说明](image-recognition.md)
+[返回 README](../README.md) · [部署](deployment.md) · [配置](configuration.md) · [功能使用指南](features.md) · [运维排错](operations.md)
 
-本页说明 `astrbot-plugin-wechat-native` 的进程边界、状态机、事件流向与代码结构，供开发与排障参考。安装配置见 [README](../README.md)，回执排障见 [运维说明](operations.md)，图片识别细节见 [图片识别实现说明](image-recognition.md)。
+## 运行边界
 
-## Overview
+WeChat Native 是运行在 AstrBot 进程内的个人微信平台适配器。独立运行的 `agent-wechat-native` 守护进程负责微信协议、账号登录态及微信侧收发。插件通过 Native 的 `/v1` HTTP 和 SSE 接口获取事件、读取媒体、提交发送并查询回执。AstrBot 负责会话路由、指令、模型、STT/TTS、Agent 和工具调用。功能所需的 Native 版本随接口而异。[部署要求](deployment.md) · [各功能的版本要求](features.md)
 
-`astrbot-plugin-wechat-native` 是 AstrBot 的进程内个人微信平台适配器插件。插件本身不实现腾讯微信私有协议或扫码登录流程，而是通过 HTTP 与 SSE 连接外部独立守护进程 `agent-wechat-native v2.3.0` 的 `/v1` 接口。外部守护进程维护微信登录态、协议收发与群成员缓存。本插件负责事件拉取、状态幂等持久化、撤回联动拦截与可验证的消息投递。
+[![WeChat Native 总架构图。微信客户端通过 Native 守护进程接入 AstrBot。插件消费 SSE、通过 HTTP 发送与核对回执，并将消息状态写入 SQLite。面板与后台监控使用独立的探测流程和 Plugin KV。](wechat-native-system-architecture.png)](wechat-native-system-architecture.png)
 
-核心设计目标是至多一次的自动回复投递与零敏感信息落盘。插件使用本地 SQLite 状态库记录游标和消息回执状态，不在数据库或异常日志中保存 Token、URL 或聊天正文。当进程崩溃或网络超时导致投递状态不确定时，插件会将消息锁定为待人工检查状态，禁止自动重发。
+[可编辑的架构图源文件](wechat-native-system-architecture.html)
 
-## Key concepts
+## 启动与事件恢复
 
-* **外部边车守护进程**。`NativeClient`（[`native_client.py`](../native_client.py)）访问 `agent-wechat-native` 提供的 REST 与 SSE 接口。所有请求禁用 HTTP 重定向与系统环境变量代理，剥离响应体细节，仅将错误码映射至固定白名单 `_SAFE_CODES`。
-* **无正文事务日志**。`StateStore`（[`state.py`](../state.py)）管理开启 `WAL` 和 `synchronous=FULL` 的 SQLite 数据库，文件权限设为 `0o600`。它仅存储单调递增的 SSE 游标 `checkpoint`、服务端身份 `settings['server_id']`、消息状态表 `messages`、撤回墓碑表 `recalls` 和发送回执表 `sends`。
-* **双身份隔离**。AstrBot 的 `PlatformManager` 占用 `self.client_self_id` 存储平台实例任务 UUID。`WeChatNativeAdapter.__init__`（[`adapter.py`](../adapter.py)）将微信账号的真实身份单独保存在 `self.bot_self_id` 中，并在 `WeChatNativeAdapter.run` 连接成功后更新为 `ownUsername`。
-* **任务生命周期归属**。`adapter.py` 的 `track_send_task` 统一登记发送、表情同步、显式 @ 和排行任务。同一任务嵌套进入发送管线时，仅由最外层调用注销，保证工具流程在消息提交后进行的回执检查及 AstrBot 发送钩子仍受停机取消管理；功能模块不再直接修改 `_send_tasks`。
-* **表情后续回复规则**。`WeChatNativeEvent.should_suppress_sticker_followup` 统一检查事件标记及表情发送状态。模型结果装饰和事件发送复用该判断，避免已发送或结果未知的表情触发额外文本、语音回复；明确失败时仍允许失败说明。
-* **发送前二次核验**。在大模型生成回复期间，原消息或被引用消息可能已被撤回。`WeChatNativeAdapter.send_chain` 在发起发送请求前，会重新向 Native 服务端拉取源消息与引用目标消息，并复核内存摘要缓存，防止针对已撤回内容发出回复。
-* **幂等键与只读轮询**。每次外发消息在 `send_chain` 中生成唯一 `astrbot-<uuid4>` 幂等键并写入 `sends` 表。若 `NativeClient.send_text` 遇到超时、断连、`408`、`429` 或 `5xx`，客户端不再重复提交 `POST`，而是通过 `/sends/by-idempotency-key` 查询回执并轮询 `/sends/{send_id}` 直到状态变为 `accepted`。
+1. AstrBot 加载插件时注册 `wechat_native` 平台适配器、指令、LLM 工具和面板路由。每个机器人实例独立读取配置和凭据，以服务地址、账号 ID 和 AstrBot 实例 ID 定位 SQLite 日志库。AstrBot 的 `client_self_id` 用于平台任务标识，插件用 `bot_self_id` 保存微信自身身份。
+2. 每次连接都核对 Native 账号和 `/v1/status` 返回的 `serverId`。新状态库先读取最新游标并绑定服务器，从绑定时的最新事件之后开始消费。重连时使用已保存的游标，通过 `after` 和 `Last-Event-ID` 恢复 SSE。服务端身份变化、认证失败或游标过期时保留现场，由管理员检查。
+3. SQLite 启动时恢复未完成记录。仍处于 `queued` 或 `submitting` 的记录通常转为 `needs_review`。已确认部分片段的消息可能转为 `partial`。动作和表情的恢复流程按原意图查回执，由发送或工具管线决定后续状态。[消息可靠性与状态](operations.md#消息可靠性及状态)
 
-## How it works
+## 入站事件与会话
 
-### 1. 启动、配置加载与崩溃恢复
+1. 收到 `message.committed` 后，适配器从 Native 读取消息，并核对账号、聊天和消息标识。文件上传完成的 `message.updated` 事件可触发补齐后的 PDF 处理。准入检查覆盖实时来源、入站方向、时间窗、撤回、自发消息、私聊与群聊白名单，以及会话触发策略。消息时间戳可领先本机时钟 60 秒或落后 5 分钟。
+2. 适配器在同一 SQLite 事务内检查撤回墓碑、去重、记录接收结果并推进游标。普通文本交给 AstrBot 事件队列。启用媒体后，图片、语音、PDF 和符合条件的表情预览经异步任务下载和校验，再交给 AstrBot 处理。媒体任务受并发限制，并在异步工作后复查来源身份和撤回状态。[媒体识别细节](image-recognition.md) · [语音收发配置](features.md#微信语音收发)
+3. `event.py` 将 Native 消息转换为 AstrBot 组件，并按账号和当前聊天生成会话标识。开启 `unique_session` 时再按发送者隔离。群模式 `mention` 要求 Native 返回真实 @（`mentions.state == "known"` 且 `mentions.self is True`）。`all` 为获准消息提供 AstrBot 唤醒标记。`probability` 也允许真实 @ 唤醒，其他获准消息沿用当前 AstrBot 会话的唤醒词和主动回复设置。`disabled` 关闭群回复。业务权限判断始终读取 Native 的真实 @ 元数据。[回复规则](configuration.md#回复规则)
+4. `message.recalled` 写入撤回墓碑，并使关联的活动事件、待处理媒体任务、群聊摘要和近期消息缓存失效。发送提交前还会复查源消息、引用目标和相关摘要快照，缩小撤回与发送之间的竞态窗口。
 
-当 AstrBot 导入插件包时，[`main.py`](../main.py) 导入 `WeChatNativeAdapter` 并触发 `@register_platform_adapter` 完成平台注册。`WeChatNativePlugin.__init__` 同时挂载 `/astrbot_plugin_wechat_native/connection/bots` 与 `/astrbot_plugin_wechat_native/connection/check` 两个只读 Web 路由。
+## 出站发送与回执
 
-适配器实例化时，`NativeConfig.from_dict`（[`config.py`](../config.py)）校验配置字典，自动为 `server_url` 补全 `/v1` 后缀，并通过 `load_token` 从文件或配置读取长度不超过 8192 字节的可打印 ASCII Token。随后 `WeChatNativeAdapter.__init__` 根据 `api_url`、`account_id` 和实例 `id` 的 SHA-256 摘要打开专属 `StateStore`。
+1. AstrBot 的事件回复进入 `WeChatNativeEvent.send`。流式回复会先收集完整消息链。发送管线按顺序保留文本、图片、语音和视频，把引用与 @ 元数据放在首个文本片段中。显式发送、表情选择和其他会话发送也复用相应的循环门控、发送锁和回执流程。
+2. 适配器串行处理片段，校验来源、引用与媒体。群聊 @ 可能先触发 Native 群成员缓存刷新。异步媒体下载或上传期间若发生撤回，提交前的复查会阻断相关发送。触发循环冷却时静默停止回复。
+3. 每个片段在提交前先写入发送意图和幂等键。Native 通过 HTTP 接收发送请求，并返回发送回执或异步作业标识。超时或断连时按原键查回执，已知作业则按原标识轮询。`accepted` 表示 Native 已受理，最终消息是否抵达微信客户端仍需以微信侧为准。
+4. 回执无法确认时保留 `needs_review`。已确认部分片段、后续失败或结果未知时保留 `partial`，并停止自动续发。SQLite 与 AstrBot 消息队列之间没有跨系统事务，进程崩溃时以保留可核查状态和避免重复提交为优先。[回执排障](operations.md#排查未确认回复只读)
 
-`StateStore` 在初始化事务中立即执行崩溃自检。任何上次进程退出时仍处于 `queued` 的消息或处于 `submitting` 的发送记录都会转为 `needs_review`。若消息已标记为 `replied` 但存在未 `accepted` 的发送分片，状态会降级为 `partial`，阻断崩溃后的重复自动投递。
+## 指令、Agent 工具与后台功能
 
-### 2. SSE 事件流与入站管线
+- **指令与 Agent 工具。** `main.py` 注册工具 Schema 和请求钩子。特性开关和授权决定当前请求可调用哪些工具。`tool_support.py` 从可信事件获取机器人、会话、发送者等上下文，并统一输出经清理的 JSON 结果。群管理等特权操作使用单独的 Native Admin 客户端。朋友圈定时发布还要通过该机器人的任务 ID 白名单。[工具与权限](features.md#当前聊天工具native-v151) · [定时发布](features.md#定时自动发布朋友圈)
+- **会话功能。** 群聊摘要使用可撤回的有界内存快照，排行榜读取持久化活跃统计。表情功能管理本地表情索引、素材和发送回执。历史、联系人、群管理、公众号与朋友圈由各自的功能模块处理。
+- **面板与探测。** AstrBot Plugin View 通过主机的插件路由访问 `connection_view.py`。连接检测使用 `probe_connection`，统计通过只读 SQLite 和 AstrBot 的用量统计聚合。两条路径直接读取配置，绕开适配器和可写 `StateStore` 的构造过程，以免触发崩溃恢复。
+- **登录与通知。** 面板登录验证 Dashboard 管理员身份，并使用 Native Admin Token 查询或发起登录任务，由 Native 管理实际登录态。后台监控独立运行，使用 Plugin KV 记录绑定和事故状态，并通过 AstrBot 向已绑定的管理员私聊投递断线与恢复通知。绑定身份来自发起命令的管理员私聊。[面板与跨平台告警](operations.md#面板扫码登录与跨平台告警native-v230)
 
-`WeChatNativeAdapter.run` 维护主事件循环。每次建立连接时，它依次调用 `client.account()` 核对账号 ID，调用 `client.status()` 获取 `serverId`，并调用 `state.bind_server()` 绑定服务端身份。若服务端 `serverId` 发生变更，插件抛出 `StateIdentityError` 停止消费以保护游标现场。
+## 状态与生命周期
 
-接着适配器调用 `client.events(self.state.cursor)` 订阅 `/accounts/{id}/events/stream`。SSE 解析器跳过以冒号开头的心跳注释，限制单帧不超过 1 MiB，并在校验游标单调性后交由 `process_native_event` 处理：
+| 位置 | 作用 |
+| --- | --- |
+| SQLite 日志库 | 按服务、账号和实例记录服务身份、SSE 游标、消息状态、撤回墓碑、发送与操作回执，以及活跃统计。启用 WAL 和 `synchronous=FULL`。持久化内容限于状态、标识、摘要统计和功能索引。 |
+| AstrBot Plugin KV | 保存登录任务标识、通知绑定和监控事故状态。二维码留在 Native 与已认证的 Dashboard 会话中。 |
+| 内存与功能文件 | 内存保存群聊摘要快照、近期媒体索引和活跃任务。表情素材等功能文件由所属模块管理，与消息事务日志分开。 |
 
-* **撤回事件 `message.recalled`**。`process_native_event` 调用 `state.recall()` 写入撤回墓碑并将对应消息标为 `recalled`，同时从 `summary_cache.recall()` 中剔除该记录。随后遍历当前活跃的 `_events` 弱引用字典。若正在处理的事件本身被撤回，直接调用 `active.stop_event()` 并取消在途媒体下载任务。若正在处理的事件引用了这封被撤回的消息，则设置 `wechat_native_quote_invalidated = True`、终止事件、取消在途媒体下载任务并将 `queued` 状态标为 `no_reply`。
-* **新消息事件 `message.committed`**。由于 SSE 帧不包含消息正文，`process_native_event` 调用 `client.message(message_id)` 拉取完整消息并校验 `id`、`accountId` 与 `threadId`。随后通过 `_classify` 分类。准入条件要求满足 `origin == "live"`、`direction == "incoming"`、未被撤回、非机器人自身发送、时间戳偏差在 `-60s` 至 `+300s` 之间，且符合私聊或群聊白名单与触发模式。开启 `enable_media` 后，群聊 `mention` 模式要求媒体引用真正 @机器人。`all` 和 `probability` 也接收群内直发图片、语音及未 @ 的媒体引用。直发原生表情还需开启 `enable_stickers` 并有可读取的预览。
-* **格式转换与入队移交**。`convert_message`（[`event.py`](../event.py)）将原始字典转为 `AstrBotMessage`。当群消息明确 `@` 机器人时，即 `mentions.state == "known"` 且 `mentions.self is True`，正则会剥离正文前导的 `@昵称\u2005` 标签。`all` 模式在所有群消息的组件列表头部注入合成的 `At(qq=self_id)`，以通过 AstrBot 的唤醒检查。`probability` 模式只为真正 `@` 机器人的消息注入标记，其余消息交给 AstrBot 按该会话生效的唤醒词和主动回复设置处理。接着 `state.accept()` 在单个 SQLite 事务中检查 `recalls` 墓碑、写入 `messages` 状态并推进 `checkpoint` 游标。若是 `"text"` 消息则立即通过 `self.commit_event` 提交 `WeChatNativeEvent` 给 AstrBot。若是 `"media"` 消息则在 `_media_semaphore` 限流下异步调用 `client.fetch_image` 拉取并校验图片字节，再构造带顶层 `Image` 组件的事件提交给 AstrBot。
+Native 客户端禁止 HTTP 重定向和环境代理，媒体读取与发送有大小、类型和地址检查。插件日志和错误结果使用受控字段与错误码。AstrBot 核心日志由主机配置管理。[主机日志设置](features.md#微信好友管理native-v271)
 
-### 3. 出站发送管线与群聊摘要
+`track_send_task` 统一跟踪发送和调用发送管线的工具任务，由最外层调用管理嵌套任务的登记。停机时适配器取消并等待 SSE、媒体、发送和动作任务，清理活动事件与缓存，再关闭 HTTP 客户端和 SQLite。
 
-当大模型或指令生成回复并调用 `WeChatNativeEvent.send` 时，调用进入 `WeChatNativeAdapter.send_chain` 并在 `self._send_lock` 互斥锁下串行执行：
+## 代码入口
 
-1. **组件序列化与自动 `@`**。`serialize_chain` 按顺序保留文本、图片和语音，提取 `At`、`AtAll` 和 `Reply` 元数据，由首个文本片段承载；不支持的组件直接拒绝。发送时校验普通文本不超过 64 KiB、引用回复不超过 16 KiB。若在群聊中回复首段文本且未显式指定 `@`，`send_chain` 会根据配置自动将发送者 ID 填入 `mentions`。
-2. **群成员元数据预热**。若包含 `@` 列表，调用 `client.prepare_group_mentions` 检查 `/groups/{thread}/members/{username}`。一旦发现目标成员缺失或处于 `unconfirmed` 状态，立即触发 `POST .../members/refresh` 并轮询 `/operations/{op_id}` 直至成功。若是自动 `@` 触发了 `GroupMembersUnavailable`，且非认证或身份错误，`send_chain` 会降级省略 `@` 并继续发送正文。若是显式 `@` 则直接报错终止。
-3. **发送边界二次核验**。`send_chain` 再次调用 `client.message` 拉取源消息与引用目标消息的最新状态，验证两者均未被撤回且身份匹配。若当前事件是由 `summarize_group` 触发的 `/总结群聊` 指令，还会检查 `wechat_native_summary_records` 中的快照记录是否仍完整存在于 `summary_cache.contains` 中。
-4. **落库、发送与回执确认**。核验通过后，调用 `state.begin_send` 记录 `submitting` 状态，再调用 `client.send_text` 提交并等待回执变为 `accepted`，最后通过 `state.finish_send` 和 `state.mark_message` 将状态更新为 `replied`。
-
-```mermaid
-sequenceDiagram
-    participant Daemon as agent-wechat-native (/v1)
-    participant Client as NativeClient
-    participant Adapter as WeChatNativeAdapter
-    participant State as StateStore (SQLite)
-    participant AstrBot as AstrBot Pipeline / LLM
-
-    Adapter->>Client: account() & status()
-    Client->>Daemon: GET /v1/accounts/{id} & /v1/status
-    Adapter->>State: bind_server(serverId)
-    Adapter->>Client: events(state.cursor)
-    Client->>Daemon: GET /v1/accounts/{id}/events/stream
-
-    Daemon-->>Client: SSE message.committed (cursor, messageId)
-    Client-->>Adapter: yield event
-    Adapter->>Client: message(messageId)
-    Client->>Daemon: GET /v1/accounts/{id}/messages/{messageId}
-    Adapter->>Adapter: _eligible() & convert_message()
-    Adapter->>State: accept(cursor, messageId, status="queued")
-    Adapter->>AstrBot: commit_event(WeChatNativeEvent)
-
-    AstrBot->>Adapter: event.send() -> send_chain() [acquires _send_lock]
-    Adapter->>Client: prepare_group_mentions()
-    Client->>Daemon: GET member / POST refresh / poll operation
-    Adapter->>Client: message(sourceId) & message(replyId)
-    Client->>Daemon: Re-verify source & quote not recalled
-    Adapter->>State: begin_send(key, state="submitting")
-    Adapter->>Client: send_text(thread, text, key)
-    Client->>Daemon: POST /v1/accounts/{id}/sends (Idempotency-Key)
-    alt HTTP 2xx or uncertain status
-        Client->>Daemon: GET /sends/by-idempotency-key & poll /sends/{send_id}
-    end
-    Daemon-->>Client: state == "accepted"
-    Adapter->>State: finish_send(key, "accepted") & mark_message("replied")
-```
-
-## Where things live
-
-* [`main.py`](../main.py) 定义 `WeChatNativePlugin`，负责注册适配器、挂载连接检测 Web 路由以及实现 `/总结群聊` 指令处理器。
-* [`adapter.py`](../adapter.py) 定义 `WeChatNativeAdapter`，包含 SSE 重连循环 `run`、事件分发 `process_native_event`、消息分类 `_classify`、异步图片处理 `_process_media_message`、串行化出站管线 `send_chain` 与优雅停机 `terminate`。
-* [`config.py`](../config.py) 定义不可变数据类 `NativeConfig`，负责校验 URL 格式、图片识别开关 `enable_media`、白名单列表、摘要参数范围以及从磁盘加载 Token。
-* [`native_client.py`](../native_client.py) 定义 `NativeClient`、`NativeAPIError`、`MediaError`、`SendError`、`GroupMembersUnavailable` 与 `validate_image_bytes`，封装针对 `agent-wechat-native` 的网络交互、媒体下载与错误脱敏。
-* [`state.py`](../state.py) 定义 `StateStore` 与 `StateIdentityError`，管理游标推进、撤回墓碑、崩溃恢复状态转移和发送回执记录。
-* [`event.py`](../event.py) 定义 `convert_message`、`serialize_chain`、`session_id`、`session_target` 以及重写了 `send` 和 `send_streaming` 的 `WeChatNativeEvent`。
-* [`summary.py`](../summary.py) 定义 `GroupSummaryCache`、`SummaryMessage` 与 `summary_prompt`，在内存中按时间窗口和条数上限维护可撤回的群文本快照。
-* [`connection_view.py`](../connection_view.py) 与前端静态资源 [`views/connection/app.js`](../views/connection/app.js) 提供管理后台的只读连通性测试面板。
-
-## Gotchas
-
-* **连接测试绝不能实例化 `WeChatNativeAdapter`**。`ConnectionView._robots` 直接从 `self.context.get_config()` 读取原始字典并临时创建 `NativeClient` 测试连接。如果实例化 `WeChatNativeAdapter`，会打开线上机器人的 `StateStore` 并触发 `StateStore.__init__` 的启动恢复逻辑，把正在排队处理的 `queued` 消息错误篡改为 `needs_review`。
-* **合成 `At(qq=self_id)` 与真实 `@` 的区分**。`all` 模式会向所有群消息注入 `At(qq=self_id)` 以唤醒 AstrBot。插件内部需要确认微信里的真实 `@` 时（例如 `summarize_group`），使用 `event.message_obj.raw_message.get("mentions")` 检查 `state == "known"` 且 `self is True`。
-* **微信 `@` 标签的专用分隔符是 `U+2005`**。微信客户端生成的真实 `@昵称` 后方紧跟四分之一空格 `\u2005`，而非普通 ASCII 空格。`convert_message` 仅在 `mentions.self is True` 时按 `\u2005` 剥离前缀，普通手打的 `@名字 ` 不会被当成元数据剥离。
-* **多段发送的部分失败锁定**。如果一次回复包含多次 `send` 调用，当第一段成功变为 `replied` 而后续分段失败时，`StateStore.mark_message` 会将消息状态锁定为不可逆的 `partial`。一旦进入 `needs_review`、`failed` 或 `partial` 状态，后续任何针对该消息的 `send_chain` 调用都会抛出 `RuntimeError` 拒绝重发。
-* **流式输出被降级为单次拼接发送**。个人微信不支持流式编辑。`WeChatNativeEvent.send_streaming` 会消费完整个异步生成器，将所有分段拼接为一个完整 `MessageChain` 后调用一次 `self.send(chain)`。
-* **媒体发送也必须经过现有发送管线**。`serialize_chain` 支持文本、图片和语音混合顺序，图片和语音经校验后通过 `send_chain` 提交并核对回执。纯媒体片段不能直接承载引用或 `@`，需要文本片段承载这些元数据。不支持的组件仍会抛出 `ValueError`，普通文件发送不在支持范围内。
+| 职责 | 模块 |
+| --- | --- |
+| 平台、指令、Agent 工具与路由注册 | [`main.py`](../main.py) |
+| 配置、入站分发、会话转换与发送 | [`config.py`](../config.py) · [`adapter.py`](../adapter.py) · [`event.py`](../event.py) |
+| Native 协议、媒体、持久化与回执 | [`native_client.py`](../native_client.py) · [`state.py`](../state.py) · [`forwarded_media.py`](../forwarded_media.py) |
+| 聊天工具、权限、好友与朋友圈 | [`tool_support.py`](../tool_support.py) · [`history_tools.py`](../history_tools.py) · [`wechat_actions.py`](../wechat_actions.py) · [`friend_requests.py`](../friend_requests.py) · [`moments.py`](../moments.py) |
+| 群聊摘要、排行、循环熔断与表情 | [`summary.py`](../summary.py) · [`group_ranking.py`](../group_ranking.py) · [`loop_guard.py`](../loop_guard.py) · [`sticker_service.py`](../sticker_service.py) |
+| 面板、统计、登录、监控与告警 | [`connection_view.py`](../connection_view.py) · [`views/connection/`](../views/connection/) · [`panel_analytics.py`](../panel_analytics.py) · [`login_session.py`](../login_session.py) · [`connection_monitor.py`](../connection_monitor.py) · [`alert_binding.py`](../alert_binding.py) · [`alert_sender.py`](../alert_sender.py) |

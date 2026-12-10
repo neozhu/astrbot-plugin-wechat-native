@@ -41,6 +41,12 @@ WeChat Native 是 AstrBot 的个人微信适配器。它通过 agent-wechat-nati
 
 仅接入有权操作的微信账号。
 
+## 系统架构
+
+[![WeChat Native 系统架构。图中展示微信客户端、Native 守护进程和 AstrBot 插件的消息收发，以及 SQLite、Plugin KV、管理面板和告警。](docs/wechat-native-system-architecture.png)](docs/wechat-native-system-architecture.png)
+
+[架构说明](docs/architecture.md)
+
 ## 详细文档
 
 - [Docker 部署](docs/deployment.md)提供 Compose 配置、扫码登录和管理 Token 签发步骤。
