@@ -23,6 +23,7 @@ from .friend_requests import (
     legacy_label_target,
     read_contact_for_labels,
 )
+from .moments import MOMENT_ACTIONS, recover_moment
 from .native_client import NativeAPIError, SendError
 from .tool_support import ToolError, context, encode, error_result, result
 
@@ -254,7 +255,10 @@ class WeChatActions:
             if self.adapter.stopped:
                 return
             async with self.adapter.loop_guard.gate(row["thread"]):
-                if row["action"] == "set_labels":
+                if row["action"] in MOMENT_ACTIONS:
+                    current = store.action_intent(row["account"], row["thread"], row["trigger"])
+                    await recover_moment(self.adapter, current)
+                elif row["action"] == "set_labels":
                     async with self.label_set_lock:
                         current = store.action_intent(row["account"], row["thread"], row["trigger"])
                         await self.inspect(current)

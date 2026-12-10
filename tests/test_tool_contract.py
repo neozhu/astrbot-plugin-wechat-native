@@ -151,6 +151,7 @@ async def test_group_subsessions_cannot_expand_history_scope(serve, tmp_path, un
         ("contact_card_context_ttl_seconds", 301),
         ("enable_wechat_actions", "yes"),
         ("wechat_action_admins", "all"),
+        ("moments_cron_job_ids", "all"),
         ("wechat_action_admins", [None]),
         ("admin_token_file", 42),
     ],

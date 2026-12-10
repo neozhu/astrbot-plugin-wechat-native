@@ -10,6 +10,25 @@ from astrbot.api.platform import Platform
 from .event import WeChatNativeEvent, session_id, session_target
 from .native_client import NativeAPIError
 
+try:
+    from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
+except ImportError:
+    from astrbot.core.cron.events import CronMessageEvent
+
+    def _cron_job_id(event):
+        if isinstance(event, CronMessageEvent):
+            job = event.get_extra("cron_job")
+            if isinstance(job, dict) and job.get("type") == "active_agent":
+                return job.get("id")
+        return None
+else:
+
+    def _cron_job_id(event):
+        if isinstance(event, AgentWakeupEvent) and event.source == "cron":
+            return event.source_id
+        return None
+
+
 TOOL_RESULT_MAX_BYTES = 16 * 1024
 
 MESSAGES = {
@@ -230,6 +249,50 @@ def is_native_event(event):
     return (
         isinstance(event, WeChatNativeEvent) and isinstance(adapter, WeChatNativeAdapter)
     ) or _is_owned_reloaded_native_event(event, adapter, WeChatNativeAdapter)
+
+
+def scheduled_moment_context(event):
+    from .adapter import WeChatNativeAdapter
+
+    job_id = _cron_job_id(event)
+    if not isinstance(job_id, str) or not job_id or not event.is_admin():
+        raise ToolError("permission_denied")
+    if not event.is_private_chat() or event.session.platform_id != event.get_platform_id():
+        raise ToolError("permission_denied")
+    adapter = event.context_obj.get_platform_inst(event.session.platform_id)
+    if not isinstance(adapter, WeChatNativeAdapter):
+        raise ToolError("permission_denied")
+    cfg = adapter.native_config
+    if job_id not in cfg.moments_cron_job_ids or adapter.client.account_id != cfg.account_id:
+        raise ToolError("permission_denied")
+    try:
+        thread = session_target(event.session.session_id, cfg.account_id)
+    except (ValueError, TypeError, AttributeError):
+        raise ToolError("permission_denied") from None
+    if (
+        event.session.session_id != session_id(cfg.account_id, thread)
+        or thread.endswith(("@chatroom", "@im.chatroom"))
+        or not cfg.enable_private_reply
+        or (cfg.allowed_users and thread not in cfg.allowed_users)
+    ):
+        raise ToolError("permission_denied")
+    if (
+        adapter.stopped
+        or adapter._state_closed
+        or adapter.client.closed
+        or event.is_stopped()
+        or not adapter.state.server_id
+    ):
+        raise ToolError("not_available")
+    if adapter.loop_guard.blocked(thread):
+        raise ToolError("not_available", "loop_cooldown")
+    run_id = event.message_obj.message_id
+    if not isinstance(run_id, str) or not run_id:
+        raise ToolError("permission_denied")
+    ctx = ToolContext(
+        event, adapter, cfg.account_id, thread, event.get_sender_id(), f"cron:{run_id}"
+    )
+    return ctx, job_id
 
 
 def context(

@@ -559,6 +559,10 @@ class StateStore:
         ).fetchone()
         return dict(row) if row else None
 
+    def action_intent_by_key(self, key):
+        row = self.db.execute("SELECT * FROM action_intents WHERE key=?", (key,)).fetchone()
+        return dict(row) if row else None
+
     def claim_action(
         self,
         account,

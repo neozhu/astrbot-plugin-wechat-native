@@ -47,12 +47,19 @@ from .group_ranking import (
 from .history_tools import run_read
 from .login_session import LoginSessionManager
 from .mention_tools import run_mention
+from .moments import (
+    DELETE_MOMENT,
+    POST_MOMENT,
+    SCHEDULED_MOMENT,
+    publish_scheduled_moment,
+    run_moment_command,
+)
 from .music_tools import SEND_MUSIC, direct_music_request, music_context, music_result
 from .state import clean_sticker_caption
 from .sticker_commands import run_sticker_command
 from .sticker_tools import run_sticker
 from .summary import SUMMARY_SYSTEM_PROMPT, summary_prompt
-from .tool_support import ToolError, encode, is_native_event, result
+from .tool_support import ToolError, encode, is_native_event, result, scheduled_moment_context
 from .tool_support import context as tool_context
 from .wechat_actions import (
     GROUP_SETTINGS,
@@ -581,6 +588,33 @@ class WeChatNativePlugin(Star):
     async def terminate(self):
         await self.connection_monitor.stop()
 
+    @filter.llm_tool(name=SCHEDULED_MOMENT)
+    async def publish_moment(self, event: AstrMessageEvent, text: str) -> str:
+        """由已授权的 AstrBot 定时任务公开发布一条文字朋友圈。
+
+        Args:
+            text(str): 要发布的最终正文。有值得发布的内容时才调用。
+        """
+        return await publish_scheduled_moment(event, text)
+
+    @filter.command("发朋友圈")
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    async def post_moment(self, event: AstrMessageEvent):
+        try:
+            if reply := await run_moment_command(event, POST_MOMENT):
+                yield event.plain_result(reply)
+        finally:
+            event.stop_event()
+
+    @filter.command("删朋友圈")
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    async def delete_moment(self, event: AstrMessageEvent):
+        try:
+            if reply := await run_moment_command(event, DELETE_MOMENT):
+                yield event.plain_result(reply)
+        finally:
+            event.stop_event()
+
     @filter.command("表情包同步")
     @filter.permission_type(filter.PermissionType.ADMIN)
     async def sticker_library(self, event: AstrMessageEvent):
@@ -661,6 +695,16 @@ class WeChatNativePlugin(Star):
             await self.alert_bindings.execute_friend("status", event, native_bot_id)
         )
         event.stop_event()
+
+    @filter.on_llm_request()
+    async def scope_scheduled_moment_tool(self, event: AstrMessageEvent, req: ProviderRequest):
+        if not req.func_tool or not req.func_tool.get_tool(SCHEDULED_MOMENT):
+            return
+        try:
+            scheduled_moment_context(event)
+        except ToolError:
+            tools = [tool for tool in req.func_tool.tools if tool.name != SCHEDULED_MOMENT]
+            req.func_tool = ToolSet(tools) if tools else None
 
     @filter.on_llm_request()
     async def scope_article_tool(self, event: AstrMessageEvent, req: ProviderRequest):

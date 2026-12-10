@@ -27,7 +27,7 @@ desc: |
   联系人标签、拼音搜索和新增群管理功能需要 Native v4.2.0 或更新版本。
   部分应用场景依赖 AstrBot 的模型、工具及扩展配置。
   详细配置与使用说明请参阅项目 README。
-version: 0.4.9
+version: 0.4.10
 author: neozhu
 category: platform_adapter
 repo: https://github.com/neozhu/astrbot-plugin-wechat-native

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.10 — 2026-12-10
+
+- Publish public text Moments from an administrator private chat with `/发朋友圈`. Publish original text or quote a link card, a prepared article summary, or a briefing. Use `/删朋友圈 <ID>` to delete a Moment published by the current WeChat account.
+- Add the `publish_moment` tool for scheduled AstrBot jobs authorized through the robot's `moments_cron_job_ids` setting. Authorized jobs can publish automatically and return a Moment ID or a Native job ID.
+- Record publication intents before submission, reuse the original job for duplicate calls, and retain uncertain outcomes for review.
+
+Moments publishing and deletion require Native v4.3.0 or newer. Verification used a mock Native server. Live WeChat account verification is pending. [Moments usage and scheduled publishing](docs/features.md#发布和删除朋友圈native-v430)
+
 ## 0.4.9 — 2026-12-09
 
 - Recover uncertain contact label updates on Native v4.2.0 by checking the operation receipt or reading back the contact's saved labels. Native v4.1.x continues to use the original idempotency key.

@@ -1236,6 +1236,23 @@ class NativeClient:
             "GET", self.prefix + "/operations/" + quote(operation_id, safe="")
         )
 
+    async def post_moment(self, body: dict, key: str) -> dict:
+        return await self._request(
+            "POST",
+            self.prefix + "/moments",
+            expected_status=202,
+            json=body,
+            headers={"Idempotency-Key": key},
+        )
+
+    async def moment_post_operation(self, operation_id: str) -> dict:
+        return await self._request(
+            "GET", self.prefix + "/account-operations/" + quote(operation_id, safe="")
+        )
+
+    async def delete_moment(self, moment_id: str) -> dict:
+        return await self._request("DELETE", self.prefix + "/moments/" + quote(moment_id, safe=""))
+
     async def recall_message(self, message_id: str, server_id: str, key: str):
         return await self._request(
             "POST",
