@@ -563,6 +563,16 @@ class StateStore:
         row = self.db.execute("SELECT * FROM action_intents WHERE key=?", (key,)).fetchone()
         return dict(row) if row else None
 
+    def confirmed_action(self, account, thread, action, own_sender, operation_id):
+        return (
+            self.db.execute(
+                "SELECT 1 FROM action_intents WHERE account=? AND thread=? AND action=? "
+                "AND own_sender=? AND operation_id=? AND status='success' LIMIT 1",
+                (account, thread, action, own_sender, operation_id),
+            ).fetchone()
+            is not None
+        )
+
     def claim_action(
         self,
         account,
@@ -637,6 +647,7 @@ class StateStore:
             for row in self.db.execute(
                 "SELECT * FROM action_intents WHERE account=? "
                 "AND status IN ('pending','needs_review') "
+                "AND action NOT IN ('wechat_save_favorite_note','wechat_get_favorite_note') "
                 "ORDER BY (action='set_labels' AND operation_id IS NULL), created LIMIT 100",
                 (account,),
             )

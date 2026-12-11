@@ -90,6 +90,13 @@ RED_PACKET_TEMPLATES = (
 )
 
 
+@dataclass(frozen=True)
+class FavoriteNoteAttachment:
+    filename: str
+    content_type: str
+    data: bytes = field(repr=False)
+
+
 @dataclass
 class RedPacketReplies:
     last_attempt: float = float("-inf")
@@ -1526,6 +1533,7 @@ class WeChatNativeAdapter(Platform):
         red_packet: bool = False,
         sticker=None,
         sticker_key=None,
+        favorite_attachment: tuple[str, str, bytes] | None = None,
     ) -> bool:
         if self.stopped:
             raise RuntimeError("WeChat Native 已停止")
@@ -1542,6 +1550,8 @@ class WeChatNativeAdapter(Platform):
                     parts, mentions, reply_id = serialize_chain(
                         chain, group=thread.endswith("@chatroom")
                     )
+                    if favorite_attachment is not None:
+                        parts.append(FavoriteNoteAttachment(*favorite_attachment))
                 if not parts:
                     return False
                 has_text = any(isinstance(part, str) for part in parts)
@@ -1760,7 +1770,9 @@ class WeChatNativeAdapter(Platform):
                     # Resolve each media part with bounded memory before recording an intent.
                     # No later component is attempted after a failure or unknown outcome.
                     if not isinstance(part, str) and sticker is None:
-                        if isinstance(part, Video):
+                        if isinstance(part, FavoriteNoteAttachment):
+                            data, content_type = part.data, part.content_type
+                        elif isinstance(part, Video):
                             data, content_type = await self.client.load_outgoing_video(part)
                         elif isinstance(part, Record):
                             data, content_type = await load_outgoing_voice(part)
@@ -1815,6 +1827,16 @@ class WeChatNativeAdapter(Platform):
                                 record_job=lambda job_id: self.state.record_send_id(key, job_id),
                                 before_send=check_current_source,
                                 record_chunks=record_voice_progress,
+                            )
+                        elif isinstance(part, FavoriteNoteAttachment):
+                            receipt = await self.client.send_favorite_attachment(
+                                thread,
+                                data,
+                                content_type,
+                                part.filename,
+                                key,
+                                record_job=lambda job_id: self.state.record_send_id(key, job_id),
+                                before_send=check_current_source,
                             )
                         elif isinstance(part, Video):
                             receipt = await self.client.send_video(

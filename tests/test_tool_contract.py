@@ -39,6 +39,8 @@ TOOLS = {
     "wechat_send_contact_card": {"contact_id"},
     "wechat_add_friend_from_card": {"message_id", "message"},
     "wechat_send_music_card": {"url", "title", "singer"},
+    "wechat_save_favorite_note": {"text", "include_quote"},
+    "wechat_get_favorite_note": {"favorite_id"},
     "wechat_publish_moment": {"text", "include_quote"},
     "wechat_delete_moment": {"moment_id"},
 }

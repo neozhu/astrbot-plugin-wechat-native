@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.12 — 2026-12-11
+
+- Let authorized administrators save a note with text and one quoted image or file to the logged-in WeChat account's Favorites, then retrieve it by number in the same private chat. This requires Native v4.5.0 and uses the existing WeChat actions switch. [Favorites note usage](docs/features.md#微信收藏笔记native-v450)
+
 ## 0.4.11 — 2026-12-10
 
 - Replace the `/发朋友圈` and `/删朋友圈` commands with natural-language requests in administrator private chats. The agent composes the post when asked and replies based on the Native receipt.

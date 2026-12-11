@@ -95,10 +95,11 @@ CONFIG_METADATA = {
     },
     "enable_wechat_actions": {
         "type": "bool",
-        "description": "启用当前群管理与消息撤回",
+        "description": "启用群管理、消息撤回与收藏笔记",
         "hint": (
             "群管理需要管理 Token。修改群名、群备注、通讯录状态、群公告和撤回需要管理员白名单；"
             "Native v4.1.0 起还可用 /群邀请二维码 获取当前群二维码。"
+            "Native v4.5.0 起，AstrBot 管理员可在私聊保存和取回收藏笔记。"
         ),
     },
     "moments_cron_job_ids": {
@@ -116,7 +117,7 @@ CONFIG_METADATA = {
     },
     "admin_token_file": {
         "type": "string",
-        "description": "扫码登录、群管理与好友管理 admin Token 文件路径",
+        "description": "扫码登录、群管理、好友管理与收藏笔记 admin Token 文件路径",
         "hint": (
             "默认 /run/secrets/wechat-admin-token；"
             "将宿主机 admin-token 文件只读挂载到此容器内路径，"

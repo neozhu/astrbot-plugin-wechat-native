@@ -205,11 +205,13 @@ docker compose exec agent-wechat wx --server-name local tokens list
 | 日常机器人：文本、图片、语音发送及撤回自身消息 | `send`；撤回目标读取还需要 `read` |
 | 日常机器人：图片、语音、PDF 等附件读取 | `media`，并保留 `read` |
 | 独立管理 Token：机器人自身群昵称、群改名 | `admin`，限制到当前 Native 账号 |
+| 微信收藏笔记（Native v4.5.0） | 创建使用独立管理 Token 的 `admin`。取回使用日常 Token 的 `read`、`media` 和 `send` |
 | 运维 CLI：登录、连接、断开账号 | `login`；本例 CLI 使用已有 owner 凭据 |
 | 标记已读 | `read-state`，本插件的新工具不需要 |
 | Native 通话 | `calls`，本插件不需要 |
 
 为日常机器人另行签发受限 Token 时，使用 `--scopes read --scopes send --scopes media`。
+要使用微信收藏笔记，请将 Compose 中 `agent-wechat` 服务的镜像标签设为 `v4.5.0` 或更新版本。 [收藏笔记用法](features.md#微信收藏笔记native-v450)
 本部署最初生成的 `api-token` 是 `server.toml` 配置的 owner 凭据，已覆盖这些权限；不要覆盖它来改 scope。
 上面的 `admin-token` 是独立签发的凭据。[Native v2.7.1 的 scope 检查](https://github.com/thisnick/agent-wechat/blob/v2.7.1/packages/native-client-rust/crates/wechat-api/src/lib.rs#L103-L113)允许 `admin` 通过其他 scope 的检查，
 所以管理 Token 不必再叠加 `read`、`send` 或 `media`。插件仍将日常与群管理请求交给各自客户端。
@@ -238,7 +240,7 @@ docker compose exec -T astrbot python -c \
 需要使用新工具时，继续填写：
 
 - `enable_history_tools`：`true`，启用当前聊天历史和群资料读取。
-- `enable_wechat_actions`：`true`，启用群昵称、群改名和自身消息撤回。
+- `enable_wechat_actions`：`true`，启用群昵称、群改名、自身消息撤回和管理员私聊的[收藏笔记](features.md#微信收藏笔记native-v450)。
 - `wechat_action_admins`：管理员真实 `senderId` 列表，例如 `["wxid_admin"]`。群改名和撤回只允许这些账号；空列表不授权任何人。
 
 `api-token` 和 `admin-token` 的宿主机目录都是 `/opt/agent-wechat-native/`，**机器人必须填上面列出的容器内路径**。

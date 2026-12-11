@@ -25,6 +25,21 @@
 英文等价命令为 `/bind_alert`、`/test_alert`、`/alert_status`、`/unbind_alert`。
 每次事故最多尝试一次断线和一次恢复通知；平台调用成功不等于实际送达。
 
+## 微信收藏笔记（Native v4.5.0）
+
+启用 `enable_wechat_actions`，为当前 Native 账号配置独立的 `admin_token_file`。日常 Token 保留 `read`、`media` 和 `send` 权限。如果当前人格限制了可用工具，请启用 `wechat_save_favorite_note` 和 `wechat_get_favorite_note`。这两个工具只在符合机器人私聊规则的 AstrBot 管理员私聊中使用。 [Token 配置](deployment.md)
+
+| 场景 | 在管理员私聊中发出请求 |
+| --- | --- |
+| 存一条文字笔记 | 「把刚才的三条要点存为收藏笔记，首行写‘交付说明’。」 |
+| 同时存原文件 | 开启 `enable_media` 后，引用当前私聊里的 PDF 说「提炼验收日期和条件，把原文件一起收藏。」如果已经有摘要，也可直接用摘要作为正文。 |
+| 存公众号阅读笔记 | 引用公众号卡片说「总结成三条，加上原文链接，存为收藏笔记。」读取文章正文需要启用 [公众号正文读取](#公众号正文读取native-v420)。 |
+| 按编号取回 | 「取回收藏笔记 41。」使用保存成功时回复的编号。机器人在发起保存的同一个管理员私聊发回正文和可用原附件。 |
+
+笔记存进 **Native 登录的微信账号**。如果是独立机器人号，可在机器人私聊按编号取回，或用该账号打开微信「收藏」。正文最多 12 KiB，可附当前私聊引用的一张图片或一个文件。取回的原件以文件消息发送，图片上限 10 MiB，其他文件上限 20 MiB。正文或附件暂时无法取回时，回复会标明缺少的部分。插件按编号读取通过当前私聊保存的笔记。 [Native 收藏笔记接口](https://github.com/thisnick/agent-wechat/pull/1202) · [附件读取接口](https://github.com/thisnick/agent-wechat/pull/1206)
+
+保存结果待核查时，先在 Native 登录账号的「收藏」中查看。微信每次接受新建笔记都会创建一条记录。插件使用意图记录保护重复提交，数据库只记录核对所需的摘要值、编号和状态。AstrBot 宿主可能在 `INFO` 工具日志里记录笔记参数，可按 [宿主日志设置](#微信好友管理native-v271) 将全局日志级别设为 `WARNING`。
+
 ## 发布和删除朋友圈（Native v4.3.0）
 
 在当前微信机器人的 AstrBot 管理员私聊中直接说明想做什么。若人格配置了可用工具列表，请启用 `wechat_publish_moment` 和 `wechat_delete_moment`。需要 Native v4.3.0 或更新版本，账号 Token 需要 `read` 和 `send` 权限。
@@ -593,7 +608,7 @@ Loop Breaker 默认开启。每个账号、每个聊天独立统计：60 秒内�
 | 配置 | 默认值 | 用途 |
 |---|---|---|
 | `enable_history_tools` | `false` | 开启历史搜索、最近消息、群资料及成员查询。管理员私聊也可搜索群 |
-| `enable_wechat_actions` | `false` | 开启当前群管理及自身消息撤回 |
+| `enable_wechat_actions` | `false` | 开启当前群管理、自身消息撤回和管理员私聊的收藏笔记 |
 | `wechat_action_admins` | `[]` | 可管理群设置和撤回消息的真实 `senderId`，空列表不授权任何人 |
 | `admin_token_file` | `/run/secrets/wechat-admin-token` | 独立管理凭据文件，群管理使用此凭据 |
 

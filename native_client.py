@@ -1236,6 +1236,83 @@ class NativeClient:
             "GET", self.prefix + "/operations/" + quote(operation_id, safe="")
         )
 
+    async def add_favorite_note(self, note: dict):
+        return await self._request(
+            "POST",
+            self.prefix + "/favorites",
+            json={"note": note},
+            timeout=aiohttp.ClientTimeout(total=self.media_timeout),
+        )
+
+    async def favorite_note(self, favorite_id: int) -> dict:
+        return await self._request("GET", f"{self.prefix}/favorites/{favorite_id}")
+
+    async def _favorite_asset(self, path, favorite_id, item_id, kind, asset_id=None):
+        items = (await self._request("GET", path + "/media")).get("items")
+        if not isinstance(items, list) or len(items) > 16:
+            raise MediaError("unavailable")
+        matches = [
+            item
+            for item in items
+            if isinstance(item, dict)
+            and item.get("accountId") == self.account_id
+            and type(item.get("favoriteId")) is int
+            and item["favoriteId"] == favorite_id
+            and item.get("itemId") == item_id
+            and item.get("kind") == kind
+            and item.get("variant") == "original"
+            and isinstance(item.get("id"), str)
+            and 0 < len(item["id"]) <= 512
+            and (asset_id is None or item["id"] == asset_id)
+        ]
+        if len(matches) != 1:
+            raise MediaError("unavailable")
+        return matches[0]
+
+    async def favorite_attachment(
+        self, favorite_id: int, item_id: str, kind: str, *, max_bytes: int
+    ):
+        path = f"{self.prefix}/favorites/{favorite_id}/items/{quote(item_id, safe='')}"
+        async with asyncio.timeout(self.media_timeout):
+            asset = await self._favorite_asset(path, favorite_id, item_id, kind)
+            asset_id = asset["id"]
+            if any(
+                type(asset.get(field)) is int and asset[field] > max_bytes
+                for field in ("byteLength", "advertisedByteLength")
+            ):
+                raise MediaError("too_large")
+            state = asset.get("state")
+            if state == "pending" or (
+                state in ("failed", "cancelled") and asset.get("retryable") is True
+            ):
+                job = await self._request(
+                    "POST",
+                    path + "/media-transfers",
+                    expected_status=202,
+                    json={"assetId": asset_id, "quality": "original"},
+                )
+                await self._poll_media_job(
+                    job.get("id"),
+                    message_id=None,
+                    initial=job,
+                    asset_id=asset_id,
+                    item_id=item_id,
+                )
+                asset = await self._favorite_asset(path, favorite_id, item_id, kind, asset_id)
+            size, sha = asset.get("byteLength"), asset.get("sha256")
+            if (
+                asset.get("state") != "available"
+                or type(size) is not int
+                or not 0 < size <= max_bytes
+                or not isinstance(sha, str)
+                or re.fullmatch(r"[0-9a-fA-F]{64}", sha) is None
+            ):
+                raise MediaError("unavailable")
+            data, content_type = await self.media_content(asset_id, max_bytes=max_bytes)
+            if len(data) != size or hashlib.sha256(data).hexdigest() != sha.lower():
+                raise MediaError("unavailable")
+            return data, content_type, asset.get("filename")
+
     async def post_moment(self, body: dict, key: str) -> dict:
         return await self._request(
             "POST",
@@ -1613,7 +1690,7 @@ class NativeClient:
         self,
         job_id: str | None,
         *,
-        message_id: str,
+        message_id: str | None,
         initial: dict | None = None,
         asset_id: str | None = None,
         quoted: bool = False,
@@ -2694,6 +2771,20 @@ class NativeClient:
             logger.warning("WeChat Native 表情制备失败，改用图片发送")
             return None
 
+    async def send_favorite_attachment(
+        self, thread, data, content_type, filename, key, *, record_job, before_send
+    ):
+        return await self._send_media(
+            thread,
+            data,
+            content_type,
+            key,
+            kind="file",
+            filename=filename,
+            record_job=record_job,
+            before_send=before_send,
+        )
+
     async def _send_media(
         self,
         thread: str,
@@ -2809,13 +2900,13 @@ class NativeClient:
                     )
                     if complete_voice:
                         return value
-                    accepted_video = (
-                        kind == "video"
+                    accepted_media = (
+                        kind in {"file", "video"}
                         and state == "accepted"
                         and result.get("profileProjection") != "pending"
                     )
                     if (
-                        (kind == "image" or accepted_video)
+                        (kind == "image" or accepted_media)
                         and isinstance(value.get("serverMessageId"), str)
                         and value["serverMessageId"]
                         and isinstance(ids, list)
