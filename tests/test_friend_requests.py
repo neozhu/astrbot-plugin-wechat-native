@@ -401,6 +401,8 @@ async def test_keyless_label_intent_restarts_without_listing_contacts(serve, tmp
     async def handler(req):
         if req.path == "/v1/accounts/a/messages/m2":
             return web.json_response(msg)
+        if req.method == "GET" and req.path == "/v1/accounts/a/contacts/user":
+            return web.json_response({"id": "user", "username": "user"})
         calls.append((req.method, req.path))
         assert req.path == "/v1/accounts/a/contacts/wxid_alice"
         if req.method == "PATCH":
@@ -461,6 +463,8 @@ async def test_label_retry_requires_a_new_trigger_and_the_same_set(serve, tmp_pa
     async def handler(req):
         if req.path.startswith("/v1/accounts/a/messages/"):
             return web.json_response(msg)
+        if req.method == "GET" and req.path == "/v1/accounts/a/contacts/user":
+            return web.json_response({"id": "user", "username": "user", "displayName": "User"})
         if req.path == "/v1/accounts/a/operations/op-1":
             operation = contact_operation("set_labels")
             operation["state"] = native_state
@@ -1133,6 +1137,8 @@ async def test_wecom_search_handle_is_bound_to_admin_and_expires(serve, tmp_path
         calls.append(req.path)
         if req.path.endswith("/messages/m2"):
             return web.json_response(second)
+        if req.method == "GET" and req.path.endswith("/contacts/second"):
+            return web.json_response({"id": "second", "username": "second"})
         assert req.path.endswith("/search/contacts")
         return web.json_response(
             {
@@ -1156,7 +1162,11 @@ async def test_wecom_search_handle_is_bound_to_admin_and_expires(serve, tmp_path
         now += 60
         output = json.loads(await plugin.wechat_send_friend_request(event, handle))
         assert output["reason"] == "stale_recipient_reference"
-        assert calls == ["/v1/accounts/a/search/contacts", "/v1/accounts/a/messages/m2"]
+        assert calls == [
+            "/v1/accounts/a/search/contacts",
+            "/v1/accounts/a/messages/m2",
+            "/v1/accounts/a/contacts/second",
+        ]
     finally:
         await adapter.terminate()
 
