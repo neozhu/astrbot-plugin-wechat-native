@@ -9,4 +9,10 @@ target-version = "py312"
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "ASYNC"]
+select = ["E", "F", "I", "ASYNC", "TID251"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"logging".msg = "Use `from astrbot.api import logger` instead of Python's `logging` module."

@@ -5,13 +5,84 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
+  lint:
+    name: Lint & Guardrails
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install pinned Ruff
+        run: python -m pip install "$(grep -E '^ruff==' requirements-dev.txt)"
+      - name: Lint Python
+        run: ruff check .
+      - name: Check formatting on changed Python files
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          mapfile -t changed_py < <(git diff --name-only --diff-filter=ACMR "$BASE_SHA" "$HEAD_SHA" -- '*.py')
+          if (( ${#changed_py[@]} > 0 )); then
+            ruff format --check "${changed_py[@]}"
+          else
+            echo "No changed Python files to check."
+          fi
+      - name: Check Plugin View JavaScript syntax
+        run: node --check views/connection/app.js
+      - name: Compile all Python modules
+        run: python -m compileall -q -x '(\.venv|dist|build|\.git)' .
+      - name: Check repository guardrails and packaging
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import ast
+          import pathlib
+          import re
+          import sys
+
+          root = pathlib.Path(".")
+          errors = []
+
+          for path in sorted(root.glob("*.py")):
+              tree = ast.parse(path.read_text(encoding="utf-8"), str(path))
+              if path.name != "adapter.py":
+                  for node in ast.walk(tree):
+                      if isinstance(node, ast.Attribute) and node.attr == "_send_tasks":
+                          errors.append(
+                              f"{path.name}:{node.lineno}: use track_send_task from adapter.py instead of touching _send_tasks directly"
+                          )
+
+          metadata = (root / "metadata.yaml").read_text(encoding="utf-8")
+          if not re.search(r"^version:\s*[0-9]+\.[0-9]+\.[0-9]+\s*$", metadata, re.MULTILINE):
+              errors.append("metadata.yaml: missing valid semver `version: X.Y.Z`")
+
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}")
+              sys.exit(1)
+          print("All repository guardrails passed.")
+          PY
+          git archive --format=zip --prefix=astrbot_plugin_wechat_native/ --output=/tmp/package-check.zip HEAD
+          rm -f /tmp/package-check.zip
   test:
+    name: Test
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
           cache: pip
@@ -22,12 +93,5 @@ jobs:
         run: python -m pip install -r requirements-dev.txt
       - name: Install Chromium for Plugin View tests
         run: python -m playwright install --with-deps chromium
-      - name: Lint
-        run: ruff check .
       - name: Test with mock Native HTTP/SSE (no WeChat credentials)
-        run: python -m pytest --cov=. --cov-report=term-missing
-      - name: Compile plugin modules
-        run: >-
-          python -m compileall -q main.py adapter.py config.py event.py native_client.py state.py
-          connection_view.py loop_guard.py tool_support.py history_tools.py wechat_actions.py
-          connection_probe.py login_session.py connection_monitor.py alert_binding.py alert_sender.py
+        run: python -m pytest --cov=. --cov-report=term-missing --cov-fail-under=90
