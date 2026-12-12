@@ -4,6 +4,8 @@ import asyncio
 import base64
 import io
 import re
+import time
+from collections import OrderedDict
 from datetime import UTC, datetime
 from urllib.parse import quote, unquote, urlsplit
 
@@ -203,6 +205,56 @@ def targeted_pat_sender(raw: dict, self_id: str) -> str | None:
     ):
         return None
     return sender
+
+
+class SenderNames:
+    """Keep display names local to one adapter and chat."""
+
+    def __init__(self):
+        self._cache = OrderedDict()
+
+    async def resolve(self, client, account, thread, sender):
+        from .native_client import NativeAPIError
+
+        key = (thread, sender)
+        cached = self._cache.get(key)
+        if cached and time.monotonic() < cached[0]:
+            return cached[1]
+        try:
+            async with asyncio.timeout(1):
+                if thread.endswith("@chatroom"):
+                    lookup = await client.group_member(thread, sender)
+                    if (
+                        lookup.get("accountId", account) != account
+                        or lookup.get("groupId") != thread
+                        or lookup.get("username") != sender
+                        or lookup.get("state") != "present"
+                    ):
+                        return sender
+                    row = lookup.get("member")
+                    if not isinstance(row, dict) or row.get("groupId", thread) != thread:
+                        return sender
+                    fields = ("roomDisplayName", "displayName", "mentionName")
+                else:
+                    row = await client.contact(sender)
+                    if row.get("id", sender) != sender or row.get("deleted") is True:
+                        return sender
+                    # Private contact remarks can contain notes intended only for the bot owner.
+                    fields = ("nickname", "displayName")
+        except (NativeAPIError, TimeoutError):
+            return sender
+        if row.get("accountId", account) != account or row.get("username") != sender:
+            return sender
+        for field in fields:
+            value = row.get(field)
+            if isinstance(value, str) and value.strip():
+                name = " ".join(value.split())[:64]
+                self._cache[key] = (time.monotonic() + 600, name)
+                self._cache.move_to_end(key)
+                if len(self._cache) > 2048:
+                    self._cache.popitem(last=False)
+                return name
+        return sender
 
 
 def convert_message(

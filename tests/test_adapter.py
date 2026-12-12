@@ -109,6 +109,112 @@ async def make_adapter(
     return adapter, queue, msg, sent
 
 
+async def test_sender_name_is_scoped_to_chat_and_preserved_for_media(serve, tmp_path):
+    lookups = []
+
+    async def profile_serve(default_handler):
+        async def handler(req):
+            if req.path.endswith("/contacts/wxid_test"):
+                lookups.append("private")
+                return web.json_response(
+                    {"id": "wxid_test", "username": "wxid_test", "displayName": "张三"}
+                )
+            if req.path.endswith("/members/wxid_test"):
+                group = req.path.split("/")[-3]
+                lookups.append(group)
+                return web.json_response(
+                    member_lookup(
+                        "wxid_test",
+                        groupId=group,
+                        member={
+                            "username": "wxid_test",
+                            "roomDisplayName": "  小张  " if group == "a@chatroom" else "",
+                            "displayName": "张同学",
+                        },
+                    )
+                )
+            return await default_handler(req)
+
+        return await serve(handler)
+
+    raw = message(senderId="wxid_test", body="jrrp")
+    adapter, queue, _, _ = await make_adapter(
+        profile_serve, tmp_path, raw, group_reply_mode="all"
+    )
+    try:
+        cases = [
+            ("wxid_test", 1, "张三"),
+            ("a@chatroom", 1, "小张"),
+            ("b@chatroom", 1, "张同学"),
+            ("a@chatroom", 3, "小张"),
+        ]
+        for index, (thread, kind, name) in enumerate(cases, 1):
+            raw.update(id=f"m{index}", serverId=str(index), threadId=thread, type=kind)
+            await adapter.process_native_event(native_event(raw, str(index)))
+            event = await asyncio.wait_for(queue.get(), 2)
+            assert event.get_sender_id() == "wxid_test"
+            assert event.get_sender_name() == name
+        assert lookups == ["private", "a@chatroom", "b@chatroom"]
+    finally:
+        await adapter.terminate()
+
+
+@pytest.mark.parametrize("status", [404, 200])
+async def test_sender_name_falls_back_to_id_for_missing_or_wrong_contact(serve, tmp_path, status):
+    async def profile_serve(default_handler):
+        async def handler(req):
+            if req.path.endswith("/contacts/wxid_test"):
+                return web.json_response(
+                    {"username": "other", "displayName": "其他人"}, status=status
+                )
+            return await default_handler(req)
+
+        return await serve(handler)
+
+    raw = message(senderId="wxid_test", threadId="wxid_test")
+    adapter, queue, _, _ = await make_adapter(profile_serve, tmp_path, raw)
+    try:
+        await adapter.process_native_event(native_event(raw))
+        assert queue.get_nowait().get_sender_name() == "wxid_test"
+    finally:
+        await adapter.terminate()
+
+
+async def test_recall_during_sender_lookup_prevents_handoff(serve, tmp_path):
+    started = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def profile_serve(default_handler):
+        async def handler(req):
+            if req.path.endswith("/contacts/peer"):
+                started.set()
+                await resume.wait()
+                return web.json_response({"id": "peer", "username": "peer", "nickname": "小张"})
+            return await default_handler(req)
+
+        return await serve(handler)
+
+    adapter, queue, raw, _ = await make_adapter(profile_serve, tmp_path, message(senderId="peer"))
+    pending = asyncio.create_task(adapter.process_native_event(native_event(raw)))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        await adapter.process_native_event(
+            {
+                "cursor": "2",
+                "kind": "message.recalled",
+                "data": {"messageId": "m1", "threadId": "peer", "serverId": "900"},
+            }
+        )
+        resume.set()
+        await pending
+        assert queue.empty()
+        assert adapter.state.message_status("m1") == "recalled"
+    finally:
+        resume.set()
+        await asyncio.gather(pending, return_exceptions=True)
+        await adapter.terminate()
+
+
 @pytest.mark.parametrize("subtype", [3, 4, 5])
 async def test_link_card_text_reaches_astrbot_without_media(serve, tmp_path, subtype):
     raw = message(

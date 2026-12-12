@@ -40,6 +40,7 @@ from .config import (
 )
 from .contact_card_tools import CARD_TYPES, ContactCards, card_summary
 from .event import (
+    SenderNames,
     WeChatNativeEvent,
     convert_message,
     has_real_mention,
@@ -183,6 +184,7 @@ class WeChatNativeAdapter(Platform):
         self._send_tasks = set()
         self._media_tasks = set()
         self._media_semaphore = asyncio.Semaphore(MAX_CONCURRENT_MEDIA_TASKS)
+        self._sender_names = SenderNames()
         self._recent_group_images = OrderedDict()
         self._recent_group_pdfs = OrderedDict()
         self._recent_group_voices = OrderedDict()
@@ -979,6 +981,7 @@ class WeChatNativeAdapter(Platform):
                         voice_bytes=voice_bytes,
                         sticker=is_sticker,
                     )
+                    enriched.sender = wrapped.message_obj.sender
                     event = WeChatNativeEvent(enriched, self)
                 event.set_extra("wechat_native_media_kind", media_kind)
                 if is_pdf:
@@ -1353,6 +1356,16 @@ class WeChatNativeAdapter(Platform):
             )
         if fresh and cacheable and not is_summary_command(converted.message_str):
             self.summary_cache.add(raw)
+        if fresh and eligible and converted.sender.user_id != self.bot_self_id:
+            converted.sender.nickname = await self._sender_names.resolve(
+                self.client, self.native_config.account_id, thread, converted.sender.user_id
+            )
+            if (
+                self.stopped
+                or self._state_closed
+                or self.state.message_status(message_id) != "queued"
+            ):
+                return
         if fresh and kind == "text":
             wrapped = WeChatNativeEvent(converted, self)
             await self._expand_group_forwarded_quote(raw, wrapped)

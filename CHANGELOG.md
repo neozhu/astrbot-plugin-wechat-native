@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.13 — 2026-12-12
+
+- Fix #38. AstrBot plugins calling `get_sender_name()` now receive the sender's WeChat nickname in private chats or their group display name in group chats. The WeChat ID remains the fallback when no name is available.
+
 ## 0.4.12 — 2026-12-11
 
 - Let authorized administrators save a note with text and one quoted image or file to the logged-in WeChat account's Favorites, then retrieve it by number in the same private chat. This requires Native v4.5.0 and uses the existing WeChat actions switch. [Favorites note usage](docs/features.md#微信收藏笔记native-v450)
