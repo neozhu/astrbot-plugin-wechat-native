@@ -68,7 +68,7 @@ from .state import clean_sticker_caption
 from .sticker_commands import run_sticker_command
 from .sticker_tools import run_sticker
 from .summary import SUMMARY_SYSTEM_PROMPT, summary_prompt
-from .tool_support import ToolError, encode, is_native_event, result
+from .tool_support import ToolError, encode, hide_tools, is_native_event, result
 from .tool_support import context as tool_context
 from .wechat_actions import (
     GROUP_SETTINGS,
@@ -756,8 +756,7 @@ class WeChatNativePlugin(Star):
             if admin is not None and admin.account_id == ctx.account:
                 hidden.discard(SAVE_FAVORITE_NOTE)
         if hidden:
-            tools = [tool for tool in req.func_tool.tools if tool.name not in hidden]
-            req.func_tool = ToolSet(tools) if tools else None
+            hide_tools(req, hidden)
 
     @filter.on_llm_request()
     async def scope_moment_tools(self, event: AstrMessageEvent, req: ProviderRequest):
@@ -771,8 +770,7 @@ class WeChatNativePlugin(Star):
         except ToolError:
             hidden = present
         if hidden:
-            tools = [tool for tool in req.func_tool.tools if tool.name not in hidden]
-            req.func_tool = ToolSet(tools) if tools else None
+            hide_tools(req, hidden)
 
     @filter.on_llm_request()
     async def scope_article_tool(self, event: AstrMessageEvent, req: ProviderRequest):
@@ -784,8 +782,7 @@ class WeChatNativePlugin(Star):
                 return
             except ToolError:
                 pass
-        tools = [tool for tool in req.func_tool.tools if tool.name != READ_ARTICLE]
-        req.func_tool = ToolSet(tools) if tools else None
+        hide_tools(req, {READ_ARTICLE})
 
     @filter.on_llm_request()
     async def scope_friend_tools(self, event: AstrMessageEvent, req: ProviderRequest):
@@ -797,8 +794,7 @@ class WeChatNativePlugin(Star):
                 return
             except ToolError:
                 pass
-        tools = [tool for tool in req.func_tool.tools if tool.name not in FRIEND_TOOLS]
-        req.func_tool = ToolSet(tools) if tools else None
+        hide_tools(req, FRIEND_TOOLS)
 
     @filter.on_llm_request()
     async def scope_group_management_tools(self, event: AstrMessageEvent, req: ProviderRequest):
@@ -814,8 +810,7 @@ class WeChatNativePlugin(Star):
             except ToolError:
                 hidden.add(tool.name)
         if hidden:
-            tools = [tool for tool in req.func_tool.tools if tool.name not in hidden]
-            req.func_tool = ToolSet(tools) if tools else None
+            hide_tools(req, hidden)
 
     @filter.on_llm_request()
     async def scope_pat_tool(self, event: AstrMessageEvent, req: ProviderRequest):
@@ -827,8 +822,7 @@ class WeChatNativePlugin(Star):
                 return
             except ToolError:
                 pass
-        tools = [tool for tool in req.func_tool.tools if tool.name != SEND_PAT]
-        req.func_tool = ToolSet(tools) if tools else None
+        hide_tools(req, {SEND_PAT})
 
     @filter.on_llm_request()
     async def scope_group_note_tools(self, event: AstrMessageEvent, req: ProviderRequest):
@@ -842,8 +836,7 @@ class WeChatNativePlugin(Star):
                 return
             except ToolError:
                 pass
-        tools = [tool for tool in req.func_tool.tools if tool.name not in GROUP_NOTE_TOOLS]
-        req.func_tool = ToolSet(tools) if tools else None
+        hide_tools(req, GROUP_NOTE_TOOLS)
 
     @filter.on_llm_request()
     async def scope_contact_card_tools(self, event: AstrMessageEvent, req: ProviderRequest):
@@ -864,8 +857,7 @@ class WeChatNativePlugin(Star):
                 else:
                     hidden -= scope
         if hidden:
-            tools = [tool for tool in req.func_tool.tools if tool.name not in hidden]
-            req.func_tool = ToolSet(tools) if tools else None
+            hide_tools(req, hidden)
         send_tool = req.func_tool.get_tool(SEND_CARD) if req.func_tool else None
         if (
             send_tool

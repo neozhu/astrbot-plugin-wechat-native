@@ -14,6 +14,7 @@ from .tool_support import (
     ToolError,
     context,
     encode,
+    find_quoted_message,
     is_native_event,
     result,
     scheduled_moment_context,
@@ -87,22 +88,7 @@ async def _quoted_message(ctx, raw):
     if not isinstance(reference, dict):
         raise ToolError("invalid_request", "moment_quote")
     server_id, sender = reference.get("serverId"), reference.get("senderId")
-    app_type = reference.get("appMessageType")
-    store, client = ctx.adapter.state, ctx.adapter.client
-
-    def matches(item):
-        return (
-            isinstance(item, dict)
-            and item.get("accountId") == ctx.account
-            and item.get("threadId") == ctx.thread
-            and item.get("serverId") == server_id
-            and item.get("senderId") == sender
-            and item.get("type") == reference.get("type")
-            and (app_type is None or item.get("appMessageType") == app_type)
-            and item.get("recall") is None
-            and item.get("deleted") is not True
-        )
-
+    store = ctx.adapter.state
     if (
         not _moment_id(server_id)
         or not isinstance(sender, str)
@@ -112,30 +98,15 @@ async def _quoted_message(ctx, raw):
         or store.is_recalled(ctx.thread, server_id)
     ):
         raise ToolError("invalid_request", "moment_quote")
-    message_id = store.find_message_id(ctx.thread, server_id)
     try:
-        if message_id is None:
-            page = await client.messages(ctx.thread, limit=50)
-            items = page.get("items")
-            if isinstance(items, list) and len(items) <= 50:
-                candidates = [item.get("id") for item in items if matches(item)]
-                if len(candidates) == 1:
-                    message_id = candidates[0]
-        if (
-            not isinstance(message_id, str)
-            or not message_id
-            or len(message_id) > 8192
-            or message_id == ctx.message_id
-        ):
+        original = await find_quoted_message(ctx, reference, limit=50, max_id_length=8192)
+        if original is None:
             raise ToolError("invalid_request", "moment_quote")
-        original = await client.message(message_id)
         current = await _current_source(ctx, raw)
     except NativeAPIError:
         raise ToolError("invalid_request", "moment_quote") from None
     if (
-        not matches(original)
-        or original.get("id") != message_id
-        or current.get("quote") != reference
+        current.get("quote") != reference
         or store.is_recalled(ctx.thread, server_id)
         or ctx.event.get_extra("wechat_native_quote_invalidated")
     ):

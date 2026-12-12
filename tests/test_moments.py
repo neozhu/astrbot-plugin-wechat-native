@@ -179,6 +179,27 @@ async def test_scheduled_moment_denies_other_events(serve, tmp_path, overrides):
         await adapter.terminate()
 
 
+async def test_tool_filters_preserve_other_tools_in_order(serve, tmp_path):
+    adapter, event, _ = await tool_event(serve, tmp_path, msg=message())
+    event.role = "member"
+    try:
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        names = [
+            "wechat_get_recent_messages",
+            "wechat_publish_moment",
+            "wechat_save_favorite_note",
+            "wechat_search_messages",
+        ]
+        original = ToolSet([llm_tools.get_func(name) for name in names])
+        request = ProviderRequest(func_tool=original)
+        await plugin.scope_favorite_note_tools(event, request)
+        await plugin.scope_moment_tools(event, request)
+        assert [tool.name for tool in request.func_tool.tools] == [names[0], names[-1]]
+        assert [tool.name for tool in original.tools] == names
+    finally:
+        await adapter.terminate()
+
+
 @pytest.mark.parametrize("thread, role", [("peer", "member"), ("room@chatroom", "admin")])
 async def test_moment_tools_require_an_admin_private_chat(serve, tmp_path, thread, role):
     adapter, event, _ = await tool_event(

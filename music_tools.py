@@ -7,8 +7,7 @@ import unicodedata
 from urllib.parse import urlsplit
 
 from .event import has_real_mention
-from .native_client import NativeAPIError, SendError
-from .tool_support import ToolError, context, error_result, result
+from .tool_support import ToolError, context, error_result, result, submit_or_recover_send
 
 SEND_MUSIC = "wechat_send_music_card"
 MIN_NATIVE_VERSION = (4, 2, 0)
@@ -112,28 +111,14 @@ class MusicCards:
                 card = {"url": url, "title": title}
                 if singer:
                     card["singer"] = singer
-                store.begin_send(key, ctx.message_id, ctx.thread)
-            send_id = previous["send_id"] if previous else None
-            try:
-                receipt = (
-                    await adapter.client.send_intent_receipt(ctx.thread, key, send_id)
-                    if previous
-                    else await adapter.client.send_music_card(ctx.thread, card, key)
-                )
-            except SendError as error:
-                status = "failed" if error.state in {"failed", "cancelled"} else "needs_review"
-                store.finish_send(key, status, error.send_id)
-                return self._send_result(status)
-            except NativeAPIError as error:
-                if previous or error.status == 409:
-                    store.finish_send(key, "needs_review", send_id)
-                    return self._send_result("needs_review")
-                store.finish_send(key, "failed")
-                raise
-            store.finish_send(key, "accepted", receipt["id"])
-            store.mark_message(ctx.message_id, "replied")
-            adapter.loop_guard.outgoing(ctx.thread, key, "", trigger=ctx.message_id)
-            return self._send_result("accepted")
+            status = await submit_or_recover_send(
+                ctx,
+                key,
+                previous,
+                submit=lambda: adapter.client.send_music_card(ctx.thread, card, key),
+                is_conflict=lambda error: error.status == 409,
+            )
+            return self._send_result(status)
 
     @staticmethod
     def _send_result(status, *, replayed=False):

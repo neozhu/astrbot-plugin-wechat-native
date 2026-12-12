@@ -18,7 +18,15 @@ from .native_client import (
     validate_image_bytes,
     validate_pdf_bytes,
 )
-from .tool_support import ToolError, context, encode, error_result, is_native_event, result
+from .tool_support import (
+    ToolError,
+    context,
+    encode,
+    error_result,
+    find_quoted_message,
+    is_native_event,
+    result,
+)
 
 SAVE_FAVORITE_NOTE = "wechat_save_favorite_note"
 GET_FAVORITE_NOTE = "wechat_get_favorite_note"
@@ -88,7 +96,6 @@ async def _quoted_attachment(ctx, reference):
     if not isinstance(reference, dict):
         raise unavailable
     server_id, sender = reference.get("serverId"), reference.get("senderId")
-    store, client = ctx.adapter.state, ctx.adapter.client
     if (
         not isinstance(server_id, str)
         or not server_id
@@ -99,33 +106,15 @@ async def _quoted_attachment(ctx, reference):
     ):
         raise unavailable
 
-    def matches(item):
-        return (
-            isinstance(item, dict)
-            and item.get("accountId") == ctx.account
-            and item.get("threadId") == ctx.thread
-            and item.get("serverId") == server_id
-            and item.get("senderId") == sender
-            and item.get("type") == reference.get("type")
-            and (item["type"] == 3 or item.get("appMessageType") == 6)
-            and reference.get("appMessageType") in (None, item.get("appMessageType"))
-            and item.get("recall") is None
-            and item.get("deleted") is not True
-        )
-
-    message_id = store.find_message_id(ctx.thread, server_id)
-    if message_id is None:
-        items = (await client.messages(ctx.thread, limit=20)).get("items")
-        if isinstance(items, list) and len(items) <= 20:
-            candidates = [item.get("id") for item in items if matches(item)]
-            if len(candidates) == 1:
-                message_id = candidates[0]
-    if not isinstance(message_id, str) or not message_id or message_id == ctx.message_id:
+    original = await find_quoted_message(
+        ctx,
+        reference,
+        limit=20,
+        accept=lambda item: item["type"] == 3 or item.get("appMessageType") == 6,
+    )
+    if original is None:
         raise unavailable
-    original = await client.message(message_id)
-    if original.get("id") != message_id or not matches(original):
-        raise unavailable
-    return message_id
+    return original["id"]
 
 
 async def save_favorite_note(event, text, include_quote):

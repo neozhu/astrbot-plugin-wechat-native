@@ -1,0 +1,45 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>微信原生适配器 · 架构评审</title>
+<script async src="https://cdn.tailwindcss.com"></script>
+<style>
+body{background:#f3f5f7;color:#172941;font:15px/1.65 "Microsoft YaHei",sans-serif}main{max-width:1000px;margin:auto;padding:40px 18px}article,footer{background:white;border:1px solid #dfe5eb;border-radius:16px;padding:26px;margin:24px 0}main h1,main h2{font-weight:bold;font-size:clamp(20px,3vw,26px);margin:6px 0}main h1{font-size:32px}small,code{color:#53677b}mark{background:#d5f6eb;color:#05624f;border-radius:5px;padding:3px 8px;font:bold 13px monospace}figure{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:20px 0!important}figure section{background:#f4f7fa;padding:15px;border-radius:10px;text-align:center}b{display:block;border:1px solid #acbac9;background:white;border-radius:6px;padding:7px;margin:6px 0}i{display:block;border-top:1px dashed #7c92a8;margin:12px 0}strong,footer{background:#172941;color:white}strong{display:block;border-radius:7px;padding:14px}em{color:#b83131;font-style:normal}main p{margin:8px 0}li{color:#087567}svg{margin:auto} @media(max-width:680px){figure{grid-template-columns:1fr}article{padding:14px}}
+</style>
+<main class="mx-auto max-w-5xl"><header><small>ASTRBOT-PLUGIN-WECHAT-NATIVE　 /　 7e7f479　 /　 2026.12.12</small>
+<h1>微信原生适配器 · 架构评审</h1>
+近 45 条提交中，main.py 改动 13 次，native_client.py 11 次，adapter.py 9 次。<br>
+<small>实框表示模块　虚线表示接合点（seam）　<em>红箭头表示重复处理</em>　深色表示封装更多行为的模块</small></header>
+<article><mark>Strong</mark>　<small>01　/　in-process</small><h2>集中处理工具列表筛选</h2>
+<code>main.py 743–868 · tool_support.py · tests/test_favorite_notes.py · tests/test_moments.py</code>
+<figure><section>当前 · 8 个请求钩子<div class="grid gap-1"><b>收藏笔记　<em>→</em>　筛选并重建</b><b>朋友圈　<em>→</em>　筛选并重建</b><b>公众号等 6 处　<em>→</em>　筛选并重建</b></div></section>
+<section>建议 · 保留各自的权限判断<b>收藏笔记　｜　朋友圈　｜　其他工具</b><i></i><strong>工具筛选模块<br>保留顺序和无关工具 · 空集合转为 None</strong></section></figure>
+<p>每个钩子都要知道如何重建 AstrBot 的 ToolSet。新增工具时容易遗漏空集合处理。</p>
+<p>先在收藏笔记和朋友圈复用列表处理逻辑。保留原有钩子顺序、读写权限差异和执行时鉴权。暂不动名片与音乐的直接发送。</p>
+<ul class="flex flex-wrap gap-x-6"><li>维护集中在一处</li><li>两个钩子共用筛选行为</li><li>通过请求接口测混合列表与空列表</li></ul></article>
+<article><mark style="background:#fff0cf;color:#855200">Worth exploring</mark>　<small>02　/　in-process</small><h2>让音乐卡片和拍一拍共用回执处理</h2>
+<code>music_tools.py 79–136 · wechat_actions.py 725–789 · state.py 790–800</code>
+<figure><section>当前 · 两处维护状态转换<div id="old"><b>音乐卡片 <em>→</em> 查询或发送 → 写回</b><b>拍一拍 <em>→</em> 查询或发送 → 写回</b></div></section>
+<section>建议 · 各自保留发送前校验<div id="new"><b>音乐卡片　｜　拍一拍</b><i></i><strong>回执模块 · 复用原键查询或首次提交<br>记录状态与循环保护</strong></div></section></figure>
+<p>两个模块都处理历史记录、异常和受理后的记账。音乐按 HTTP 409 判断冲突，拍一拍按 idempotency_conflict 判断。</p>
+<p>先用测试固定两种冲突判定和回放提示，再集中公共流程。保留原幂等键、发送锁、目标校验和撤回检查。结果不明时只查原回执，accepted 仅表示已受理。</p>
+<ul class="flex flex-wrap gap-x-6"><li>状态写回集中维护</li><li>两条路径共用恢复逻辑</li><li>通过工具接口测超时后不重发</li></ul></article>
+<article><mark style="background:#fff0cf;color:#855200">Worth exploring</mark>　<small>03　/　in-process</small><h2>复用引用原消息的查找与身份核对</h2>
+<code>moments.py 85–143 · favorite_notes.py 86–128 · tests/test_moments.py · tests/test_favorite_notes.py</code>
+<figure><section>当前 · 两套查找逻辑<b>朋友圈 · 50 条<br>索引 <em>→</em> 唯一匹配 <em>→</em> 回读核对</b><b>收藏笔记 · 20 条<br>索引 <em>→</em> 唯一匹配 <em>→</em> 回读核对</b></section>
+<section>建议 · 各自限定类型与范围<b>朋友圈 · 50 条　｜　收藏笔记 · 20 条</b><i></i><strong>引用查找模块<br>优先查索引 · 缺失时找唯一匹配<br>回读并核对身份、撤回与删除状态</strong></section></figure>
+<p>两处都核对账号、会话、发送者、服务端消息 ID 和类型。补充身份检查时容易只改一处。</p>
+<p>集中公共查找流程，保留各自的类型限制、错误码、本地撤回检查和提交前复查。</p>
+<ul class="flex flex-wrap gap-x-6"><li>身份核对集中维护</li><li>两处复用唯一匹配规则</li><li>测试多候选、跨会话和回读后撤回</li></ul></article><footer><small style="color:#94edce">实施记录　 /　 2026.12.12</small>
+<h2>先集中筛选逻辑，再复用回执和引用查找</h2>
+<p>评审基于 7e7f479。上图保留评审时的代码位置。以下三项均在 tool_support.py 中实现。</p>
+<p>01　hide_tools 已用于 8 个按名称筛选的请求钩子。音乐工具按对象身份过滤，仍单独处理。各钩子保留原有权限判断和直接发送逻辑。</p>
+<p>02　submit_or_recover_send 只在没有历史记录时提交。明确拒绝且没有发送 ID 时，传入 None 记录失败，避免 TypeError 掩盖 Native 的错误。两种工具仍按各自的规则识别冲突。</p>
+<p>03　find_quoted_message 在当前会话内查找和回读。朋友圈最多查 50 条，收藏笔记最多查 20 条。多个匹配项或回读时身份变化都会阻止提交。</p>
+<p>回归测试见 tests/test_moments.py、tests/test_music_cards.py、tests/test_pats.py 和 tests/test_favorite_notes.py。测试使用模拟 Native HTTP/SSE，不需要微信凭据。</p>
+</footer></main>
+<script type="module">
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+mermaid.initialize({startOnLoad:false,theme:"neutral"});
+for(const [id,graph] of Object.entries({
+old:'flowchart TB\n A[音乐卡片] --> B[查回执或发送] --> C[写回状态]\n D[拍一拍] --> E[查回执或发送] --> F[写回状态]\n linkStyle 0,2 stroke:#b83131,stroke-width:2px',
+new:'flowchart TB\n A[音乐卡片] -.-> B[共用回执处理]\n D[拍一拍] -.-> B\n B --> C[写回状态和循环保护]\n style B fill:#172941,color:#fff,stroke:#172941,stroke-width:3px'
+})){const {svg}=await mermaid.render("diagram"+id,graph);document.getElementById(id).innerHTML=svg}
+</script></html>

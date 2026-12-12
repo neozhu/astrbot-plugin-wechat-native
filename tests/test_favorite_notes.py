@@ -88,7 +88,7 @@ async def test_save_requires_an_admin_private_chat_and_explicit_instruction(
         await adapter.terminate()
 
 
-@pytest.mark.parametrize("unavailable", [None, "recalled", "foreign"])
+@pytest.mark.parametrize("unavailable", [None, "recalled", "foreign", "ambiguous", "changed"])
 async def test_admin_saves_only_the_verified_quoted_attachment(serve, tmp_path, unavailable):
     quote = {"type": 49, "appMessageType": 6, "serverId": "901", "senderId": "user"}
     raw = message(type=49, appMessageType=57, quote=quote, body="整理要点，把原文件一起收藏")
@@ -114,8 +114,14 @@ async def test_admin_saves_only_the_verified_quoted_attachment(serve, tmp_path, 
         if request.path == "/accounts/a/messages/m1":
             return web.json_response(raw)
         if request.path == "/accounts/a/threads/peer/messages":
-            return web.json_response({"items": [original]})
+            assert request.query["limit"] == "20"
+            items = [original]
+            if unavailable == "ambiguous":
+                items.append(dict(original, id="pdf-2"))
+            return web.json_response({"items": items})
         if request.path == "/accounts/a/messages/pdf-1":
+            if unavailable == "changed":
+                return web.json_response(dict(original, senderId="other"))
             return web.json_response(original)
         assert request.method == "POST" and request.path == "/accounts/a/favorites"
         submissions.append(await request.json())

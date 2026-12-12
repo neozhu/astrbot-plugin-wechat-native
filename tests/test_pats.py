@@ -78,6 +78,28 @@ async def test_live_pat_to_bot_wakes_as_trusted_sender_and_can_reply(serve, tmp_
         await adapter.terminate()
 
 
+@pytest.mark.parametrize(
+    "code, expected",
+    [("idempotency_conflict", "needs_review"), ("auth_required", "not_available")],
+)
+async def test_pat_distinguishes_native_conflict_codes(serve, tmp_path, code, expected):
+    msg = message(senderId="peer")
+    adapter, event, _ = await tool_event(serve, tmp_path, msg=msg)
+
+    async def handler(req):
+        if req.method == "GET":
+            return web.json_response(msg)
+        return web.json_response({"error": {"code": code}}, status=409)
+
+    adapter.client.api_url = await serve(handler) + "/v1"
+    try:
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        reply = await plugin.wechat_send_pat(event, "")
+        assert json.loads(reply)["status"] == expected
+    finally:
+        await adapter.terminate()
+
+
 @pytest.mark.parametrize("case", ["member", "foreign", "duplicate"])
 async def test_requested_pat_can_only_target_members_of_current_group(serve, tmp_path, case):
     thread = "room@chatroom"

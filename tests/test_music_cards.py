@@ -92,7 +92,34 @@ async def test_song_name_without_user_link_does_not_send_music_card(serve, tmp_p
         await adapter.terminate()
 
 
-async def test_music_card_uncertain_receipt_reuses_key_without_another_post(serve, tmp_path):
+async def test_rejected_music_card_is_not_submitted_or_queried_again(serve, tmp_path):
+    from aiohttp import web
+
+    raw = message(body=f"发送音乐卡片 {SONG_URL}")
+    adapter, queue, _, _ = await make_adapter(serve, tmp_path, raw, enable_music_cards=True)
+    plugin = object.__new__(module("main").WeChatNativePlugin)
+    calls = []
+
+    async def transport(req):
+        calls.append(req.method)
+        return web.json_response({}, status=401)
+
+    try:
+        await adapter.process_native_event(native_event(raw))
+        event = queue.get_nowait()
+        adapter.client.api_url = await serve(transport) + "/v1"
+        for expected in ("configuration_error", "failed"):
+            reply = await plugin.wechat_send_music_card(event, url=SONG_URL, title="晴天")
+            assert json.loads(reply)["status"] == expected
+        assert calls == ["POST"]
+    finally:
+        await adapter.terminate()
+
+
+@pytest.mark.parametrize("status", [503, 409])
+async def test_music_card_uncertain_receipt_reuses_key_without_another_post(
+    serve, tmp_path, status
+):
     from aiohttp import web
 
     raw = message(body=f"把《晴天》发成音乐卡片 {SONG_URL}")
@@ -104,7 +131,7 @@ async def test_music_card_uncertain_receipt_reuses_key_without_another_post(serv
         if req.method == "POST":
             calls.append(("POST", req.headers["Idempotency-Key"]))
             assert (await req.json())["kind"] == "music"
-            return web.json_response({}, status=503)
+            return web.json_response({}, status=status)
         assert req.path.endswith("/sends/by-idempotency-key")
         calls.append(("GET", req.query["key"]))
         return web.json_response({}, status=404)
@@ -118,7 +145,8 @@ async def test_music_card_uncertain_receipt_reuses_key_without_another_post(serv
                 await plugin.wechat_send_music_card(event, url=SONG_URL, title="晴天")
             )
             assert data["status"] == "needs_review"
-        assert [method for method, _ in calls] == ["POST", "GET", "GET"]
+        expected = ["POST", "GET", "GET"] if status == 503 else ["POST", "GET"]
+        assert [method for method, _ in calls] == expected
         assert len({key for _, key in calls}) == 1
     finally:
         await adapter.terminate()
