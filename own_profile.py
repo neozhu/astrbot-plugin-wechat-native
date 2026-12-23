@@ -44,7 +44,7 @@ async def generate_signature(context):
         "相遇与离别", "时光与回忆", "平凡的幸福",
         "深夜的心事", "好奇心"))
     try:
-        async with asyncio.timeout(20):
+        async with asyncio.timeout(60):
             provider = await context.get_current_chat_provider_id("")
             response = await context.llm_generate(
                 chat_provider_id=provider,
