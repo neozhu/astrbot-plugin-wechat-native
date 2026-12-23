@@ -175,7 +175,7 @@ CONFIG_METADATA: dict[str, dict[str, object]] = {
     },
     "admin_token_file": {
         "type": "string",
-        "description": "扫码登录、群管理、好友管理与收藏笔记 admin Token 文件路径",
+        "description": "微信管理员 Token 文件路径",
         "hint": (
             "默认 /run/secrets/wechat-admin-token；"
             "将宿主机 admin-token 文件只读挂载到此容器内路径，"
