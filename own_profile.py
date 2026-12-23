@@ -40,15 +40,19 @@ def valid_patch(fields):
 
 async def generate_signature(context):
     # The Dashboard has no chat session. Use the default provider without account data.
-    theme = secrets.choice(("清晨的街道", "风和云", "夜里的灯", "周末散步", "日常小事", "好奇心"))
+    theme = secrets.choice(("人生感悟", "遗憾与释怀", "温柔与治愈",
+        "相遇与离别", "时光与回忆", "平凡的幸福",
+        "深夜的心事", "好奇心"))
     try:
         async with asyncio.timeout(20):
             provider = await context.get_current_chat_provider_id("")
             response = await context.llm_generate(
                 chat_provider_id=provider,
                 prompt=(
-                    f"以「{theme}」为灵感，写一句自然、有画面感的中文微信个性签名。"
-                    "不超过 24 个字，只输出一行签名正文，不要标题、引号、编号、解释或标签。"
+                    f"以「{theme}」为灵感，每次创作一句独一无二的中文个性签名，"
+                    "简短有深意，富有诗意与情感，能触动人心、引发共鸣，让人欣赏并回味。"
+                    "风格自然高级，不落俗套，避免鸡汤和重复。"
+                    "不超过 24 个字，只输出一行签名正文，不要标题、引号或解释。"
                 ),
             )
     except TimeoutError:
