@@ -1,5 +1,6 @@
 import {createAttachments} from "./attachments.js";
 import {createGroupView} from "./groups.js";
+import {createToast} from "./toast.js";
 
 const byId = id => document.getElementById(id);
 const labels = {nickname: "昵称", gender: "性别", signature: "个性签名", patSuffix: "拍一拍"};
@@ -19,25 +20,9 @@ function button(text, onclick, className = "btn") {
   return node;
 }
 
-let toastTimer;
-
-function hideToast() {
-  clearTimeout(toastTimer);
-  byId("profile-toast").hidden = true;
-}
-
-function toast(message, state = "success") {
-  const node = byId("profile-toast");
-  clearTimeout(toastTimer);
-  // Native modal dialogs sit above the rest of the document, regardless of z-index.
-  const modal = byId("profile-dialog");
-  const host = modal.open ? modal : byId("account-view");
-  if (node.parentElement !== host) host.append(node);
-  node.dataset.state = state;
-  node.hidden = false;
-  node.textContent = message;
-  if (state !== "loading") toastTimer = setTimeout(hideToast, state === "error" ? 3500 : 2200);
-}
+const profileToast = createToast("profile");
+const hideToast = options => profileToast.hide(options);
+const toast = (message, state = "success") => profileToast.show(message, state);
 
 async function copyValue(target) {
   try {
@@ -171,7 +156,7 @@ export function createProfileView(bridge, select) {
     busy = true;
     byId("sync-profile").disabled = true;
     if (!info) notice.textContent = "正在读取微信资料…";
-    if (sync) toast("正在同步微信资料…", "loading");
+    const loadingId = sync ? toast("正在同步微信资料…", "loading") : 0;
     try {
       const next = await call(sync ? "sync" : "read");
       if (ticket !== epoch) return;
@@ -231,6 +216,7 @@ export function createProfileView(bridge, select) {
       clear();
       notice.textContent = "读取失败，请检查 Dashboard 管理员权限和 Native 连接。";
     } finally {
+      if (loadingId) profileToast.hideLoading(loadingId);
       if (ticket === epoch) {
         busy = false;
         byId("sync-profile").disabled = false;
@@ -275,6 +261,7 @@ export function createProfileView(bridge, select) {
     stale = false;
     byId("dialog-title").textContent = title;
     hideToast();
+    body.ondragover = body.ondragleave = body.ondrop = null;
     body.replaceChildren(...items);
     if (!modal.open) modal.showModal();
     return dialogId;
@@ -295,7 +282,7 @@ export function createProfileView(bridge, select) {
     busy = true;
     const ticket = epoch, id = dialogId;
     body.inert = true;
-    toast("处理中…", "loading");
+    const loadingId = toast("处理中…", "loading");
     try {
       const data = await call(action, fields);
       if (ticket !== epoch || id !== dialogId || !modal.open) return;
@@ -307,6 +294,7 @@ export function createProfileView(bridge, select) {
     } catch {
       if (id === dialogId && modal.open) toast("请求未完成，请稍后刷新。", "error");
     } finally {
+      profileToast.hideLoading(loadingId);
       if (ticket === epoch) {
         busy = false;
         body.inert = false;
@@ -327,7 +315,7 @@ export function createProfileView(bridge, select) {
     busy = true;
     trigger.disabled = true;
     byId("edit-profile").disabled = byId("sync-profile").disabled = true;
-    toast("正在生成签名…", "loading");
+    let loadingId = toast("正在生成签名…", "loading");
     let saving = false;
     try {
       const draft = await bridge.apiPost("connection/profile", {bot_id: botId, action: "signature"});
@@ -341,7 +329,7 @@ export function createProfileView(bridge, select) {
         return;
       }
       saving = true;
-      toast("正在保存签名…", "loading");
+      loadingId = toast("正在保存签名…", "loading");
       const result = await call("patch", {fields: {signature: draft.signature}});
       if (ticket !== epoch) return;
       if (result.ok) toast("签名已更新");
@@ -351,6 +339,7 @@ export function createProfileView(bridge, select) {
         toast(saving ? "未能确认保存结果，正在刷新资料。" : "生成失败，请稍后再试。", "error");
       }
     } finally {
+      profileToast.hideLoading(loadingId);
       if (ticket === epoch) {
         busy = false;
         trigger.disabled = false;
@@ -426,28 +415,60 @@ export function createProfileView(bridge, select) {
 
   function photo(kind) {
     const face = kind === "avatar";
+    const defaultPrompt = "拖拽图片到此处，或点击选择";
+    const defaultHint = "支持 JPG / PNG / WebP / GIF · 单文件 ≤ 10 MiB · 动图仅保留静态画面";
+    const zone = element("label", "", "dropzone");
+    const prompt = element("strong", defaultPrompt);
+    const hint = element("small", defaultHint, "field-hint");
     const file = element("input");
     file.type = "file";
     file.accept = "image/jpeg,image/png,image/webp,image/gif";
-    const canvas = element("canvas"), zoom = element("input");
+    zone.append(byId("upload-icon").content.cloneNode(true), prompt, hint, file);
+
+    const stage = element("div", "", "photo-stage");
+    const canvasWrap = element("div", "", "photo-canvas-wrap");
+    const canvas = element("canvas");
     canvas.width = face ? 1080 : 1920;
     canvas.height = 1080;
+    canvasWrap.append(canvas);
+
+    const zoomRow = element("div", "", "photo-zoom");
+    const zoomLabel = element("label", "缩放");
+    zoomLabel.htmlFor = "profile-photo-zoom";
+    const zoom = element("input");
+    zoom.id = "profile-photo-zoom";
     zoom.type = "range";
     zoom.setAttribute("aria-label", "缩放");
-    zoom.min = "1"; zoom.max = "3"; zoom.step = "0.01";
+    zoom.min = "1"; zoom.max = "3"; zoom.step = "0.01"; zoom.value = "1";
+    const zoomValue = element("output", "100%", "mono");
+    zoomRow.append(zoomLabel, zoom, zoomValue);
+    stage.append(canvasWrap, zoomRow);
+    stage.hidden = true;
+
     const save = button("确认更换", () => {
       const image = canvas.toDataURL(face ? "image/png" : "image/jpeg", .94).split(",")[1];
       if (image.length > 13981016) toast("图片过大，请选择较小的图片。", "error");
       else submit("upload", {kind, image});
     }, "btn btn-primary profile-write");
-    canvas.hidden = zoom.hidden = save.disabled = true;
-    const id = dialog(face ? "更换头像" : "更换朋友圈封面",
-      element("p", "选择或拖入 10 MiB 以内的图片，拖动调整位置。动图仅保留静态画面。"),
-      file, canvas, zoom, actions(save));
-    file.onchange = async () => {
-      const source = file.files[0];
-      canvas.hidden = zoom.hidden = save.disabled = true;
+    save.disabled = true;
+    const id = dialog(
+      face ? "更换头像" : "更换朋友圈封面",
+      zone,
+      stage,
+      actions(button("取消", () => modal.close()), save)
+    );
+    let pickSeq = 0;
+    function resetSelection() {
+      zone.classList.remove("has-file");
+      prompt.textContent = defaultPrompt;
+      hint.textContent = defaultHint;
+      stage.hidden = true;
+      save.disabled = true;
+    }
+    async function pick(source) {
+      const seq = ++pickSeq;
       if (!source || source.size > 10485760 || !file.accept.split(",").includes(source.type)) {
+        resetSelection();
         toast("请检查图片大小和格式。", "error");
         return;
       }
@@ -455,18 +476,27 @@ export function createProfileView(bridge, select) {
       try {
         img = await createImageBitmap(source);
       } catch {
-        if (dialogId === id && modal.open) toast("无法读取图片。", "error");
+        if (dialogId === id && seq === pickSeq && modal.open) {
+          resetSelection();
+          toast("无法读取图片。", "error");
+        }
         return;
       }
-      if (dialogId !== id || file.files[0] !== source) return;
+      if (dialogId !== id || seq !== pickSeq || !modal.open) return;
       hideToast();
-      canvas.hidden = zoom.hidden = false;
+      zone.classList.add("has-file");
+      prompt.textContent = source.name || "已选择图片";
+      hint.textContent = "点击或拖拽可重新选择图片 · 拖动下方画面调整裁剪位置";
+      stage.hidden = false;
       save.disabled = stale;
       zoom.value = "1";
+      zoomValue.textContent = "100%";
       const w = canvas.width, h = canvas.height;
       let x = 0, y = 0, last;
       function draw() {
-        const scale = Math.max(w/img.width, h/img.height) * zoom.value;
+        const value = Number(zoom.value);
+        zoomValue.textContent = Math.round(value * 100) + "%";
+        const scale = Math.max(w/img.width, h/img.height) * value;
         const width = img.width * scale, height = img.height * scale;
         x = Math.min((width-w)/2, Math.max((w-width)/2, x));
         y = Math.min((height-h)/2, Math.max((h-height)/2, y));
@@ -484,12 +514,21 @@ export function createProfileView(bridge, select) {
       };
       zoom.oninput = draw;
       draw();
+    }
+    file.onchange = () => void pick(file.files[0]);
+    body.ondragover = e => { e.preventDefault(); zone.classList.add("dragover"); };
+    body.ondragleave = e => { if (!body.contains(e.relatedTarget)) zone.classList.remove("dragover"); };
+    body.ondrop = e => {
+      e.preventDefault();
+      zone.classList.remove("dragover");
+      void pick(e.dataTransfer?.files?.[0]);
     };
   }
 
   modal.onclose = () => {
-    if (modal.contains(byId("profile-toast"))) hideToast();
+    hideToast({modal});
     dialogId++;
+    body.ondragover = body.ondragleave = body.ondrop = null;
     body.replaceChildren();
     body.inert = false;
     if (info && online && !account.hidden) load();

@@ -50,7 +50,7 @@
           <time id="updated-at" class="mono">尚未刷新</time>
         </div>
       </header>
-      <div id="panel-toast" role="status" aria-atomic="true" hidden></div>
+      <div id="panel-toast" popover="manual" role="status" aria-live="polite" aria-atomic="true"></div>
 
       <nav class="profile-tabs" aria-label="面板页面">
         <button id="overview-tab" aria-pressed="true">数据概览</button>
@@ -113,7 +113,11 @@
             <path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/>
           </svg>
         </template>
-        <div id="profile-toast" role="status" aria-live="polite" aria-atomic="true" hidden></div>
+        <template id="upload-icon">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/>
+          </svg>
+        </template>
         <div id="profile-notice" role="status"></div>
         <div id="profile-content" hidden>
           <article class="profile-card">
@@ -170,7 +174,6 @@
       <div id="groups-view" hidden>
         <div id="group-content"></div>
         <dialog id="group-dialog" aria-labelledby="group-title"></dialog>
-        <div id="group-toast" role="status" hidden></div>
       </div>
       <div id="overview-view">
       <div class="overview-header">

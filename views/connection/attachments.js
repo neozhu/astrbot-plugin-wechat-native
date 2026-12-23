@@ -1,3 +1,5 @@
+import {createToast} from "./toast.js";
+
 // All attachment and contact strings are rendered as text, never as markup.
 const labels = {admin_only:"仅管理员", selected:"仅指定会话", public:"公开"};
 const bytes = n => n < 1024 ? n+" B" : n < 1048576 ? Math.ceil(n/1024)+" KiB" : (n/1048576).toFixed(1)+" MiB";
@@ -250,9 +252,11 @@ function attachmentStats(a,call) {
 export function createAttachments(bridge,select) {
   const root=document.getElementById("attachments-view");
   const tab=document.getElementById("attachments-tab");
+  const attachmentToast=createToast("attachments");
   let epoch=0;
   function show(active) {
     const current=++epoch, bot_id=select.value;
+    attachmentToast.hide();
     const valid=()=>current===epoch && select.value===bot_id;
     for(const dlg of root.querySelectorAll("dialog[open]"))dlg.close();
     root.replaceChildren();
@@ -291,12 +295,8 @@ export function createAttachments(bridge,select) {
     const status=filter("filter",{all:"全部状态",active:"已启用",disabled:"已停用"});
     center.append(strip,filters,list);
     layout.append(dirs,center,detail);
-    const toast=el("div");
-    toast.id="attachment-toast";
-    toast.setAttribute("role","status");
-    toast.hidden=true;
-    let toastTimer, draftRequest=0;
-    root.append(notice,volume,layout,toast);
+    let draftRequest=0;
+    root.append(notice,volume,layout);
     let data,selected="",folder="",revision=0;
     const dir=id=>data.directories.find(d=>d.id===id);
     const permissions=(d,names)=>labels[d.visibility]+(d.visibility==="selected"?" · "+
@@ -305,7 +305,7 @@ export function createAttachments(bridge,select) {
       if(!valid())return;
       const inline=root.querySelector("dialog[open] .af-note");
       if(inline)inline.textContent=message;
-      else if(message)notify(message,true);
+      else if(message)notify(message,"error");
     }
     async function call(action,params={},onError=error) {
       if(!valid())return;
@@ -325,8 +325,9 @@ export function createAttachments(bridge,select) {
       dlg.setAttribute("aria-label",title);
       body.append(el("div","","af-note dlg-error"));
       dlg.append(group("dlg-head",el("h3",title),close),body);
-      dlg.onclose=()=>dlg.remove();
+      dlg.onclose=()=>{attachmentToast.hide({modal:dlg});dlg.remove();};
       root.append(dlg);
+      attachmentToast.hide();
       dlg.showModal();
       return {dlg,body};
     }
@@ -338,9 +339,14 @@ export function createAttachments(bridge,select) {
     }
     async function load(manual=false) {
       const seq=++revision;
+      const loadingId=manual?notify("正在刷新附件库…","loading"):0;
       const res=await call("overview");
-      if(revision!==seq||!valid())return;
+      if(revision!==seq||!valid()){
+        if(loadingId)attachmentToast.hideLoading(loadingId);
+        return;
+      }
       if(!res){
+        if(loadingId)attachmentToast.hideLoading(loadingId);
         if(!data)notice.textContent="";
         return;
       }
@@ -385,16 +391,9 @@ export function createAttachments(bridge,select) {
       if(res.id && !action.startsWith("dir_"))selected=res.id;
       await load();
     }
-    function notify(message,failed=false,loading=false){
-      if(!valid())return;
-      const host=root.querySelector("dialog[open]")||root;
-      if(toast.parentElement!==host)host.append(toast);
-      toast.classList.toggle("failed",failed);
-      toast.dataset.state=loading?"loading":failed?"error":"success";
-      toast.textContent=message;
-      clearTimeout(toastTimer);
-      toast.hidden=false;
-      if(!loading)toastTimer=setTimeout(()=>{toast.hidden=true;},2200);
+    function notify(message,state="success"){
+      if(!valid()||!message)return 0;
+      return attachmentToast.show(message,state);
     }
     function render() {
       const d=dir(folder);
@@ -698,19 +697,22 @@ export function createAttachments(bridge,select) {
         if(generate.disabled)return;
         const request=++draftRequest;
         generate.disabled=true;
-        notify("正在生成描述草稿…",false,true);
+        const loadingId=notify("正在生成描述草稿…","loading");
         let failure="草稿生成失败，请重试。";
         const res=await call("ai_draft",{id:a.id,upload_id:token,dir_id:folderInput.value,manual},
           message=>{failure=message;});
         generate.disabled=false;
-        if(request!==draftRequest)return;
-        if(!form.isConnected||!valid()){
-          if(toast.dataset.state==="loading")toast.hidden=true;
+        if(request!==draftRequest){
+          attachmentToast.hideLoading(loadingId);
           return;
         }
-        if(!res?.draft)return notify(failure,true);
+        if(!form.isConnected||!valid()){
+          attachmentToast.hideLoading(loadingId);
+          return;
+        }
+        if(!res?.draft)return notify(failure,"error");
         const m=res.draft;
-        if(!m.title&&!m.when_to_send&&!m.aliases?.length&&!m.summary)return notify(failure,true);
+        if(!m.title&&!m.when_to_send&&!m.aliases?.length&&!m.summary)return notify(failure,"error");
         if(m.title)title.value=m.title;
         if(m.version_note)version.value=m.version_note;
         if(m.aliases?.length)aliases.set(m.aliases);
@@ -830,7 +832,7 @@ export function createAttachments(bridge,select) {
       }
       file.onchange=()=>pick(file.files[0]);
       body.ondragover=e=>{e.preventDefault();zone.classList.add("dragover");};
-      body.ondragleave=()=>zone.classList.remove("dragover");
+      body.ondragleave=e=>{if(!body.contains(e.relatedTarget))zone.classList.remove("dragover");};
       body.ondrop=e=>{e.preventDefault();zone.classList.remove("dragover");void pick(e.dataTransfer.files[0]);};
     }
     void load();

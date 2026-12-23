@@ -909,7 +909,7 @@ def test_profile_tabs_and_private_edit(page):
     page.get_by_label("昵称", exact=True).fill("小北")
     page.get_by_text("保存修改").click()
     expect(page.locator("#profile-name")).to_have_text("小北")
-    expect(page.locator("#profile-toast")).to_have_text("保存成功")
+    expect(page.locator("#panel-toast")).to_have_text("保存成功")
     fields = page.evaluate("window.calls.find(c=>c[1].action==='patch')[1].fields")
     assert fields == {"nickname": "小北"}
     for width in (320, 1280):
@@ -980,7 +980,7 @@ def test_remote_profile_signal_preserves_draft(page):
     page.get_by_label("昵称", exact=True).fill("草稿")
     page.evaluate("window.version=3")
     page.clock.fast_forward(3000)
-    expect(page.locator("#profile-toast")).to_contain_text("资料已变化")
+    expect(page.locator("#panel-toast")).to_contain_text("资料已变化")
     expect(page.get_by_label("昵称", exact=True)).to_have_value("草稿")
     expect(page.get_by_text("保存修改")).to_be_disabled(timeout=500)
     page.keyboard.press("Escape")
@@ -1010,7 +1010,7 @@ def test_avatar_refresh_does_not_block_profile_save(page):
     expect(save).to_be_enabled()
     page.evaluate("window.version=2")
     page.clock.fast_forward(3000)
-    expect(page.locator("#profile-toast")).to_be_hidden(timeout=500)
+    expect(page.locator("#panel-toast")).to_be_hidden(timeout=500)
     expect(save).to_be_enabled(timeout=500)
     save.click()
     assert page.evaluate("window.patch.revision") == "text1"
@@ -1051,7 +1051,7 @@ def test_profile_icons_copy_and_sync_toast(page):
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     copy.click()
     assert page.evaluate("window.copied") == "orange"
-    toast = page.locator("#profile-toast")
+    toast = page.locator("#panel-toast")
     expect(toast).to_contain_text("已复制")
     expect(copy).to_have_text("")
     page.evaluate("document.execCommand = () => false")
@@ -1102,7 +1102,7 @@ def test_profile_save_error_toast_and_direct_close(page):
     signature = page.get_by_label("个性签名", exact=True)
     signature.fill("新签名")
     page.get_by_text("保存修改").click()
-    toast = page.locator("#profile-dialog #profile-toast")
+    toast = page.locator("#panel-toast")
     expect(toast).to_contain_text("微信未保存修改", timeout=500)
     expect(toast).to_be_in_viewport()
     expect(signature).to_have_value("新签名")
@@ -1159,7 +1159,7 @@ def test_generated_signature_saves_from_profile_only(page):
     ]
     generate.click()
     page.evaluate("window.finish({reason:'生成失败'})")
-    expect(page.locator("#profile-toast")).to_have_text("生成失败")
+    expect(page.locator("#panel-toast")).to_have_text("生成失败")
     expect(page.locator("#profile-signature")).to_have_text("清晨，街角有面包香。")
     page.set_viewport_size({"width": 320, "height": 600})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -1193,9 +1193,9 @@ def test_group_management(page):
     complete(page, dict(health="online", state="connected", wechat_online=True))
     page.set_default_timeout(2000)
     page.locator("#groups-tab").click()
-    expect(page.locator("#group-toast")).to_be_hidden()
+    expect(page.locator("#panel-toast")).to_be_hidden()
     page.get_by_role("button", name="刷新群列表").click()
-    expect(page.locator("#group-toast")).to_have_text("群列表已刷新", timeout=1000)
+    expect(page.locator("#panel-toast")).to_have_text("群列表已刷新", timeout=1000)
     page.locator("#groups-view .item").click()
     page.get_by_role("button", name="编辑群名称").click()
     page.locator("#group-value").fill("新群名")
@@ -1276,15 +1276,17 @@ def test_attachment_large_video_preview_guard(page):
     assert page.evaluate("window.previewCalls") == 0
     dlg.get_by_role("button", name="下载原件").click()
     page.wait_for_function("window.downloaded?.filename==='big.mp4'")
-    expect(dlg.locator("#attachment-toast")).to_have_text("已发起下载", timeout=1000)
+    expect(page.locator("#panel-toast")).to_have_text("已发起下载", timeout=1000)
     assert page.evaluate("window.previewCalls") == 0
     dlg.get_by_role("button", name="仍要在线播放").click()
     page.wait_for_function("window.previewCalls===1")
-    toast = dlg.locator("#attachment-toast")
+    toast = page.locator("#panel-toast")
     expect(toast).to_be_visible()
     expect(toast).to_have_text("stop")
+    expect(toast).to_have_attribute("data-state", "error")
+    expect(toast).to_be_in_viewport()
     expect(root.locator(".af-note")).to_be_empty()
-    expect(toast).to_be_hidden(timeout=3500)
+    expect(toast).to_be_hidden(timeout=5000)
 
 
 def test_attachment_image_preview_after_move(page):
@@ -1312,7 +1314,7 @@ def test_attachment_image_preview_after_move(page):
     root.get_by_role("button", name="查看图片").click()
     expect(root.locator("dialog")).not_to_contain_text("无法预览", timeout=500)
     page.wait_for_function("document.querySelector('dialog img')?.naturalWidth === 1")
-    expect(root.locator("#attachment-toast")).to_be_hidden()
+    expect(page.locator("#panel-toast")).to_be_hidden()
     image = root.locator("dialog img")
     initial = image.bounding_box()
     x, y = initial["x"] + initial["width"] / 2, initial["y"] + initial["height"] / 2
@@ -1483,7 +1485,7 @@ def test_attachment_draft_feedback(page):
     root = page.locator("#attachments-view")
     root.locator(".att-row").click()
     generate = root.get_by_role("button", name="生成描述草稿")
-    toast = root.locator("#attachment-toast")
+    toast = page.locator("#panel-toast")
     generate.click()
     expect(toast).to_have_text("正在生成描述草稿…", timeout=1000)
     expect(generate).to_be_disabled()
@@ -1533,9 +1535,9 @@ def test_attachment_editor(page):
     page.click("#attachments-tab", timeout=2000)
     root = page.locator("#attachments-view")
     expect(root.get_by_text("已发 3 次", exact=True)).to_be_visible(timeout=1000)
-    expect(root.locator("#attachment-toast")).to_be_hidden()
+    expect(page.locator("#panel-toast")).to_be_hidden()
     root.get_by_role("button", name="刷新", exact=True).click()
-    expect(root.locator("#attachment-toast")).to_have_text("附件库已刷新", timeout=1000)
+    expect(page.locator("#panel-toast")).to_have_text("附件库已刷新", timeout=1000)
     for width in (320, 900, 1280):
         page.set_viewport_size({"width": width, "height": 760})
         assert root.evaluate("el => el.scrollWidth <= el.clientWidth")
@@ -1568,7 +1570,7 @@ def test_attachment_editor(page):
     expect(root.locator('[name="filter"]')).to_have_value("disabled")
     root.locator(".af-list button").click()
     root.get_by_role("button", name="下载").click()
-    expect(root.locator("#attachment-toast")).to_contain_text("无法下载原件", timeout=500)
+    expect(page.locator("#panel-toast")).to_contain_text("无法下载原件", timeout=500)
     expect(root.locator(".af-note")).to_be_empty()
     root.locator("summary").click()
     audit = root.locator("details dl")
@@ -1590,7 +1592,7 @@ def test_attachment_editor(page):
     for invalid in ["a" * 31, ",".join(map(str, range(9)))]:
         aliases.fill(invalid)
         root.get_by_role("button", name="保存修改").click()
-        expect(root.locator("#attachment-toast")).to_contain_text("最多 8 个")
+        expect(page.locator("#panel-toast")).to_contain_text("最多 8 个")
         assert page.evaluate("!window.edited")
     aliases.fill("")
     page.locator('#attachments-view [name="status"]').check()
@@ -1600,8 +1602,8 @@ def test_attachment_editor(page):
     page.get_by_role("button", name="确认保存").click()
     page.wait_for_function("window.edited?.status==='active' && window.edited.dir_id==='pub'")
     assert page.evaluate("window.edited.filename==='新版.exe.txt' && !window.edited.aliases.length")
-    toast = root.get_by_text("附件修改已保存", exact=True)
-    expect(toast).to_be_visible()
+    toast = page.locator("#panel-toast")
+    expect(toast).to_have_text("附件修改已保存")
     expect(toast).to_be_hidden(timeout=4000)
 
 
@@ -1829,3 +1831,225 @@ def test_panel_shared_control_styles(page):
     assert refresh == reference_button
     assert account == reference
     assert group == reference
+
+
+def test_unified_toast_states_durations_modals_and_safety(page):
+    page.clock.install()
+    open_view(page, [{"id": "native-1"}, {"id": "native-2"}])
+    page.evaluate("""() => {
+      const size = 26 * 1024 * 1024;
+      const group = {room: "r@chatroom", name: "开发群", role: "管理员", rule: "仅 @ 回复",
+                     joined: true, notice: "旧公告", owner: "owner", saved: false};
+      window.groupMode = "defer";
+      window.AstrBotPluginView.download = async () => { throw new Error("blocked"); };
+      window.AstrBotPluginView.apiPost = async (path, args) => {
+        if (path === "connection/groups") {
+          if (args.action === "list") return {scope: "s", items: [group]};
+          if (args.action === "detail") return {group, revision: "v", editable: true};
+          if (args.action === "name") {
+            if (window.groupMode === "xss") {
+              return {reason: '<img id="toast-xss" src=x onerror=1>'};
+            }
+            return new Promise(resolve => {
+              window.finishGroupSave = () => {
+                group.name = args.value;
+                resolve({status: "accepted"});
+              };
+            });
+          }
+          return {status: "accepted"};
+        }
+        if (path === "connection/attachments") {
+          if (args.action === "preview") return {ok: false, reason: "stop"};
+          return {
+            ok: true,
+            stats: {used: size, quota: 100 * 1024 * 1024, max: 100 * 1024 * 1024, logical: size},
+            directories: [{id: "inbox", name: "待整理", visibility: "admin_only", targets: []}],
+            items: [{id: "bigvid", dir_id: "inbox", title: "大视频", filename: "big.mp4",
+                     ext: "mp4", status: "active", aliases: [], source_kind: "chat",
+                     sha256: "hash", byte_size: size}],
+          };
+        }
+        return {profile: {nickname: "小橘", region: {}, cover: {}},
+                revision: "rev", editable: true};
+      };
+    }""")
+    start_check(page)
+    complete(page, dict(health="online", state="connected", wechat_online=True))
+    toast = page.locator("#panel-toast")
+
+    expect(toast).to_have_count(1)
+    for old_id in ("#profile-toast", "#group-toast", "#attachment-toast"):
+        expect(page.locator(old_id)).to_have_count(0)
+
+    def icon_content():
+        return toast.evaluate("node => getComputedStyle(node, '::before').content")
+
+    # Groups: validation error inside modal uses unified error state, badge, and 3500ms timeout.
+    page.locator("#groups-tab").click()
+    page.locator("#groups-view .item").click()
+    page.get_by_role("button", name="编辑群名称").click()
+    page.locator("#group-value").fill("")
+    page.get_by_role("button", name="保存", exact=True).click()
+    expect(toast).to_have_text("群名称不能为空")
+    expect(toast).to_have_attribute("data-state", "error")
+    expect(toast).to_be_in_viewport()
+    assert toast.evaluate("node => node.matches(':popover-open')")
+    assert "!" in icon_content()
+    page.clock.fast_forward(2800)
+    expect(toast).to_be_visible()
+    page.clock.fast_forward(1000)
+    expect(toast).to_be_hidden()
+
+    # Closing the modal clears a modal error toast immediately.
+    page.get_by_role("button", name="保存", exact=True).click()
+    expect(toast).to_have_text("群名称不能为空")
+    page.get_by_role("button", name="取消").click()
+    expect(toast).to_be_hidden()
+
+    # Groups: submit shows persistent loading spinner, then success badge, and hides after 2200ms.
+    page.get_by_role("button", name="编辑群名称").click()
+    page.locator("#group-value").fill("新群名")
+    page.get_by_role("button", name="保存", exact=True).click()
+    expect(toast).to_have_text("正在提交…")
+    expect(toast).to_have_attribute("data-state", "loading")
+    page.clock.fast_forward(4000)
+    expect(toast).to_be_visible()
+    page.evaluate("window.finishGroupSave()")
+    expect(toast).to_have_text("Native 已受理，请以微信实际结果为准。")
+    expect(toast).to_have_attribute("data-state", "success")
+    assert "✓" in icon_content()
+    page.clock.fast_forward(2500)
+    expect(toast).to_be_hidden()
+
+    # Groups: untrusted API reason is rendered as literal text.
+    page.evaluate("window.groupMode = 'xss'")
+    page.get_by_role("button", name="编辑群名称").click()
+    page.locator("#group-value").fill("异常群名")
+    page.get_by_role("button", name="保存", exact=True).click()
+    literal = '<img id="toast-xss" src=x onerror=1>'
+    expect(toast).to_have_text(literal)
+    expect(toast).to_have_attribute("data-state", "error")
+    expect(page.locator("#toast-xss")).to_have_count(0)
+    page.get_by_role("button", name="取消").click()
+    expect(toast).to_be_hidden()
+
+    # Attachments: error toast stays visible past old 2200ms timeout and hides after 3500ms.
+    page.locator("#attachments-tab").click()
+    root = page.locator("#attachments-view")
+    root.locator(".att-row").click()
+    root.get_by_role("button", name="下载").click()
+    expect(toast).to_contain_text("无法下载原件")
+    expect(toast).to_have_attribute("data-state", "error")
+    page.clock.fast_forward(2500)
+    expect(toast).to_be_visible()
+    page.clock.fast_forward(1300)
+    expect(toast).to_be_hidden()
+
+    # Closing an attachment dialog hides its toast without removing #panel-toast from the DOM.
+    root.get_by_role("button", name="播放视频").click()
+    root.locator("dialog").get_by_role("button", name="仍要在线播放").click()
+    expect(toast).to_have_text("stop")
+    expect(toast).to_have_attribute("data-state", "error")
+    root.locator("dialog").get_by_role("button", name="关闭").click()
+    expect(toast).to_be_hidden()
+    expect(toast).to_have_count(1)
+    root.get_by_role("button", name="刷新", exact=True).click()
+    expect(toast).to_have_text("附件库已刷新")
+
+    # Cross-tab switch does not clobber an active panel loading toast; robot switch clears it.
+    page.locator("#test-connection").click()
+    expect(toast).to_have_text("正在刷新…")
+    expect(toast).to_have_attribute("data-state", "loading")
+    page.locator("#groups-tab").click()
+    expect(toast).to_have_text("正在刷新…")
+    expect(toast).to_have_attribute("data-state", "loading")
+    complete(page, dict(health="online", state="connected", wechat_online=True), 1)
+    expect(toast).to_have_text("连接状态已刷新，暂无统计数据")
+    expect(page.locator("#robot-select")).to_be_enabled()
+    page.locator("#robot-select").select_option("native-2")
+    expect(toast).to_be_hidden()
+
+
+def test_upload_dialogs_consistency(page):
+    from test_native_client import VALID_PNG
+
+    open_view(page, [{"id": "native-1"}])
+    page.evaluate("""() => {
+      const profile = {nickname: "小橘", avatarAvailable: false, accountId: "a", cover: {}};
+      window.AstrBotPluginView.apiPost = async (path, args) => {
+        if (path === "connection/attachments") {
+          return {
+            ok: true,
+            auto: false,
+            stats: {used: 0, quota: 1048576, max: 1048576, logical: 0},
+            directories: [{id: "inbox", name: "待整理", visibility: "admin_only", targets: []}],
+            items: [],
+          };
+        }
+        return {profile, revision: "rev", editable: true};
+      };
+    }""")
+    start_check(page)
+    complete(page, dict(health="online", state="connected", wechat_online=True))
+    page.set_default_timeout(2000)
+
+    def dropzone_style(selector):
+        return page.locator(selector).evaluate("""el => {
+          const s = getComputedStyle(el);
+          const svg = el.querySelector("svg");
+          const icon = svg ? getComputedStyle(svg) : null;
+          return {
+            borderStyle: s.borderStyle,
+            borderRadius: s.borderRadius,
+            backgroundColor: s.backgroundColor,
+            padding: s.padding,
+            iconWidth: icon?.width,
+            iconHeight: icon?.height,
+          };
+        }""")
+
+    page.click("#attachments-tab")
+    page.get_by_role("button", name="上传文件").click()
+    attach_style = dropzone_style("#attachments-view dialog .dropzone")
+    assert attach_style["iconWidth"] == "20px"
+    assert attach_style["iconHeight"] == "20px"
+    page.keyboard.press("Escape")
+
+    page.click("#account-tab")
+    dlg = page.locator("#profile-dialog")
+    for opener in ("#profile-avatar", "#change-cover"):
+        page.click(opener)
+        expect(dlg.locator(".dropzone")).to_be_visible()
+        assert dropzone_style("#profile-dialog .dropzone") == attach_style
+        foot = dlg.locator(".dlg-foot")
+        expect(foot.get_by_role("button", name="取消")).to_be_visible()
+        confirm = foot.get_by_role("button", name="确认更换")
+        expect(confirm).to_be_disabled()
+        foot.get_by_role("button", name="取消").click()
+        expect(dlg).to_be_hidden()
+
+    page.click("#change-cover")
+    xss_name = '<img id="drop-xss">.png'
+    dlg.locator("input[type=file]").set_input_files(
+        {"name": xss_name, "mimeType": "image/png", "buffer": VALID_PNG}
+    )
+    expect(dlg.locator(".dropzone strong")).to_have_text(xss_name)
+    expect(page.locator("#drop-xss")).to_have_count(0)
+    expect(dlg.locator(".photo-stage")).to_be_visible()
+    expect(dlg.locator(".photo-canvas-wrap canvas")).to_be_visible()
+    expect(dlg.locator(".photo-zoom output")).to_have_text("100%")
+    expect(dlg.get_by_role("button", name="确认更换")).to_be_enabled()
+    slider = dlg.get_by_label("缩放")
+    slider.fill("1.5")
+    expect(dlg.locator(".photo-zoom output")).to_have_text("150%")
+
+    page.set_viewport_size({"width": 320, "height": 640})
+    assert dlg.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+    dlg.get_by_role("button", name="取消").click()
+    page.click("#edit-profile")
+    assert page.evaluate("document.getElementById('dialog-body').ondrop === null")
+    assert page.evaluate("document.getElementById('dialog-body').ondragover === null")
+    assert page.evaluate("document.getElementById('dialog-body').ondragleave === null")

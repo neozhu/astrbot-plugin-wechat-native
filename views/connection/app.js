@@ -1,4 +1,5 @@
 import {createProfileView} from "./profile.js";
+import {createToast, hideToast} from "./toast.js";
 
 const bridge = window.AstrBotPluginView;
 const status = document.getElementById("connection-status");
@@ -827,17 +828,7 @@ function renderPanel(result, message = "") {
   }
 }
 
-const panelToast = document.getElementById("panel-toast");
-let panelToastTimer;
-function refreshToast(message, state = "success") {
-  clearTimeout(panelToastTimer);
-  panelToast.textContent = message;
-  panelToast.dataset.state = state;
-  panelToast.hidden = false;
-  if (state !== "loading") {
-    panelToastTimer = setTimeout(() => { panelToast.hidden = true; }, state === "error" ? 3500 : 2200);
-  }
-}
+const toast = createToast("panel");
 
 async function loadPanel(botId, revision) {
   const requestId = ++panelRequest;
@@ -876,7 +867,8 @@ async function loadConnection(botId, revision) {
 async function checkConnection({background = false, manual = false} = {}) {
   if (checking) return;
   checking = true;
-  if (manual) refreshToast("正在刷新…", "loading");
+  let loadingId = 0;
+  if (manual) loadingId = toast.show("正在刷新…", "loading");
   button.disabled = select.disabled = true;
   if (!background) render("checking");
   try {
@@ -893,7 +885,7 @@ async function checkConnection({background = false, manual = false} = {}) {
       botsLoaded = result.bots.length > 0;
     }
     if (!select.value) {
-      if (manual) refreshToast("请先配置机器人", "error");
+      if (manual) toast.show("请先配置机器人", "error");
       render("failed", null, "请先在机器人配置中保存 WeChat Native 机器人");
       renderPanel(null, "保存并启动机器人后，这里将显示每日消息统计。");
       return;
@@ -903,22 +895,22 @@ async function checkConnection({background = false, manual = false} = {}) {
     const [panel, connected] = await Promise.all([loadPanel(botId, revision), loadConnection(botId, revision)]);
     if (!currentView(botId, revision)) return;
     if (manual && panel !== undefined) {
-      if (panel === "ready" && connected) refreshToast("连接状态和统计已刷新");
-      else if (panel === "empty" && connected) refreshToast("连接状态已刷新，暂无统计数据");
-      else if (connected) refreshToast("连接状态已刷新，统计加载失败", "error");
-      else if (panel === "ready") refreshToast("统计已刷新，连接检测失败", "error");
-      else refreshToast("刷新失败，请检查连接后重试", "error");
+      if (panel === "ready" && connected) toast.show("连接状态和统计已刷新");
+      else if (panel === "empty" && connected) toast.show("连接状态已刷新，暂无统计数据");
+      else if (connected) toast.show("连接状态已刷新，统计加载失败", "error");
+      else if (panel === "ready") toast.show("统计已刷新，连接检测失败", "error");
+      else toast.show("刷新失败，请检查连接后重试", "error");
     }
     const now = new Date();
     const updated = document.getElementById("updated-at");
     updated.dateTime = now.toISOString();
     updated.textContent = `更新于 ${now.toLocaleTimeString("zh-CN", {hour12: false})}`;
   } catch {
-    if (manual) refreshToast("刷新失败，请稍后重试", "error");
+    if (manual) toast.show("刷新失败，请稍后重试", "error");
     render("failed", null, "检测请求失败，请确认 AstrBot 登录有效后重试");
     renderPanel(null, "统计请求失败，请刷新重试");
   } finally {
-    if (manual && panelToast.dataset.state === "loading") panelToast.hidden = true;
+    if (manual) toast.hideLoading(loadingId);
     checking = false;
     button.disabled = select.disabled = false;
   }
@@ -977,7 +969,7 @@ expandThreadsButton.addEventListener("click", () => {
 
 button.addEventListener("click", () => checkConnection({manual: true}));
 select.addEventListener("change", () => {
-  panelToast.hidden = true;
+  hideToast();
   profileView.reset();
   viewRevision++;
   clearQr();

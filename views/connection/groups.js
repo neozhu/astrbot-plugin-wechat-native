@@ -1,3 +1,5 @@
+import {createToast} from "./toast.js"
+
 const paths={
 qr:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h4v4h-3m-4-2v2m7-7v1',
 edit:'M4 16 16 4l4 4L8 20l-5 1zM13 7l4 4',
@@ -23,7 +25,8 @@ const landscape=`<svg viewBox="0 0 440 130" preserveAspectRatio="none" aria-hidd
 </svg>`
 
 export function createGroupView(bridge, select) {
-  const view=$("groups-view"), root=$("group-content"), dialog=$("group-dialog"), toast=$("group-toast")
+  const view=$("groups-view"), root=$("group-content"), dialog=$("group-dialog")
+  const groupToast=createToast("groups")
   const labels={name:"群名称",nick:"我的群昵称",remark:"群备注",notice:"群公告",saved:"保存到通讯录",pin:"置顶聊天"}
   const esc=v=>String(v??"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;")
   const avatar=(g,i)=>`<span class="avatar" style="--hue:${218+i*53}">${esc(Array.from(g.name)[0])}</span>`
@@ -31,21 +34,15 @@ export function createGroupView(bridge, select) {
   const manager=()=>editable && ["群主","管理员"].includes(group.role)
   const actionIcon=(key,title,svg)=>`<button class="btn btn-ghost btn-icon icon ${key==="clear"?"red":""}" data-do="${key}" title="${title}" aria-label="${title}">${icon(svg)}</button>`
   let epoch=0, online=false, scope, groups=[], group, revision, editable, tab, people=[], contacts=[]
-  let listCursor, searchTimer, toastTimer, busy=false, directoryId=0, modalId=0
+  let listCursor, searchTimer, busy=false, directoryId=0, modalId=0
 
-  function notify(text) {
-    clearTimeout(toastTimer)
-    const host=dialog.open?dialog:view
-    if(toast.parentElement!==host)host.append(toast)
-    toast.textContent=text
-    toast.hidden=false
-    toastTimer=setTimeout(()=>toast.hidden=true,2600)
+  function notify(text, state="success") {
+    return groupToast.show(text, state)
   }
   function close() {
     modalId++
     dialog.close()
-    toast.hidden=true
-    view.append(toast)
+    groupToast.hide({modal:dialog})
     dialog.replaceChildren()
   }
   function modal(title,body) {
@@ -65,7 +62,7 @@ export function createGroupView(bridge, select) {
     try { data=await bridge.apiPost("connection/groups",params) } catch {}
     if(version!==epoch || bot!==select.value || view.hidden)return null
     if(!data || data.reason) {
-      notify(data?.reason||"请求未完成，请刷新核对。")
+      notify(data?.reason||"请求未完成，请刷新核对。","error")
       return null
     }
     return data
@@ -74,6 +71,7 @@ export function createGroupView(bridge, select) {
     epoch++
     clearTimeout(searchTimer)
     close()
+    groupToast.hide()
     groups=[];people=[];contacts=[];group=null;scope=null;busy=false
     root.inert=false
     dialog.inert=false
@@ -112,6 +110,7 @@ export function createGroupView(bridge, select) {
   async function list(more=false,manual=false) {
     clearTimeout(searchTimer)
     const ticket=++epoch
+    const loadingId=manual?notify("正在刷新群列表…","loading"):0
     const args={search:$("group-search").value.trim()}
     if(more)Object.assign(args,{cursor:listCursor,scope})
     else {
@@ -120,8 +119,8 @@ export function createGroupView(bridge, select) {
       $("group-detail").replaceChildren()
     }
     const data=await api("list",args)
-    if(ticket!==epoch)return
-    if(!data){if(!more)$("group-entries").innerHTML=empty("群列表加载失败，请刷新重试。");return}
+    if(ticket!==epoch){if(loadingId)groupToast.hideLoading(loadingId);return}
+    if(!data){if(loadingId)groupToast.hideLoading(loadingId);if(!more)$("group-entries").innerHTML=empty("群列表加载失败，请刷新重试。");return}
     scope=data.scope
     listCursor=data.cursor
     groups.push(...data.items)
@@ -222,11 +221,12 @@ export function createGroupView(bridge, select) {
     const version=epoch
     busy=root.inert=dialog.inert=true
     const sync=action.startsWith("sync")
+    const loadingId=notify(sync?"正在同步…":"正在提交…","loading")
     const data=await api(action,sync?{}:{value,revision})
-    if(epoch!==version)return
+    if(epoch!==version){groupToast.hideLoading(loadingId);return}
     busy=root.inert=dialog.inert=false
-    if(!data)return
-    if(!sync && data.status!=="accepted"){notify("请刷新核对操作结果。");return}
+    if(!data){groupToast.hideLoading(loadingId);return}
+    if(!sync && data.status!=="accepted"){notify("请刷新核对操作结果。","error");return}
     close()
     notify(sync?"同步完成":"Native 已受理，请以微信实际结果为准。")
     choose(groups.indexOf(group),true,tab)
@@ -247,7 +247,7 @@ export function createGroupView(bridge, select) {
     $("group-form").onsubmit=e=>{
       e.preventDefault()
       const value=input.value.trim()
-      if(!value && key!=="remark"){notify(labels[key]+"不能为空");return}
+      if(!value && key!=="remark"){notify(labels[key]+"不能为空","error");return}
       if(key!=="notice")return submit(key,value)
       modal("群公告预览",`<p id="group-notice-preview"></p><div class="dlg-foot"><button class="btn" id="group-revise">返回编辑</button><button class="btn btn-primary" id="group-publish">发布</button></div>`)
       $("group-notice-preview").textContent=value
@@ -282,7 +282,7 @@ export function createGroupView(bridge, select) {
       case "clear":return confirmAction("clear",null,"确定清空当前群公告？","清空公告")
       case "copy":
         try{await navigator.clipboard.writeText(group.room);notify("群 ID 已复制")}
-        catch{notify("请手动复制群 ID")}
+        catch{notify("请手动复制群 ID","error")}
         return
       case "invite":
         modal("添加成员",`<div class="toolbar"><label>${icon("search")}<input id="friends-search" type="search" placeholder="搜索微信好友"></label></div><div class="roster" id="friends-list"></div>`)
