@@ -1128,6 +1128,24 @@ class NativeClient:
     async def account(self):
         return await self._request("GET", self.prefix)
 
+    async def create_account(self):
+        value = await self._request(
+            "POST", "/accounts", expected_status=201, json={"id": self.account_id}
+        )
+        if value.get("id") != self.account_id:
+            raise NativeAPIError(502)
+
+    async def remove_account(self):
+        value = await self._request(
+            "DELETE", self.prefix, expected_status=200, json={"confirmAccountId": self.account_id}
+        )
+        if (
+            value.get("accountId") != self.account_id
+            or value.get("removed") is not True
+            or value.get("filesRetained") is not True
+        ):
+            raise NativeAPIError(502)
+
     def _login_operation(self, value, operation_id=None):
         result = value.get("result")
         if (
@@ -1167,6 +1185,36 @@ class NativeClient:
             raise NativeAPIError(502)
         return value
 
+    async def start_logout(self, key):
+        value = await self._request(
+            "POST",
+            self.prefix + "/logout",
+            expected_status=202,
+            headers={"Idempotency-Key": key},
+        )
+        return self._logout_operation(value)
+
+    async def logout_status(self, operation_id):
+        value = await self._request(
+            "GET",
+            self.prefix + "/account-operations/" + quote(operation_id, safe=""),
+            expected_status=200,
+        )
+        return self._logout_operation(value, operation_id)
+
+    def _logout_operation(self, value, operation_id=None):
+        if (
+            not isinstance(value.get("id"), str)
+            or value["id"] in ("", ".", "..")
+            or (operation_id is not None and value["id"] != operation_id)
+            or value.get("accountId") != self.account_id
+            or value.get("kind") != "logout"
+            or value.get("state")
+            not in ("queued", "submitting", "succeeded", "failed", "needs_review")
+        ):
+            raise NativeAPIError(502)
+        return value
+
     async def start_login(self, key, *, force_qr=False):
         value = await self._request(
             "POST",
@@ -1183,6 +1231,14 @@ class NativeClient:
         )
         return self._login_operation(value)
 
+    async def cancel_login(self, operation_id):
+        value = await self._request(
+            "DELETE",
+            self.prefix + "/account-operations/" + quote(operation_id, safe=""),
+            expected_status=200,
+        )
+        return self._login_operation(value, operation_id)
+
     async def login_status(self, operation_id):
         value = await self._request(
             "GET",
@@ -1196,11 +1252,7 @@ class NativeClient:
             raise NativeAPIError(502)
         try:
             async with self._session.get(
-                self.api_url
-                + self.prefix
-                + "/operations/"
-                + quote(operation_id, safe="")
-                + "/qr",
+                self.api_url + self.prefix + "/operations/" + quote(operation_id, safe="") + "/qr",
                 params={"generation": str(generation)},
                 allow_redirects=False,
             ) as response:
@@ -1759,8 +1811,11 @@ class NativeClient:
         try:
             body = await self.media_assets(message_id, item_id=item_id)
         except NativeAPIError as error:
-            if item_id is None and quoted and error.status == 409 and (
-                error.code == "media_metadata_invalid"
+            if (
+                item_id is None
+                and quoted
+                and error.status == 409
+                and (error.code == "media_metadata_invalid")
             ):
                 raise QuotedMediaMetadataError() from None
             logger.warning(
@@ -2111,8 +2166,7 @@ class NativeClient:
                     (
                         a
                         for a in assets
-                        if a.get("state") == "available"
-                        and _effective_variant(a) in preferred
+                        if a.get("state") == "available" and _effective_variant(a) in preferred
                     ),
                     key=lambda a: _VARIANT_RANK.get(_effective_variant(a), 99),
                 )
@@ -2137,8 +2191,10 @@ class NativeClient:
                         ),
                         key=lambda a: _VARIANT_RANK.get(a.get("variant", ""), 99),
                     )
-                    if item_id is not None or not transfer_candidates and not any(
-                        a.get("variant") in {"original", "standard"} for a in assets
+                    if (
+                        item_id is not None
+                        or not transfer_candidates
+                        and not any(a.get("variant") in {"original", "standard"} for a in assets)
                     ):
                         transfer_candidates.extend(
                             a

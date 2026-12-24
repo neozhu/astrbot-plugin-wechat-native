@@ -68,40 +68,102 @@
           <p id="failure-reason" role="alert"></p>
         </div>
         <button id="go-login" class="btn refresh-btn" hidden>前往登录</button>
-        <section id="login-panel" class="login-card" aria-labelledby="login-title" hidden>
-          <div class="login-info">
-            <div class="login-heading">
-              <span class="login-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M8 12h8"/>
-                </svg>
-              </span>
-              <div>
-                <h2 id="login-title">微信扫码登录</h2>
-                <p id="login-status" role="status" aria-live="polite">正在准备登录…</p>
-              </div>
-            </div>
-            <ol class="login-steps" aria-label="登录步骤">
-              <li id="login-step-1" aria-current="step">
-                <span class="step-num mono" aria-hidden="true">1</span>
-                <span>扫描二维码</span>
-              </li>
-              <li id="login-step-2">
-                <span class="step-num mono" aria-hidden="true">2</span>
-                <span>手机端确认</span>
-              </li>
-              <li id="login-step-3">
-                <span class="step-num mono" aria-hidden="true">3</span>
-                <span>恢复上线</span>
-              </li>
-            </ol>
-            <button id="login-retry" class="btn" type="button" hidden>重新获取二维码</button>
-          </div>
-          <img id="login-qr" alt="请使用手机微信扫描此登录二维码" width="184" height="184" hidden />
-        </section>
       </div>
 
       <div id="account-view" hidden>
+        <div class="account-split">
+          <aside class="profile-card" id="account-manager" aria-label="微信账号列表">
+            <div class="account-list-head">
+              <h2>微信账号</h2>
+              <button type="button" id="add-account" class="btn btn-sm btn-primary">添加账号</button>
+            </div>
+            <div id="account-list" role="listbox" aria-label="微信账号"></div>
+            <div class="account-legend" aria-hidden="true">
+              <span><i class="account-dot is-online"></i>在线</span>
+              <span><i class="account-dot"></i>离线</span>
+            </div>
+            <p id="account-hint" role="status"></p>
+          </aside>
+          <div id="account-detail">
+            <section id="account-summary" class="profile-card" hidden></section>
+            <section id="login-panel" class="login-card" aria-labelledby="login-title" hidden>
+              <div class="login-info">
+                <div class="login-heading">
+                  <span class="login-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M8 12h8"/>
+                    </svg>
+                  </span>
+                  <div>
+                    <h2 id="login-title">微信扫码登录</h2>
+                    <p id="login-status" role="status" aria-live="polite">正在准备登录…</p>
+                  </div>
+                </div>
+                <ol class="login-steps" aria-label="登录步骤">
+                  <li id="login-step-1" aria-current="step">
+                    <span class="step-num mono" aria-hidden="true">1</span>
+                    <span>扫描二维码</span>
+                  </li>
+                  <li id="login-step-2">
+                    <span class="step-num mono" aria-hidden="true">2</span>
+                    <span>手机端确认</span>
+                  </li>
+                  <li id="login-step-3">
+                    <span class="step-num mono" aria-hidden="true">3</span>
+                    <span>恢复上线</span>
+                  </li>
+                </ol>
+                <button id="login-retry" class="btn" type="button" hidden>重新获取二维码</button>
+              </div>
+              <img id="login-qr" alt="请使用手机微信扫描此登录二维码" width="184" height="184" hidden />
+            </section>
+            <div id="profile-notice" role="status"></div>
+            <button type="button" class="btn btn-danger-outline" id="logout-account" hidden>退出登录</button>
+            <div id="profile-content" hidden>
+              <article class="profile-card">
+                <div id="profile-cover">
+                  <button id="view-cover" aria-label="预览朋友圈封面" hidden><img alt="朋友圈封面"></button>
+                  <button id="change-cover" class="btn btn-sm">更换封面</button>
+                </div>
+                <div class="profile-identity">
+                  <button id="profile-avatar" aria-label="预览头像" aria-haspopup="dialog">
+                    <img hidden alt="头像"><span>微信</span>
+                  </button>
+                  <div class="profile-bio">
+                    <strong id="profile-name"></strong><span class="profile-online tag tag-green">在线</span>
+                    <div id="profile-alias"></div><div id="profile-signature"></div>
+                  </div>
+                  <div class="profile-account-actions">
+                    <button id="personal-qr" class="btn">我的二维码</button>
+                  </div>
+                </div>
+              </article>
+              <div class="profile-grid">
+                <section class="profile-card">
+                  <h2>个人资料
+                    <button id="edit-profile" class="btn btn-ghost btn-icon profile-icon" aria-label="编辑个人资料" title="编辑个人资料">
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M13 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/>
+                        <path d="M9 15l1-4 9-9 3 3-9 9-4 1ZM17 4l3 3"/>
+                      </svg>
+                    </button>
+                  </h2>
+                  <div id="profile-fields"></div>
+                </section>
+                <section class="profile-card">
+                  <h2>账号信息
+                    <button id="sync-profile" class="btn btn-ghost btn-icon profile-icon" aria-label="从微信同步资料" title="从微信同步资料">
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8.28M21 3v5.28h-5.28"/>
+                      </svg>
+                    </button>
+                  </h2>
+                  <div id="profile-info"></div>
+                </section>
+              </div>
+            </div>
+          </div>
+        </div>
         <template id="signature-icon">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M21 3v5h-5M3 21v-5h5M21 8A10 10 0 0 0 3 8M3 16a10 10 0 0 0 18 0"/>
@@ -118,48 +180,6 @@
             <path d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/>
           </svg>
         </template>
-        <div id="profile-notice" role="status"></div>
-        <div id="profile-content" hidden>
-          <article class="profile-card">
-            <div id="profile-cover">
-              <button id="view-cover" aria-label="预览朋友圈封面" hidden><img alt="朋友圈封面"></button>
-              <button id="change-cover" class="btn btn-sm">更换封面</button>
-            </div>
-            <div class="profile-identity">
-              <button id="profile-avatar" aria-label="预览头像" aria-haspopup="dialog">
-                <img hidden alt="头像"><span>微信</span>
-              </button>
-              <div class="profile-bio">
-                <strong id="profile-name"></strong><span class="profile-online tag tag-green">在线</span>
-                <div id="profile-alias"></div><div id="profile-signature"></div>
-              </div>
-              <button id="personal-qr" class="btn">我的二维码</button>
-            </div>
-          </article>
-          <div class="profile-grid">
-            <section class="profile-card">
-              <h2>个人资料
-                <button id="edit-profile" class="btn btn-ghost btn-icon profile-icon" aria-label="编辑个人资料" title="编辑个人资料">
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M13 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/>
-                    <path d="M9 15l1-4 9-9 3 3-9 9-4 1ZM17 4l3 3"/>
-                  </svg>
-                </button>
-              </h2>
-              <div id="profile-fields"></div>
-            </section>
-            <section class="profile-card">
-              <h2>账号信息
-                <button id="sync-profile" class="btn btn-ghost btn-icon profile-icon" aria-label="从微信同步资料" title="从微信同步资料">
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8.28M21 3v5.28h-5.28"/>
-                  </svg>
-                </button>
-              </h2>
-              <div id="profile-info"></div>
-            </section>
-          </div>
-        </div>
         <dialog id="profile-dialog" aria-labelledby="dialog-title">
           <div class="dlg-head">
             <h3 id="dialog-title"></h3>

@@ -50,6 +50,11 @@ def open_view(page, bots):
             ready: () => new Promise(resolve => { window.releaseReady = resolve; }),
             apiPost: (endpoint, params) => {
                 window.calls.push([endpoint, params || {}]);
+                if (endpoint === 'connection/login/accounts') return Promise.resolve({
+                    accounts: window.accountRows || [
+                        {current:true, label:'', account_id:'a', bound:true, removable:false}
+                    ]
+                });
                 if (endpoint !== 'connection/login/start') throw new Error('unexpected endpoint');
                 return Promise.resolve(window.loginStartResult || {
                     state: 'awaiting_scan', qr_available: true, qr_generation: 1
@@ -223,14 +228,76 @@ def test_bridge_failure_does_not_render_raw_exception(page):
 
 
 def offline_result():
-    return {"state": "connected", "wechat_online": False, "reason": "微信账号尚未登录",
-            "health": "offline", "auth_state": "unauthenticated"}
+    return {
+        "state": "connected",
+        "wechat_online": False,
+        "reason": "微信账号尚未登录",
+        "health": "offline",
+        "auth_state": "unauthenticated",
+    }
+
+
+def test_offline_account_identity_and_explicit_login(page):
+    open_view(page, [{"id": "native-1"}])
+    nickname = 'A1<img id="injected" src=x>'
+    page.evaluate(
+        """name => {
+        window.accountRows = [
+          {current:true, label:'', account_id:'wxdev', nickname:name,
+           alias:'test-alias', bound:true, authenticated:false, removable:true,
+           avatar:'https://invalid.example/pixel'},
+          {current:false, label:'客服', account_id:'wx_other', bound:false,
+           authenticated:false, removable:true}
+        ];
+    }""",
+        nickname,
+    )
+    page.set_viewport_size({"width": 1280, "height": 720})
+    start_check(page)
+    complete(page, offline_result())
+    left = page.locator("#account-manager")
+    detail = page.locator("#account-detail")
+    left_box = left.bounding_box()
+    detail_box = detail.bounding_box()
+    assert left_box["x"] + left_box["width"] < detail_box["x"]
+    row = page.locator(".account-row").first
+    second = page.locator(".account-row").nth(1)
+    expect(row).to_contain_text(nickname)
+    expect(detail).to_contain_text(nickname)
+    expect(detail).not_to_contain_text("当前账号")
+    expect(detail).not_to_contain_text("原账号")
+    for text in ("wxdev", "test-alias", "离线", "重新登录", "移除"):
+        expect(detail).to_contain_text(text)
+    second.click()
+    for text in ("客服", "wx_other", "离线", "扫码登录", "移除"):
+        expect(detail).to_contain_text(text)
+    expect(detail).not_to_contain_text("切换")
+    row.click()
+    page.locator("#overview-tab").click()
+    page.locator("#account-tab").click()
+    expect(row).to_contain_text(nickname)
+    expect(page.locator("#injected, #account-list img, #account-summary img")).to_have_count(0)
+    page.locator("#test-connection").click()
+    page.wait_for_function("pendingChecks.length === 2")
+    complete(page, offline_result(), 1)
+    expect(page.locator("#login-panel")).to_be_hidden()
+    assert not page.evaluate("calls.some(c=>c[0].endsWith('/start'))")
+    detail.get_by_text("重新登录", exact=True).click()
+    expect(page.locator("#login-qr")).to_be_visible()
+    assert page.evaluate("calls.find(c=>c[0].endsWith('/start'))[1]") == {
+        "bot_id": "native-1",
+        "retry": True,
+    }
+    detail.get_by_text("收起扫码", exact=True).click()
+    expect(page.locator("#login-panel")).to_be_hidden()
+    assert not page.locator("#login-qr").get_attribute("src")
 
 
 def test_qr_scan_approval_and_account_online_confirmation(page):
     open_view(page, [{"id": "native-1"}])
     start_check(page)
     complete(page, offline_result())
+    page.locator('#account-detail [aria-controls="login-panel"]').click(timeout=3000)
     expect(page.locator("#login-qr")).to_be_visible()
     expect(page.locator("#login-status")).to_contain_text("扫码")
     assert page.locator("#login-qr").get_attribute("src").startswith("data:image/png;base64,")
@@ -239,8 +306,16 @@ def test_qr_scan_approval_and_account_online_confirmation(page):
     expect(page.locator("#login-qr")).to_be_hidden()
     page.evaluate("window.loginStatusResult = {state:'succeeded', qr_available:false}")
     page.wait_for_function("window.pendingChecks.length === 2", timeout=4000)
-    complete(page, {"state": "connected", "wechat_online": True,
-                    "health": "online", "auth_state": "authenticated"}, 1)
+    complete(
+        page,
+        {
+            "state": "connected",
+            "wechat_online": True,
+            "health": "online",
+            "auth_state": "authenticated",
+        },
+        1,
+    )
     expect(page.locator("#login-panel")).to_be_hidden()
     expect(page.locator("#wechat-status")).to_have_text("在线")
     assert len(page.evaluate("window.calls.filter(c => c[0] === 'connection/login/start')")) == 1
@@ -251,6 +326,7 @@ def test_terminal_login_requires_explicit_retry(page):
     page.evaluate("window.loginStartResult = {state:'expired',qr_available:false}")
     start_check(page)
     complete(page, offline_result())
+    page.locator('#account-detail [aria-controls="login-panel"]').click(timeout=3000)
     expect(page.locator("#login-retry")).to_be_visible()
     expect(page.locator("#login-status")).to_contain_text("过期")
     page.get_by_role("button", name="刷新", exact=True).click()
@@ -266,7 +342,8 @@ def test_terminal_login_requires_explicit_retry(page):
     assert page.evaluate("""window.calls.filter(
         c => c[0] === 'connection/login/start'
     ).at(-1)[1]""") == {
-        "bot_id": "native-1", "retry": True,
+        "bot_id": "native-1",
+        "retry": True,
     }
 
 
@@ -277,6 +354,7 @@ def test_login_service_rejection_survives_refresh_until_qr_retry(page):
     }""")
     start_check(page)
     complete(page, offline_result())
+    page.locator('#account-detail [aria-controls="login-panel"]').click(timeout=3000)
     expect(page.locator("#login-status")).to_contain_text("saved_device_login (-100)")
     page.get_by_role("button", name="刷新", exact=True).click()
     page.wait_for_function("window.pendingChecks.length === 2")
@@ -294,6 +372,7 @@ def test_qr_generation_replaced_and_visibility_resumes_same_operation(page):
     open_view(page, [{"id": "native-1"}])
     start_check(page)
     complete(page, offline_result())
+    page.locator('#account-detail [aria-controls="login-panel"]').click(timeout=3000)
     expect(page.locator("#login-qr")).to_be_visible()
     page.evaluate("""() => {
         Object.defineProperty(document, 'hidden', {configurable:true, value:true});
@@ -318,10 +397,12 @@ def test_bot_switch_discards_late_qr_response(page):
     page.evaluate("window.deferQr = true")
     start_check(page)
     complete(page, offline_result())
+    page.locator('#account-detail [aria-controls="login-panel"]').click(timeout=3000)
     page.wait_for_function("window.pendingQrs.length === 1")
     page.get_by_label("机器人").select_option("native-2")
     page.wait_for_function("window.pendingChecks.length === 2")
     complete(page, offline_result(), 1)
+    page.locator('#account-detail [aria-controls="login-panel"]').click(timeout=3000)
     page.wait_for_function("window.pendingQrs.length === 2")
     page.evaluate("window.pendingQrs[0]({image:'data:image/png;base64,OLDQR',generation:1})")
     expect(page.locator("#login-qr")).to_be_hidden()
@@ -335,11 +416,20 @@ def test_switching_back_to_expired_bot_keeps_manual_retry_visible(page):
     page.evaluate("window.loginStartResult = {state:'expired',qr_available:false}")
     start_check(page)
     complete(page, offline_result())
+    page.locator('#account-detail [aria-controls="login-panel"]').click(timeout=3000)
     expect(page.locator("#login-retry")).to_be_visible()
     page.get_by_label("机器人").select_option("native-2")
     page.wait_for_function("window.pendingChecks.length === 2")
-    complete(page, {"state": "connected", "wechat_online": True,
-                    "health": "online", "auth_state": "authenticated"}, 1)
+    complete(
+        page,
+        {
+            "state": "connected",
+            "wechat_online": True,
+            "health": "online",
+            "auth_state": "authenticated",
+        },
+        1,
+    )
     page.get_by_label("机器人").select_option("native-1")
     page.wait_for_function("window.pendingChecks.length === 3")
     complete(page, offline_result(), 2)
@@ -352,23 +442,43 @@ def test_late_qr_cannot_reappear_after_account_becomes_online(page):
     page.evaluate("window.deferQr = true")
     start_check(page)
     complete(page, offline_result())
+    page.locator('#account-detail [aria-controls="login-panel"]').click(timeout=3000)
     page.wait_for_function("window.pendingQrs.length === 1")
     page.get_by_role("button", name="刷新", exact=True).click()
     page.wait_for_function("window.pendingChecks.length === 2")
-    complete(page, {"state": "connected", "wechat_online": True,
-                    "health": "online", "auth_state": "authenticated"}, 1)
+    complete(
+        page,
+        {
+            "state": "connected",
+            "wechat_online": True,
+            "health": "online",
+            "auth_state": "authenticated",
+        },
+        1,
+    )
     expect(page.locator("#login-panel")).to_be_hidden()
     page.evaluate("window.pendingQrs[0]({image:'data:image/png;base64,LATEQR',generation:1})")
     page.wait_for_timeout(100)
     assert not page.locator("#login-qr").get_attribute("src")
 
 
-@pytest.mark.parametrize("result", [
-    {"state": "connected", "wechat_online": False, "health": "offline",
-     "auth_state": "authenticated"},
-    {"state": "failed", "wechat_online": None, "health": "unavailable",
-     "auth_state": "unknown"},
-])
+@pytest.mark.parametrize(
+    "result",
+    [
+        {
+            "state": "connected",
+            "wechat_online": False,
+            "health": "offline",
+            "auth_state": "authenticated",
+        },
+        {
+            "state": "failed",
+            "wechat_online": None,
+            "health": "unavailable",
+            "auth_state": "unknown",
+        },
+    ],
+)
 def test_ineligible_health_never_starts_login(page, result):
     open_view(page, [{"id": "native-1"}])
     start_check(page)
@@ -381,11 +491,13 @@ def test_ineligible_health_never_starts_login(page, result):
 def test_login_authorization_failure_has_safe_manual_retry(page):
     open_view(page, [{"id": "native-1"}])
     page.evaluate("""() => {
-        window.AstrBotPluginView.apiPost = () =>
-            Promise.reject(new Error('SENSITIVE TOKEN RAW ERROR'));
+        const post = window.AstrBotPluginView.apiPost;
+        window.AstrBotPluginView.apiPost = (path, args) => path.endsWith('/start')
+            ? Promise.reject(new Error('SENSITIVE TOKEN RAW ERROR')) : post(path, args);
     }""")
     start_check(page)
     complete(page, offline_result())
+    page.locator('#account-detail [aria-controls="login-panel"]').click(timeout=3000)
     expect(page.locator("#login-status")).to_contain_text("管理员权限")
     expect(page.locator("#login-retry")).to_be_visible()
     expect(page.locator("body")).not_to_contain_text("SENSITIVE")
@@ -538,10 +650,13 @@ def test_automatic_refresh_is_non_overlapping_and_pauses_when_hidden(page):
     assert page.evaluate("window.pendingChecks.length") == 2
 
 
-@pytest.mark.parametrize("result", [
-    offline_result(),
-    {"state": "failed", "wechat_online": None, "reason": "Native 服务不可达"},
-])
+@pytest.mark.parametrize(
+    "result",
+    [
+        offline_result(),
+        {"state": "failed", "wechat_online": None, "reason": "Native 服务不可达"},
+    ],
+)
 def test_automatic_refresh_preserves_offline_status_and_layout(page, result):
     page.clock.install()
     open_view(page, [{"id": "native-1"}])
@@ -549,6 +664,7 @@ def test_automatic_refresh_preserves_offline_status_and_layout(page, result):
     complete(page, result)
     expect(page.get_by_role("button", name="刷新", exact=True)).to_be_enabled()
     if result.get("health") == "offline":
+        page.get_by_text("重新登录", exact=True).click(timeout=3000)
         expect(page.locator("#login-qr")).to_be_visible()
         notice = page.locator("#login-panel")
         expect(page.locator("#failure-reason")).to_be_hidden()
@@ -587,6 +703,7 @@ def test_post_login_checks_preserve_offline_status_until_online(page):
     page.evaluate("window.loginStartResult = {state:'succeeded', qr_available:false}")
     start_check(page)
     complete(page, offline_result())
+    page.locator('#account-detail [aria-controls="login-panel"]').click(timeout=3000)
     expect(page.locator("#login-status")).to_contain_text("登录任务已完成")
     expect(page.get_by_role("button", name="刷新", exact=True)).to_be_enabled()
     login_top = page.locator("#login-panel").bounding_box()["y"]
@@ -846,9 +963,7 @@ def test_switching_usage_periods_displays_compact_tokens_and_ignores_old_respons
     expect(page.locator("#metric-tokens")).to_have_text("—")
     today_button.click()
     page.wait_for_function("window.pendingPanels.length === 2")
-    assert page.evaluate(
-        "window.calls.filter(c => c[0] === 'connection/panel').slice(-2)"
-    ) == [
+    assert page.evaluate("window.calls.filter(c => c[0] === 'connection/panel').slice(-2)") == [
         ["connection/panel", {"bot_id": "native-1", "period": "month"}],
         ["connection/panel", {"bot_id": "native-1", "period": "today"}],
     ]
@@ -862,6 +977,7 @@ def test_qr_login_shows_progress_in_a_single_card(page):
     open_view(page, [{"id": "native-1"}])
     start_check(page)
     complete(page, offline_result())
+    page.locator('#account-detail [aria-controls="login-panel"]').click(timeout=3000)
     expect(page.locator("#login-step-1")).to_have_attribute("aria-current", "step")
     expect(page.locator("#login-qr")).to_be_visible()
     expect(page.locator("#failure-reason")).to_be_hidden()
@@ -890,6 +1006,7 @@ def test_profile_tabs_and_private_edit(page):
     }""")
     start_check(page)
     complete(page, offline_result())
+    page.locator('#account-detail [aria-controls="login-panel"]').click(timeout=3000)
     expect(page.locator("#login-qr")).to_be_visible()
     page.get_by_text("数据概览", exact=True).click(timeout=1500)
     expect(page.locator("#login-qr")).to_be_hidden()
@@ -940,6 +1057,12 @@ def test_profile_media_and_reset_confirmation(page):
     complete(page, dict(health="online", state="connected", wechat_online=True))
     page.locator("#account-tab").click()
     expect(page.locator("#profile-avatar img")).to_be_visible()
+    for width in (1280, 320, 420):
+        page.set_viewport_size({"width": width, "height": 640})
+        qr = page.locator("#personal-qr").bounding_box()
+        logout = page.locator("#logout-account").bounding_box()
+        assert qr["y"] == logout["y"] and qr["x"] + qr["width"] < logout["x"]
+        assert logout["x"] + logout["width"] <= width
     page.locator("#profile-avatar").click()
     expect(page.locator("#profile-dialog img")).to_be_visible()
     page.get_by_role("button", name="更换头像", exact=True).click()
@@ -1063,9 +1186,7 @@ def test_profile_icons_copy_and_sync_toast(page):
     page.get_by_role("button", name="复制机器人 ID").click()
     assert page.evaluate("window.copied") == "native-1"
     expect(toast).to_contain_text("已复制")
-    sync = page.get_by_role("heading", name="账号信息").get_by_role(
-        "button", name="从微信同步资料"
-    )
+    sync = page.get_by_role("heading", name="账号信息").get_by_role("button", name="从微信同步资料")
     expect(sync.locator("svg")).to_be_visible(timeout=1000)
     expect(sync).to_have_text("")
     sync.click()
@@ -1490,8 +1611,11 @@ def test_attachment_draft_feedback(page):
     expect(toast).to_have_text("正在生成描述草稿…", timeout=1000)
     expect(generate).to_be_disabled()
     literal = '<img id="injected">'
-    page.evaluate("""s=>window.finishDraft({ok:true,draft:{
-      title:s,when_to_send:s,aliases:[s],summary:s}})""", literal)
+    page.evaluate(
+        """s=>window.finishDraft({ok:true,draft:{
+      title:s,when_to_send:s,aliases:[s],summary:s}})""",
+        literal,
+    )
     expect(toast).to_contain_text("草稿已生成")
     expect(generate).to_be_enabled()
     generate.click()
@@ -1745,7 +1869,7 @@ def test_attachment_directory_picker(page):
         first, second = [item.bounding_box() for item in items.all()]
         assert second["y"] > first["y"] + first["height"]
         items.first.click()
-    expect(dlg.get_by_role("button",name="移除甲")).to_have_count(2)
+    expect(dlg.get_by_role("button", name="移除甲")).to_have_count(2)
     expect(dlg.locator('[name="targets"]')).to_have_value("甲@chatroom\n甲")
 
 
@@ -2181,3 +2305,180 @@ def test_group_refresh_sync_removal_and_xss(page):
         "window.finishSyncStatus({ok:true,checked:9,joined:9,left:0,deleted:0,unknown:0,failed:0,partial:false})"
     )
     expect(page.locator("#panel-toast")).to_be_hidden()
+
+
+def test_account_logout_confirm_cancel_and_rescan(page):
+    bot = '<img id="injected" src=x>'
+    open_view(page, [{"id": bot}])
+    page.evaluate("""() => {
+        const post = window.AstrBotPluginView.apiPost;
+        window.AstrBotPluginView.apiPost = async (path, data) => {
+            if (path !== 'connection/login/logout') return post(path, data);
+            window.calls.push([path, data]);
+            return {state:'logged_out', remote_confirmed:true};
+        };
+    }""")
+    start_check(page)
+    complete(page, {"health": "online", "wechat_online": True, "auth_state": "authenticated"})
+    page.locator("#account-tab").click()
+    logout = page.locator("#logout-account")
+    expect(logout).to_be_visible()
+    logout.click()
+    modal = page.locator("#profile-dialog")
+    modal.get_by_text("取消", exact=True).click()
+    assert not page.evaluate("calls.some(c => c[0].endsWith('/logout'))")
+    logout.click()
+    expect(modal).to_contain_text(bot)
+    expect(page.locator("#injected")).to_have_count(0)
+    modal.get_by_text("确认退出", exact=True).click()
+    page.wait_for_function("pendingChecks.length === 2")
+    assert page.evaluate("calls.filter(c => c[0].endsWith('/logout'))") == [
+        ["connection/login/logout", {"bot_id": bot, "confirm": True}]
+    ]
+    complete(page, offline_result(), 1)
+    expect(logout).to_be_hidden()
+    expect(page.locator("#login-panel")).to_be_hidden()
+    assert not page.evaluate("calls.some(c => c[0].endsWith('/start'))")
+    page.get_by_text("重新登录", exact=True).click(timeout=3000)
+    expect(page.locator("#login-qr")).to_be_visible()
+    assert page.evaluate("calls.find(c => c[0].endsWith('/start'))[1].retry")
+
+
+def test_manage_accounts_add_reopen_switch_qr_and_remove(page):
+    open_view(page, [{"id": "native-1"}])
+    page.evaluate("""() => {
+        const post = window.AstrBotPluginView.apiPost;
+        const accounts = [
+            {account_id:'a', nickname:'A1', label:'', bound:true, current:true,
+             authenticated:false, online:false, removable:false}
+        ];
+        const syncRemovable = () => {
+            for (const a of accounts) a.removable = accounts.length > 1 && !a.authenticated;
+        };
+        window.setAccountAuth = (id, auth) => {
+            for (const a of accounts) {
+                a.authenticated = a.account_id === id ? auth : false;
+                a.online = a.authenticated;
+            }
+            syncRemovable();
+        };
+        window.AstrBotPluginView.apiPost = async (endpoint, p) => {
+            if (endpoint !== 'connection/login/accounts') return post(endpoint,p);
+            window.calls.push([endpoint,p]);
+            if (p.action === 'add') {
+                accounts.push({
+                    account_id:'wx_new', label:p.label, bound:false, current:false,
+                    authenticated:false, online:false, removable:true
+                });
+                syncRemovable();
+            }
+            if (p.action === 'remove') {
+                const idx = accounts.findIndex(a => a.account_id === p.account_id);
+                const removed = accounts.splice(idx, 1)[0];
+                if (removed?.current && accounts.length) accounts[0].current = true;
+                syncRemovable();
+                const active = accounts.find(a => a.current);
+                return {
+                    bot_id: active?.account_id === 'a' ? 'native-1' : 'new-bot',
+                    accounts: accounts.map(a => ({...a})),
+                };
+            }
+            if (p.action === 'switch') {
+                if (p.logout) {
+                    for (const a of accounts) a.authenticated = a.online = false;
+                }
+                for (const a of accounts) a.current = a.account_id === p.account_id;
+                syncRemovable();
+                return {
+                    bot_id: p.account_id === 'a' ? 'native-1' : 'new-bot',
+                    ...(p.logout ? {remote_confirmed: true} : {}),
+                };
+            }
+            return {accounts: accounts.map(a => ({...a}))};
+        };
+    }""")
+    start_check(page)
+    complete(page, offline_result())
+    rows = page.locator("#account-list")
+    detail = page.locator("#account-detail")
+    expect(detail.get_by_text("移除", exact=True)).to_have_count(0)
+    page.locator("#add-account").click(timeout=2500)
+    label = '<img id="bad" src=x>'
+    page.locator("#account-label").fill(label)
+    page.get_by_text("确认添加", exact=True).click()
+    page.locator("#overview-tab").click()
+    page.locator("#account-tab").click()
+    expect(rows).to_contain_text(label)
+    expect(page.locator("#bad")).to_have_count(0)
+    rows.locator(".account-row").first.click()
+    expect(detail.get_by_text("重新登录", exact=True)).to_be_visible()
+    expect(detail.get_by_text("移除", exact=True)).to_be_visible()
+    expect(detail.get_by_text("切换", exact=True)).to_have_count(0)
+
+    # All logged out: selecting the second account and clicking login switches directly & opens QR.
+    rows.locator(".account-row").nth(1).click()
+    expect(detail.get_by_text("移除", exact=True)).to_be_visible()
+    detail.get_by_text("扫码登录", exact=True).click()
+    page.wait_for_function("pendingChecks.length > 1")
+    complete(page, offline_result(), 1)
+    expect(page.locator("#login-qr")).to_be_visible()
+    assert page.evaluate("calls.filter(c=>c[0].endsWith('/start')).at(-1)[1].bot_id") == "new-bot"
+
+    # When new-bot logs in, selecting A1 in left list shows Switch + Remove in right detail pane.
+    page.evaluate("window.setAccountAuth('wx_new', true)")
+    page.locator("#test-connection").click()
+    page.wait_for_function("pendingChecks.length > 2")
+    complete(
+        page,
+        {
+            "state": "connected",
+            "wechat_online": True,
+            "health": "online",
+            "auth_state": "authenticated",
+        },
+        2,
+    )
+    first_row = rows.locator(".account-row").first
+    second_row = rows.locator(".account-row").nth(1)
+    expect(second_row).to_have_attribute("aria-selected", "true")
+    expect(detail.get_by_text("移除", exact=True)).to_have_count(0)
+    first_row.click()
+    expect(detail.get_by_text("切换", exact=True)).to_be_visible()
+    expect(detail.get_by_text("移除", exact=True)).to_be_visible()
+
+    # Switching while another account is logged in prompts with the logged-in account name,
+    # logs it out on confirmation, switches, and automatically opens the target QR code.
+    detail.get_by_text("切换", exact=True).click()
+    modal = page.locator("#profile-dialog")
+    expect(modal).to_contain_text(label)
+    expect(modal).to_contain_text("A1")
+    expect(page.locator("#bad")).to_have_count(0)
+    modal.get_by_text("取消", exact=True).click()
+    assert not page.evaluate("calls.some(c=>c[1]?.logout===true)")
+    detail.get_by_text("切换", exact=True).click()
+    modal.get_by_text("确认退出并切换", exact=True).click()
+    page.wait_for_function("pendingChecks.length > 3")
+    complete(page, offline_result(), 3)
+    expect(page.locator("#login-qr")).to_be_visible()
+    assert page.evaluate("calls.filter(c=>c[1]?.action==='switch').at(-1)[1]") == {
+        "bot_id": "new-bot",
+        "action": "switch",
+        "account_id": "a",
+        "confirm": True,
+        "logout": True,
+    }
+    assert page.evaluate("calls.filter(c=>c[0].endsWith('/start')).at(-1)[1].bot_id") == "native-1"
+
+    # Removing the currently active logged-out account switches to the remaining one,
+    # and once only 1 account remains, the Remove button is hidden.
+    detail.get_by_text("移除", exact=True).click()
+    modal.get_by_text("取消", exact=True).click()
+    expect(rows).to_contain_text("A1")
+    detail.get_by_text("移除", exact=True).click()
+    modal.get_by_text("确认移除", exact=True).click()
+    page.wait_for_function("pendingChecks.length > 4")
+    complete(page, offline_result(), 4)
+    expect(rows).not_to_contain_text("A1")
+    expect(rows).to_contain_text(label)
+    expect(detail.get_by_text("移除", exact=True)).to_have_count(0)
+    assert page.evaluate("calls.filter(c=>c[1]?.action==='remove').length") == 1

@@ -62,17 +62,18 @@ function line(name, value, copy = false) {
   return row;
 }
 
-export function createProfileView(bridge, select) {
+export function createProfileView(bridge, select, onLogout, onAccountSwitch, toggleLogin) {
   const attachments = createAttachments(bridge, select);
   const groups = createGroupView(bridge, select);
   const overview = byId("overview-view");
   const account = byId("account-view");
   const content = byId("profile-content");
   const notice = byId("profile-notice");
+  const logout = byId("logout-account");
   const modal = byId("profile-dialog");
   const body = byId("dialog-body");
   const images = {avatar: byId("profile-avatar"), cover: byId("view-cover")};
-  let online = false, login = false, epoch = 0, dialogId = 0;
+  let online = false, login = false, authenticated = false, checked = false, epoch = 0, dialogId = 0;
   let info = null, busy = false, signal, checkingSignal = false;
   let stale = false;
 
@@ -116,6 +117,7 @@ export function createProfileView(bridge, select) {
     byId("account-tab").setAttribute("aria-pressed", String(active));
     byId("go-login").hidden = active || !login;
     if (active && online) load();
+    if (active) void manage("list");
     if (!active) clear();
   }
 
@@ -128,6 +130,8 @@ export function createProfileView(bridge, select) {
     signal = undefined;
     modal.close();
     content.hidden = true;
+    // Keep logout available if the profile cannot be loaded.
+    notice.after(logout);
     notice.textContent = "";
     for (const id of ["profile-name", "profile-signature", "profile-alias", "profile-fields", "profile-info"]) {
       byId(id).replaceChildren();
@@ -136,12 +140,19 @@ export function createProfileView(bridge, select) {
   }
 
   function connection(result) {
+    const wasOnline = online;
+    const wasLogin = login;
+    const wasAuth = authenticated;
+    checked = Boolean(result && (result.health || typeof result.wechat_online === "boolean"));
     online = result.health === "online" || result.wechat_online === true;
+    authenticated = online || result.auth_state === "authenticated";
+    logout.hidden = !authenticated;
     const needsLogin = result.health === "offline" && result.auth_state === "unauthenticated";
     const firstLogin = needsLogin && !login;
     login = needsLogin;
-    if (!online) clear();
+    if (!online && (wasOnline || wasLogin !== login || wasAuth !== authenticated)) clear();
     if (firstLogin && byId('attachments-view').hidden) showAccount(true);
+    else if (!account.hidden && (online !== wasOnline || login !== wasLogin || authenticated !== wasAuth)) void manage("list");
     groups.connection(online);
     byId("go-login").hidden = !login || !account.hidden;
     if (online && !account.hidden) load();
@@ -183,7 +194,12 @@ export function createProfileView(bridge, select) {
       }
       const previous = info;
       info = next;
-      render();
+      const selected = selectedAccount();
+      if (!selected || selected.current) {
+        render();
+      } else {
+        return;
+      }
       const assets = [];
       for (const [kind, parent] of Object.entries(images)) {
         const img = parent.querySelector("img");
@@ -228,6 +244,9 @@ export function createProfileView(bridge, select) {
   function render() {
     const p = info.profile;
     const editable = info.editable;
+    accountSummary.hidden = true;
+    accountSummary.replaceChildren();
+    logout.hidden = false;
     notice.textContent = editable ? "" : "只读模式，请检查 Admin Token 和 Native 服务身份。";
     byId("profile-name").textContent = p.nickname;
     byId("profile-alias").textContent = "微信号：" + (p.alias || "未设置");
@@ -253,6 +272,7 @@ export function createProfileView(bridge, select) {
     images.avatar.setAttribute("aria-label", images.avatar.title);
     for (const id of ["change-cover", "edit-profile"]) byId(id).disabled = !editable;
     byId("personal-qr").disabled = !info.editable;
+    byId("personal-qr").after(logout);
     content.hidden = false;
   }
 
@@ -272,6 +292,371 @@ export function createProfileView(bridge, select) {
     row.append(...items);
     return row;
   }
+
+  const accountList = byId("account-list");
+  const accountSummary = byId("account-summary");
+  const hint = byId("account-hint");
+  const addAccount = byId("add-account");
+  let managing = false, accountRequest = 0;
+  let accountItems = [], selectedAccountId = null;
+
+  function cleanLabel(item) {
+    return item.label && item.label !== "原账号" ? item.label : "";
+  }
+
+  function accountTitle(item) {
+    return item.nickname || cleanLabel(item) || item.account_id;
+  }
+
+  function isAccountLoggedIn(item) {
+    if (item.current && checked) return authenticated;
+    return item.authenticated === true;
+  }
+
+  function isAccountOnline(item) {
+    if (item.current && checked) return online;
+    return item.online === true;
+  }
+
+  function accountFace(item, title) {
+    const face = element("span", Array.from(title)[0] || "微", "account-face");
+    if (typeof item.avatar === "string" && item.avatar.length < 360000 &&
+        /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(item.avatar)) {
+      const img = element("img");
+      img.alt = "";
+      img.onerror = () => img.remove();
+      img.src = item.avatar;
+      face.append(img);
+    }
+    return face;
+  }
+
+  function selectedAccount() {
+    if (!accountItems.length) {
+      selectedAccountId = null;
+      return null;
+    }
+    const existing = selectedAccountId
+      ? accountItems.find(item => item.account_id === selectedAccountId)
+      : null;
+    if (existing) return existing;
+    const preferred = accountItems.find(isAccountLoggedIn)
+      || accountItems.find(item => item.current)
+      || accountItems[0];
+    selectedAccountId = preferred.account_id;
+    return preferred;
+  }
+
+  function selectAccount(item) {
+    if (selectedAccountId === item.account_id) return;
+    if (!byId("login-panel").hidden) toggleLogin();
+    selectedAccountId = item.account_id;
+    renderAccountSplit();
+  }
+
+  function accountRow(item, selected) {
+    const title = accountTitle(item);
+    const itemAuth = isAccountLoggedIn(item);
+    const itemOnline = isAccountOnline(item);
+    const isSelected = selected?.account_id === item.account_id;
+    const row = element("button", "", isSelected ? "account-row selected" : "account-row");
+    row.type = "button";
+    row.setAttribute("role", "option");
+    row.setAttribute("aria-selected", String(isSelected));
+    row.onclick = () => selectAccount(item);
+
+    const text = element("div");
+    const subParts = [];
+    const label = cleanLabel(item);
+    if (label && label !== title) subParts.push(label);
+    if (item.alias) subParts.push(item.alias);
+    if (!subParts.length || subParts.length < 2) subParts.push(item.account_id);
+    text.append(element("strong", title), element("small", subParts.join(" · ")));
+
+    const dot = element("i", "", "account-dot" + (itemOnline ? " is-online" : itemAuth ? " is-auth" : ""));
+    dot.setAttribute("aria-hidden", "true");
+    row.append(accountFace(item, title), text, dot);
+    return row;
+  }
+
+  function buildHeroBackdrop() {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 440 130");
+    svg.setAttribute("preserveAspectRatio", "none");
+    svg.setAttribute("aria-hidden", "true");
+    const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    for (const [k, v] of [["cx", "288"], ["cy", "53"], ["r", "29"], ["fill", "#fff9de"]]) {
+      circle.setAttribute(k, v);
+    }
+    svg.append(circle);
+    for (const [fill, d] of [
+      ["#abcdf7", "M0 85L90 60 115 62 183 28 240 67 260 62 316 87 400 26 440 52V130H0"],
+      ["#82b4ee", "M0 111L110 66 164 92 216 69 254 82 311 69 335 71 395 41 440 55V130H0"],
+      ["#d8efff", "M0 91H440V130H0"],
+      ["#588fe1", "M0 58L104 73 146 92 230 104H0M440 46L381 69 354 85 288 100H440"],
+      ["#3264bd", "M440 70Q382 95 346 100L286 115 247 130H440"],
+    ]) {
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("fill", fill);
+      path.setAttribute("d", d);
+      svg.append(path);
+    }
+    return svg;
+  }
+
+  function renderAccountDetail() {
+    const selected = selectedAccount();
+    if (!selected) {
+      accountSummary.hidden = true;
+      accountSummary.replaceChildren();
+      return;
+    }
+    const loggedIn = accountItems.find(isAccountLoggedIn) || null;
+    const serviceAvailable = online || authenticated || login;
+    const title = accountTitle(selected);
+    const itemAuth = isAccountLoggedIn(selected);
+    const itemOnline = isAccountOnline(selected);
+    const canRemove = accountItems.length > 1 && !itemAuth && selected.removable !== false;
+
+    if (selected.current) {
+      byId("login-title").textContent = "微信扫码登录 · " + title;
+    }
+
+    if (itemAuth && selected.current && online) {
+      accountSummary.hidden = true;
+      accountSummary.replaceChildren();
+      logout.hidden = false;
+      if (info) render();
+      else {
+        notice.after(logout);
+        content.hidden = true;
+        load();
+      }
+      return;
+    }
+
+    content.hidden = true;
+    const isCurrentAuthOffline = itemAuth && selected.current && !online;
+    logout.hidden = !isCurrentAuthOffline;
+    if (isCurrentAuthOffline) {
+      notice.textContent = "请检查连接状态，恢复在线后可管理资料。";
+    } else if (selected.current && !online && !login && byId("login-panel").hidden) {
+      notice.textContent = "请检查连接状态，恢复在线后可管理资料。";
+    } else {
+      notice.textContent = "";
+    }
+
+    const hero = element("div", "", "account-hero");
+    hero.append(buildHeroBackdrop(), accountFace(selected, title));
+
+    const heroInfo = element("div", "", "account-hero-info");
+    const heading = element("h2");
+    heading.append(element("span", title));
+    if (itemAuth) {
+      heading.append(element("span", "当前登录", "tag tag-blue"));
+      heading.append(element("span", itemOnline ? "在线" : "离线",
+        itemOnline ? "tag tag-green" : "tag tag-muted"));
+    } else if (!loggedIn && serviceAvailable) {
+      heading.append(element("span", "离线", "tag tag-muted"));
+    } else {
+      heading.append(element("span", "未登录", "tag tag-muted"));
+    }
+    const sub = element("div", "", "account-hero-sub");
+    const idCode = element("code", selected.account_id);
+    const copyId = button("", async () => {
+      const copied = await copyValue(idCode);
+      if (!idCode.isConnected) return;
+      if (copied) toast("账号 ID 已复制");
+      else toast("浏览器限制了剪贴板访问，已选中内容", "error");
+    }, "btn btn-ghost btn-icon profile-icon");
+    copyId.title = "复制账号 ID";
+    copyId.setAttribute("aria-label", copyId.title);
+    copyId.append(byId("copy-icon").content.cloneNode(true));
+    sub.append(idCode, copyId);
+    heroInfo.append(heading, sub);
+    hero.append(heroInfo);
+
+    const heroActions = element("div", "", "account-hero-actions");
+    if (!loggedIn && serviceAvailable) {
+      const loginLabel = selected.bound === false ? "扫码登录" : "重新登录";
+      const panel = byId("login-panel");
+      if (selected.current) {
+        const action = button("", () => {
+          if (!login) return;
+          toggleLogin();
+        }, "btn btn-primary");
+        action.dataset.loginLabel = loginLabel;
+        action.setAttribute("aria-controls", "login-panel");
+        action.textContent = panel.hidden ? loginLabel : "收起扫码";
+        action.setAttribute("aria-expanded", String(!panel.hidden));
+        heroActions.append(action);
+      } else {
+        heroActions.append(button(loginLabel, () => {
+          void manage("switch", {account_id: selected.account_id, confirm: true}, {autoLogin: true});
+        }, "btn btn-primary"));
+      }
+      if (canRemove) {
+        heroActions.append(button("移除", () => confirmAccount(selected, "remove"), "btn btn-danger-outline"));
+      }
+    } else if (loggedIn && !itemAuth) {
+      heroActions.append(button("切换", () => confirmAccount(selected, "switch", loggedIn), "btn btn-primary"));
+      if (canRemove) {
+        heroActions.append(button("移除", () => confirmAccount(selected, "remove"), "btn btn-danger-outline"));
+      }
+    } else if (isCurrentAuthOffline) {
+      heroActions.append(logout);
+    }
+    if (heroActions.childElementCount) hero.append(heroActions);
+    if (!isCurrentAuthOffline && !content.contains(logout)) notice.after(logout);
+
+    const pane = element("div", "", "account-pane");
+    const labelText = cleanLabel(selected);
+    pane.append(
+      line("登录状态", itemAuth ? (itemOnline ? "在线" : "已登录（暂未在线）") : "未登录（离线）"),
+      line("账号备注", labelText || "未设置"),
+    );
+    if (selected.alias) pane.append(line("微信号", selected.alias, true));
+    pane.append(line("账号 ID", selected.account_id, true));
+
+    let noteText = "";
+    if (loggedIn && !itemAuth) {
+      noteText = `当前已登录账号「${accountTitle(loggedIn)}」。点击右上角「切换」将先退出当前账号的微信登录，再自动展开「${title}」的扫码登录。`;
+    } else if (!itemAuth && serviceAvailable) {
+      const verb = selected.bound === false ? "扫码登录" : "重新登录";
+      noteText = `点击右上角「${verb}」即可展开扫码二维码；各账号的本地聊天记录与资料目录独立保存。`;
+    } else if (itemAuth) {
+      noteText = "当前账号已认证但暂未连上微信，请检查网络或 Native 服务状态。";
+    } else {
+      noteText = "请检查 Native 连接状态，服务就绪后可登录或切换账号。";
+    }
+    pane.append(element("p", noteText, "account-pane-note"));
+
+    accountSummary.replaceChildren(hero, pane);
+    accountSummary.hidden = false;
+  }
+
+  function renderAccountSplit() {
+    const selected = selectedAccount();
+    accountList.replaceChildren(...accountItems.map(item => accountRow(item, selected)));
+    renderAccountDetail();
+  }
+
+  async function manage(action, fields = {}, options = {}) {
+    if (managing) return;
+    const botId = select.value;
+    const ticket = ++accountRequest;
+    const current = () => ticket === accountRequest && select.value === botId;
+    const previousIds = new Set(accountItems.map(item => item.account_id));
+    if (action !== "list") {
+      managing = true;
+      modal.close();
+      hint.textContent = "正在处理…";
+      accountList.inert = accountSummary.inert = addAccount.disabled = true;
+    }
+    try {
+      const data = await bridge.apiPost("connection/login/accounts", {bot_id: botId, action, ...fields});
+      if (!current()) return;
+      if (data.reason) {
+        hint.textContent = data.reason;
+        return;
+      }
+      if (action === "switch" && data.bot_id) {
+        await onAccountSwitch(data.bot_id, {
+          autoLogin: options.autoLogin === true,
+          remoteConfirmed: data.remote_confirmed,
+        });
+        return;
+      }
+      if (action === "remove" && data.bot_id && data.bot_id !== botId) {
+        await onAccountSwitch(data.bot_id);
+        return;
+      }
+      if (!Array.isArray(data.accounts)) return;
+      accountItems = data.accounts;
+      if (action === "add") {
+        const created = accountItems.find(item => !previousIds.has(item.account_id));
+        if (created) selectedAccountId = created.account_id;
+      }
+      renderAccountSplit();
+      hint.textContent = "每个账号绑定一个微信，点击左侧账号查看详情或切换。";
+    } catch {
+      if (current()) hint.textContent = "操作未确认，请刷新并检查账号状态、管理员权限和 Native 连接。";
+    } finally {
+      if (current()) managing = accountList.inert = accountSummary.inert = addAccount.disabled = false;
+    }
+  }
+
+  function confirmAccount(item, action, loggedIn = null) {
+    const remove = action === "remove";
+    const targetName = accountTitle(item);
+    const cancel = button("取消", () => modal.close());
+    cancel.autofocus = true;
+    if (remove) {
+      const summary = item.label && item.label !== "原账号" && item.label !== targetName
+        ? `${targetName}（${item.label} · ${item.account_id}）`
+        : `${targetName}（${item.account_id}）`;
+      dialog("移除微信账号？", element("p", summary),
+        element("p", "移除后将取消注册并移除对应机器人，保留本地文件。"),
+        actions(cancel,
+          button("确认移除", () => void manage("remove", {account_id: item.account_id, confirm: true}),
+            "btn btn-danger-outline")));
+      return;
+    }
+    const currentName = loggedIn ? accountTitle(loggedIn) : "";
+    const lead = currentName
+      ? `当前已登录账号「${currentName}」，是否注销当前登录的账号并切换到「${targetName}」？`
+      : `即将切换到账号「${targetName}」（${item.account_id}）。`;
+    const note = currentName
+      ? "确认后将先退出当前账号的微信登录（保留本地资料和聊天记录），再切换并自动展开目标账号的扫码二维码。"
+      : "切换完成后将自动展开目标账号的扫码二维码。";
+    dialog("切换微信账号？", element("p", lead), element("p", note),
+      actions(cancel,
+        button(currentName ? "确认退出并切换" : "确认切换",
+          () => void manage("switch", {
+            account_id: item.account_id,
+            confirm: true,
+            ...(currentName ? {logout: true} : {}),
+          }, {autoLogin: true}),
+          "btn btn-primary")));
+  }
+
+  addAccount.onclick = () => {
+    const input = element("input", "", "input");
+    input.id = "account-label";
+    input.maxLength = 32;
+    input.placeholder = "例如：售后客服";
+    const label = element("label", "账号备注");
+    label.htmlFor = input.id;
+    const save = button("确认添加", () => {
+      if (input.value.trim()) void manage("add", {label: input.value.trim(), confirm: true});
+      else input.focus();
+    }, "btn btn-primary");
+    dialog("添加微信账号", label, input,
+      element("p", "将创建独立的机器人和微信资料目录，默认关闭私聊和群聊自动回复。添加后点击对应账号的「扫码登录」或「切换」即可扫码。"),
+      actions(button("取消", () => modal.close()), save));
+    input.focus();
+  };
+
+  logout.onclick = () => {
+    const botId = select.value;
+    const confirm = button("确认退出", async () => {
+      if (logout.disabled || logout.hidden || select.value !== botId) return;
+      logout.disabled = true;
+      modal.close();
+      let result;
+      try {
+        result = await bridge.apiPost("connection/login/logout", {bot_id: botId, confirm: true});
+      } catch {
+        // Bridge errors can include private upstream details.
+      } finally {
+        logout.disabled = false;
+      }
+      if (select.value === botId) onLogout(botId, result);
+    }, "btn btn-danger-outline");
+    dialog("退出微信登录？",
+      element("p", "将退出机器人「" + botId + "」当前登录的微信。退出后将停止收发消息，保留本地资料和聊天记录，可重新扫码登录。"),
+      actions(button("取消", () => modal.close()), confirm));
+  };
 
   async function submit(action, fields = {}) {
     if (stale) return;
@@ -560,7 +945,17 @@ export function createProfileView(bridge, select) {
     if (!document.hidden && !account.hidden && online) load();
   });
   return {connection, reset() {
-    online = login = false;
+    accountRequest++;
+    managing = accountList.inert = accountSummary.inert = addAccount.disabled = false;
+    accountItems = [];
+    selectedAccountId = null;
+    accountList.replaceChildren();
+    accountSummary.hidden = true;
+    accountSummary.replaceChildren();
+    hint.textContent = "";
+    byId("login-title").textContent = "微信扫码登录";
+    online = login = authenticated = checked = false;
+    logout.hidden = true;
     attachments.reset();
     groups.connection(false);
     clear();

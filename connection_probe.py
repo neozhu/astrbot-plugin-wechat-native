@@ -22,7 +22,7 @@ def saved_robots(context, *, enabled_only=False):
     ]
 
 
-def identity_hash(config):
+def canonical_api_url(config):
     parsed = urlsplit(config.api_url)
     host = parsed.hostname.lower()
     if ":" in host:
@@ -30,8 +30,13 @@ def identity_hash(config):
     port = parsed.port
     if port is not None and port != {"http": 80, "https": 443}[parsed.scheme]:
         host += f":{port}"
-    canonical = urlunsplit((parsed.scheme.lower(), host, parsed.path.rstrip("/"), "", ""))
-    return hashlib.sha256(json.dumps([canonical, config.account_id]).encode()).hexdigest()
+    return urlunsplit((parsed.scheme.lower(), host, parsed.path.rstrip("/"), "", ""))
+
+
+def identity_hash(config):
+    return hashlib.sha256(
+        json.dumps([canonical_api_url(config), config.account_id]).encode()
+    ).hexdigest()
 
 
 @dataclass(frozen=True)
