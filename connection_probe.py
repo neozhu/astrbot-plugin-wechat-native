@@ -56,9 +56,7 @@ async def probe_connection(robot):
         config = NativeConfig.from_dict(robot)
         async with asyncio.timeout(5):
             token = await asyncio.to_thread(config.load_token)
-            async with NativeClient(
-                config.api_url, config.account_id, token, request_timeout=5
-            ) as client:
+            async with NativeClient.from_config(config, token, request_timeout=5) as client:
                 status = await client.status()
                 if not isinstance(status.get("state"), str):
                     return ProbeResult("unavailable", "Native 服务响应无效")

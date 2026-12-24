@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import ssl
 from pathlib import Path
 
 import pytest
@@ -867,3 +868,63 @@ async def test_fetch_image_maps_native_errors_to_domain_reasons(
         with pytest.raises(api.MediaError) as error:
             await c.fetch_image("m1", quoted=quoted)
     assert error.value.reason == expected_reason
+
+
+@pytest.mark.parametrize("source", ["path", "content", "collapsed"])
+async def test_ca_cert_trusts_private_https_native(source):
+    api = module("native_client")
+    config = module("config")
+
+    async def handler(req):
+        assert req.headers["Authorization"] == "Bearer fake-token"
+        return web.json_response({"state": "ready", "version": "2.7.1"})
+
+    server_ssl = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ssl.load_cert_chain(FIXTURES / "tls" / "server.crt", FIXTURES / "tls" / "server.key")
+    app = web.Application()
+    app.router.add_route("*", "/{path:.*}", handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0, ssl_context=server_ssl)
+    await site.start()
+    url = f"https://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
+    ca_pem = (FIXTURES / "tls" / "ca.pem").read_text()
+    ca_value = {
+        "path": str(FIXTURES / "tls" / "ca.pem"),
+        "content": ca_pem,
+        # Single-line config inputs collapse PEM newlines into spaces.
+        "collapsed": " ".join(ca_pem.split()),
+    }[source]
+    base = {"server_url": url, "account_id": "account/a", "token": "fake-token"}
+    try:
+        cfg = config.NativeConfig.from_dict({**base, "ca_cert": ca_value})
+        async with api.NativeClient.from_config(cfg, "fake-token") as c:
+            assert (await c.status())["state"] == "ready"
+        # Without the private CA the same endpoint must fail certificate verification.
+        cfg = config.NativeConfig.from_dict(base)
+        async with api.NativeClient.from_config(cfg, "fake-token") as c:
+            with pytest.raises(api.NativeAPIError) as error:
+                await c.status()
+        assert error.value.status == 0
+    finally:
+        await runner.cleanup()
+
+
+@pytest.mark.parametrize(
+    "content",
+    [None, "not a certificate", "-----BEGIN CERTIFICATE-----\nbroken\n-----END CERTIFICATE-----"],
+)
+async def test_ca_cert_unreadable_or_invalid_rejected(tmp_path, content):
+    api = module("native_client")
+    ca = tmp_path / "ca.pem"
+    if content is None:
+        value = str(ca)  # Missing file path.
+    elif content.startswith("-----BEGIN"):
+        value = content  # Inline PEM with an invalid body.
+    else:
+        ca.write_text(content)
+        value = str(ca)
+    c = api.NativeClient("https://native.example/v1", "a", "fake-token", ca_cert=value)
+    with pytest.raises(ValueError, match="ca_cert"):
+        await c.open()
+    assert c.closed

@@ -10,6 +10,7 @@ import json
 import mmap
 import re
 import socket
+import ssl
 import wave
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
@@ -34,6 +35,7 @@ from .config import (
     VIDEO_SEND_TIMEOUT,
     VIDEO_TRANSFER_TIMEOUT,
     VOICE_SEND_TIMEOUT,
+    NativeConfig,
 )
 from .state import cursor_number
 
@@ -948,6 +950,17 @@ async def _download_public_media(url: str, *, max_bytes: int, total_seconds: flo
         await resolver.close()
 
 
+def _pem_cadata(value: str) -> str:
+    """Re-emit canonical PEM; single-line config fields collapse line breaks to spaces."""
+    begin, end = "-----BEGIN CERTIFICATE-----", "-----END CERTIFICATE-----"
+    blocks = []
+    for chunk in value.split(begin)[1:]:
+        # PEM_cert_to_DER_cert tolerates whitespace inside the base64 body.
+        der = ssl.PEM_cert_to_DER_cert(begin + chunk.partition(end)[0] + end)
+        blocks.append(ssl.DER_cert_to_PEM_cert(der))
+    return "".join(blocks)
+
+
 class NativeClient:
     def __init__(
         self,
@@ -963,11 +976,13 @@ class NativeClient:
         voice_send_timeout: float = VOICE_SEND_TIMEOUT,
         video_send_timeout: float = VIDEO_SEND_TIMEOUT,
         video_max_mb: int = DEFAULT_VIDEO_MAX_MB,
+        ca_cert: str = "",
     ):
         self.api_url = api_url
         self.account_id = account_id
         self.prefix = f"/accounts/{quote(account_id, safe='')}"
         self._token = token
+        self.ca_cert = ca_cert
         self.request_timeout = request_timeout
         self.send_timeout, self.poll_interval = send_timeout, poll_interval
         self.media_timeout = media_timeout
@@ -978,6 +993,11 @@ class NativeClient:
         self.native_version: tuple[int, int, int] | None = None
         self._session: aiohttp.ClientSession | None = None
 
+    @classmethod
+    def from_config(cls, cfg: NativeConfig, token: str, **kwargs):
+        """Single mapping from robot config to transport settings for all call sites."""
+        return cls(cfg.api_url, cfg.account_id, token, ca_cert=cfg.ca_cert, **kwargs)
+
     async def __aenter__(self):
         await self.open()
         return self
@@ -987,11 +1007,26 @@ class NativeClient:
 
     async def open(self):
         if self.closed:
+            connector = None
+            if self.ca_cert:
+                # Private CA for the Native HTTPS endpoint only; public media keeps system trust.
+                # PEM content carries the BEGIN marker; anything else is treated as a file path.
+                try:
+                    if "-----BEGIN CERTIFICATE-----" in self.ca_cert:
+                        context = ssl.create_default_context(cadata=_pem_cadata(self.ca_cert))
+                    else:
+                        context = ssl.create_default_context(cafile=self.ca_cert)
+                except (OSError, ValueError):
+                    raise ValueError(
+                        "ca_cert 不是有效的 PEM 证书内容或可读的证书文件路径"
+                    ) from None
+                connector = aiohttp.TCPConnector(ssl=context)
             self._session = aiohttp.ClientSession(
                 headers={"Authorization": f"Bearer {self._token}"},
                 timeout=aiohttp.ClientTimeout(total=self.request_timeout),
                 trust_env=False,  # Native commonly lives on a private Docker network.
                 cookie_jar=aiohttp.DummyCookieJar(),
+                connector=connector,
             )
 
     @property

@@ -188,9 +188,7 @@ async def target_names(cfg, rooms):
     try:
         async with asyncio.timeout(4):
             token = await asyncio.to_thread(cfg.load_token)
-            async with NativeClient(
-                cfg.api_url, cfg.account_id, token, request_timeout=1.5
-            ) as client:
+            async with NativeClient.from_config(cfg, token, request_timeout=1.5) as client:
                 for start in range(0, len(rooms), 4):
                     await asyncio.gather(*(lookup(client, r) for r in rooms[start : start + 4]))
     except (NativeAPIError, TimeoutError, OSError, ValueError):
@@ -200,7 +198,7 @@ async def target_names(cfg, rooms):
 
 async def targets(cfg, v):
     token = await asyncio.to_thread(cfg.load_token)
-    async with NativeClient(cfg.api_url, cfg.account_id, token) as client:
+    async with NativeClient.from_config(cfg, token) as client:
         search = v.get("query", "")
         if v.get("friends"):
             page = await client.contacts(limit=30, relation="friend", search=search)

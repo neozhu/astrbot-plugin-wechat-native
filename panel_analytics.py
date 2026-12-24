@@ -440,9 +440,7 @@ async def resolve_thread_names(
     missing_privates = {t for t in still_missing if not t.endswith("@chatroom")}
     try:
         async with asyncio.timeout(1.5):
-            async with NativeClient(
-                config.api_url, config.account_id, token, request_timeout=1.5
-            ) as client:
+            async with NativeClient.from_config(config, token, request_timeout=1.5) as client:
                 sem = asyncio.Semaphore(4)
                 group_tasks = [
                     _fetch_native_group_name(client, config.account_id, thread, sem)
