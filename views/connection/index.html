@@ -77,14 +77,19 @@
               <h2>微信账号</h2>
               <button type="button" id="add-account" class="btn btn-sm btn-primary">添加账号</button>
             </div>
-            <div id="account-list" role="listbox" aria-label="微信账号"></div>
+            <div id="account-list"></div>
             <div class="account-legend" aria-hidden="true">
               <span><i class="account-dot is-online"></i>在线</span>
+              <span><i class="account-dot is-auth"></i>重连中</span>
               <span><i class="account-dot"></i>离线</span>
             </div>
             <p id="account-hint" role="status"></p>
           </aside>
           <div id="account-detail">
+            <button type="button" id="account-back" class="account-back">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+              返回账号列表
+            </button>
             <section id="account-summary" class="profile-card" hidden></section>
             <section id="login-panel" class="login-card" aria-labelledby="login-title" hidden>
               <div class="login-info">

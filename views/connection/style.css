@@ -1414,6 +1414,12 @@ table.chat-table tbody tr:last-child td { border-bottom: none; }
   .split-bar-group {
     background: Highlight;
   }
+  #account-manager .account-row.selected {
+    outline: 2px solid Highlight;
+  }
+  .account-hero {
+    border-bottom: 1px solid CanvasText;
+  }
 }
 
 /* Account management shares the connection probe and login session. */
@@ -1451,6 +1457,10 @@ table.chat-table tbody tr:last-child td { border-bottom: none; }
   .profile-tabs { gap: 4px; }
   .profile-tabs button { flex: 1 1 4.5em; }
 }
+.panel:has(#account-tab[aria-pressed=true]) #connection-reason[data-state="offline"] { display: none; }
+.panel:has(#account-tab[aria-pressed=true]) .connection-notice:not(:has(> :not([hidden]):not(#connection-reason[data-state="offline"]))) {
+  display: none;
+}
 .panel:has(#overview-tab[aria-pressed=true]) #connection-reason:not([hidden]) { display: flex; }
 #go-login { justify-self: start; }
 #profile-notice:empty { display: none; }
@@ -1478,6 +1488,20 @@ article.profile-card { overflow: hidden; }
   min-width: 0;
 }
 #account-detail > #logout-account { justify-self: end; }
+.account-back {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--text-label);
+  cursor: pointer;
+}
+.account-back svg { width: 16px; height: 16px; flex: none; }
 #account-manager { padding: 18px 12px 12px; }
 .account-list-head {
   display: flex;
@@ -1572,6 +1596,14 @@ article.profile-card { overflow: hidden; }
 }
 #account-summary { overflow: hidden; }
 .account-hero {
+  --hero-sun: light-dark(#fff9de, #fde68a4d);
+  --hero-m1: light-dark(#abcdf7, #2c4a75);
+  --hero-m2: light-dark(#82b4ee, #233c63);
+  --hero-water: light-dark(#d8efff, #1b3152);
+  --hero-m3: light-dark(#588fe1, #1e3a66);
+  --hero-m4: light-dark(#3264bd, #162a4d);
+  --hero-shimmer: light-dark(#ffffffb3, #93c5fd33);
+  --hero-birds: light-dark(#5689ca, #7aa7e080);
   position: relative;
   isolation: isolate;
   display: flex;
@@ -1647,7 +1679,11 @@ article.profile-card { overflow: hidden; }
   line-height: 1.6;
 }
 @media (max-width: 780px) {
-  .account-split { grid-template-columns: minmax(0, 1fr); }
+  .account-split { display: block; }
+  .account-split #account-detail,
+  .account-split.open #account-manager { display: none; }
+  .account-split.open #account-detail { display: grid; }
+  .account-back { display: inline-flex; }
   .account-hero { padding: 16px; }
   .account-hero .account-face { width: 48px; height: 48px; font-size: 19px; }
   .account-hero-actions { width: 100%; margin-left: 0; }
@@ -1857,14 +1893,14 @@ article.profile-card { overflow: hidden; }
 }
 @media (max-width: 980px) {
   .profile-grid { grid-template-columns: minmax(0,1fr); }
+  .profile-identity { flex-wrap: wrap; gap: 12px; }
+  .profile-account-actions { width: 100%; }
+  .profile-account-actions .btn { flex: 1; }
 }
 @media (max-width: 740px) {
   .profile-identity, .profile-grid section { padding: 14px; }
-  .profile-identity { flex-wrap: wrap; gap: 12px; }
   #profile-fields { grid-auto-rows: auto; }
   #account-view #profile-avatar { width: 80px; height: 80px; border-width: 4px; }
-  .profile-account-actions { width: 100%; }
-  .profile-account-actions .btn { flex: 1; }
 }
 
 /* Shared controls across the dashboard and its tab-specific views. */

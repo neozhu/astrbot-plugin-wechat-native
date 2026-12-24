@@ -274,7 +274,9 @@ def test_offline_account_identity_and_explicit_login(page):
     expect(detail).not_to_contain_text("切换")
     row.click()
     page.locator("#overview-tab").click()
-    page.locator("#account-tab").click()
+    expect(page.locator("#connection-reason")).to_be_visible()
+    expect(page.locator("#failure-reason")).to_have_text("微信账号尚未登录")
+    page.locator("#go-login").click()
     expect(row).to_contain_text(nickname)
     expect(page.locator("#injected, #account-list img, #account-summary img")).to_have_count(0)
     page.locator("#test-connection").click()
@@ -286,7 +288,6 @@ def test_offline_account_identity_and_explicit_login(page):
     expect(page.locator("#login-qr")).to_be_visible()
     assert page.evaluate("calls.find(c=>c[0].endsWith('/start'))[1]") == {
         "bot_id": "native-1",
-        "retry": True,
     }
     detail.get_by_text("收起扫码", exact=True).click()
     expect(page.locator("#login-panel")).to_be_hidden()
@@ -491,13 +492,11 @@ def test_ineligible_health_never_starts_login(page, result):
 def test_login_authorization_failure_has_safe_manual_retry(page):
     open_view(page, [{"id": "native-1"}])
     page.evaluate("""() => {
-        const post = window.AstrBotPluginView.apiPost;
-        window.AstrBotPluginView.apiPost = (path, args) => path.endsWith('/start')
-            ? Promise.reject(new Error('SENSITIVE TOKEN RAW ERROR')) : post(path, args);
+        window.AstrBotPluginView.apiPost = () =>
+            Promise.reject(new Error('SENSITIVE TOKEN RAW ERROR'));
     }""")
     start_check(page)
     complete(page, offline_result())
-    page.locator('#account-detail [aria-controls="login-panel"]').click(timeout=3000)
     expect(page.locator("#login-status")).to_contain_text("管理员权限")
     expect(page.locator("#login-retry")).to_be_visible()
     expect(page.locator("body")).not_to_contain_text("SENSITIVE")
@@ -2313,8 +2312,16 @@ def test_account_logout_confirm_cancel_and_rescan(page):
     page.evaluate("""() => {
         const post = window.AstrBotPluginView.apiPost;
         window.AstrBotPluginView.apiPost = async (path, data) => {
+            if (path === 'connection/login/start') {
+                window.calls.push([path, data]);
+                if (!data?.retry) return {state:'needs_login', qr_available:false};
+                return {state:'awaiting_scan', qr_available:true, qr_generation:1};
+            }
             if (path !== 'connection/login/logout') return post(path, data);
             window.calls.push([path, data]);
+            if (window.deferLogout) {
+                return new Promise(resolve => { window.finishLogout = resolve; });
+            }
             return {state:'logged_out', remote_confirmed:true};
         };
     }""")
@@ -2327,25 +2334,104 @@ def test_account_logout_confirm_cancel_and_rescan(page):
     modal = page.locator("#profile-dialog")
     modal.get_by_text("取消", exact=True).click()
     assert not page.evaluate("calls.some(c => c[0].endsWith('/logout'))")
+    page.evaluate("window.deferLogout = true")
     logout.click()
     expect(modal).to_contain_text(bot)
     expect(page.locator("#injected")).to_have_count(0)
     modal.get_by_text("确认退出", exact=True).click()
+    toast = page.locator("#panel-toast")
+    expect(toast).to_have_text("正在退出微信登录…")
+    page.evaluate("window.finishLogout({state:'logged_out', remote_confirmed:true})")
     page.wait_for_function("pendingChecks.length === 2")
     assert page.evaluate("calls.filter(c => c[0].endsWith('/logout'))") == [
         ["connection/login/logout", {"bot_id": bot, "confirm": True}]
     ]
     complete(page, offline_result(), 1)
+    expect(toast).to_contain_text("微信已退出登录")
     expect(logout).to_be_hidden()
     expect(page.locator("#login-panel")).to_be_hidden()
     assert not page.evaluate("calls.some(c => c[0].endsWith('/start'))")
     page.get_by_text("重新登录", exact=True).click(timeout=3000)
     expect(page.locator("#login-qr")).to_be_visible()
-    assert page.evaluate("calls.find(c => c[0].endsWith('/start'))[1].retry")
+    starts = page.evaluate("calls.filter(c => c[0].endsWith('/start')).map(c => c[1])")
+    assert starts == [{"bot_id": bot}, {"bot_id": bot, "retry": True}]
+
+
+def test_uncertain_logout_needs_review_requires_explicit_retry(page):
+    open_view(page, [{"id": "native-1"}])
+    page.evaluate("""() => {
+        const post = window.AstrBotPluginView.apiPost;
+        window.AstrBotPluginView.apiPost = async (path, data) => {
+            if (path === 'connection/login/start') {
+                window.calls.push([path, data]);
+                if (!data?.retry) return {state:'needs_review', qr_available:false};
+                return {state:'awaiting_scan', qr_available:true, qr_generation:1};
+            }
+            return post(path, data);
+        };
+    }""")
+    start_check(page)
+    complete(page, offline_result())
+    page.locator('#account-detail [aria-controls="login-panel"]').click(timeout=3000)
+    expect(page.locator("#login-status")).to_contain_text("待确认")
+    expect(page.locator("#login-retry")).to_be_visible()
+    expect(page.locator("#login-qr")).to_be_hidden()
+    assert page.evaluate("calls.filter(c => c[0].endsWith('/start')).map(c => c[1])") == [
+        {"bot_id": "native-1"}
+    ]
+    page.locator("#login-retry").click()
+    expect(page.locator("#login-qr")).to_be_visible()
+    assert page.evaluate("calls.filter(c => c[0].endsWith('/start')).map(c => c[1])") == [
+        {"bot_id": "native-1"},
+        {"bot_id": "native-1", "retry": True},
+    ]
+
+
+def test_account_hero_dark_mode_and_legend_parity(page):
+    open_view(page, [{"id": "native-1"}])
+    page.set_viewport_size({"width": 1280, "height": 720})
+    page.evaluate("""() => {
+        document.documentElement.dataset.theme = 'dark';
+        window.accountRows = [
+          {current:true, label:'主号', account_id:'wxdev', bound:true,
+           authenticated:true, online:false, removable:false},
+          {current:false, label:'备用', account_id:'wx_bak', bound:false,
+           authenticated:false, online:false, removable:true}
+        ];
+    }""")
+    start_check(
+        page,
+    )
+    complete(
+        page,
+        {
+            "state": "connected",
+            "wechat_online": False,
+            "health": "offline",
+            "auth_state": "authenticated",
+            "reason": "微信账号当前不在线",
+        },
+    )
+    page.locator("#account-tab").click()
+    legend = page.locator(".account-legend")
+    for text in ("在线", "重连中", "离线"):
+        expect(legend).to_contain_text(text)
+    hero_svg = page.locator(".account-hero > svg")
+    expect(hero_svg).to_be_visible()
+    fills = hero_svg.evaluate(
+        "svg => [...svg.querySelectorAll('circle, path')]"
+        ".map(n => { const f = n.getAttribute('fill'); "
+        "return f && f !== 'none' ? f : n.getAttribute('stroke'); })"
+    )
+    assert all(val and val.startswith("var(--hero-") for val in fills)
+    assert len(fills) == 8
+    expect(page.locator("#profile-notice")).to_have_text("")
+    expect(page.locator(".account-pane")).not_to_contain_text("账号 ID")
 
 
 def test_manage_accounts_add_reopen_switch_qr_and_remove(page):
     open_view(page, [{"id": "native-1"}])
+    page.set_viewport_size({"width": 1280, "height": 720})
     page.evaluate("""() => {
         const post = window.AstrBotPluginView.apiPost;
         const accounts = [
@@ -2365,6 +2451,9 @@ def test_manage_accounts_add_reopen_switch_qr_and_remove(page):
         window.AstrBotPluginView.apiPost = async (endpoint, p) => {
             if (endpoint !== 'connection/login/accounts') return post(endpoint,p);
             window.calls.push([endpoint,p]);
+            if (window.accountsError && p.action !== 'list') {
+                return {reason: window.accountsError};
+            }
             if (p.action === 'add') {
                 accounts.push({
                     account_id:'wx_new', label:p.label, bound:false, current:false,
@@ -2401,11 +2490,15 @@ def test_manage_accounts_add_reopen_switch_qr_and_remove(page):
     complete(page, offline_result())
     rows = page.locator("#account-list")
     detail = page.locator("#account-detail")
+    toast = page.locator("#panel-toast")
     expect(detail.get_by_text("移除", exact=True)).to_have_count(0)
     page.locator("#add-account").click(timeout=2500)
+    page.get_by_text("确认添加", exact=True).click()
+    expect(toast).to_contain_text("请输入账号备注")
     label = '<img id="bad" src=x>'
     page.locator("#account-label").fill(label)
-    page.get_by_text("确认添加", exact=True).click()
+    page.locator("#account-label").press("Enter")
+    expect(toast).to_contain_text("微信账号已添加")
     page.locator("#overview-tab").click()
     page.locator("#account-tab").click()
     expect(rows).to_contain_text(label)
@@ -2421,6 +2514,7 @@ def test_manage_accounts_add_reopen_switch_qr_and_remove(page):
     detail.get_by_text("扫码登录", exact=True).click()
     page.wait_for_function("pendingChecks.length > 1")
     complete(page, offline_result(), 1)
+    expect(toast).to_contain_text("已切换账号，请扫码登录")
     expect(page.locator("#login-qr")).to_be_visible()
     assert page.evaluate("calls.filter(c=>c[0].endsWith('/start')).at(-1)[1].bot_id") == "new-bot"
 
@@ -2440,11 +2534,25 @@ def test_manage_accounts_add_reopen_switch_qr_and_remove(page):
     )
     first_row = rows.locator(".account-row").first
     second_row = rows.locator(".account-row").nth(1)
-    expect(second_row).to_have_attribute("aria-selected", "true")
+    expect(second_row).to_have_attribute("aria-current", "true")
     expect(detail.get_by_text("移除", exact=True)).to_have_count(0)
     first_row.click()
     expect(detail.get_by_text("切换", exact=True)).to_be_visible()
     expect(detail.get_by_text("移除", exact=True)).to_be_visible()
+
+    # Responsive checks including mobile drill-down and tablet width.
+    for width in (320, 420, 820, 1280):
+        page.set_viewport_size({"width": width, "height": 720})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.set_viewport_size({"width": 420, "height": 640})
+    expect(page.locator("#account-back")).to_be_visible()
+    expect(page.locator("#account-manager")).to_be_hidden()
+    page.locator("#account-back").click()
+    expect(page.locator("#account-manager")).to_be_visible()
+    expect(detail).to_be_hidden()
+    first_row.click()
+    expect(detail).to_be_visible()
+    page.set_viewport_size({"width": 1280, "height": 720})
 
     # Switching while another account is logged in prompts with the logged-in account name,
     # logs it out on confirmation, switches, and automatically opens the target QR code.
@@ -2459,6 +2567,7 @@ def test_manage_accounts_add_reopen_switch_qr_and_remove(page):
     modal.get_by_text("确认退出并切换", exact=True).click()
     page.wait_for_function("pendingChecks.length > 3")
     complete(page, offline_result(), 3)
+    expect(toast).to_contain_text("已退出原账号并切换")
     expect(page.locator("#login-qr")).to_be_visible()
     assert page.evaluate("calls.filter(c=>c[1]?.action==='switch').at(-1)[1]") == {
         "bot_id": "new-bot",
@@ -2469,6 +2578,13 @@ def test_manage_accounts_add_reopen_switch_qr_and_remove(page):
     }
     assert page.evaluate("calls.filter(c=>c[0].endsWith('/start')).at(-1)[1].bot_id") == "native-1"
 
+    # Server error surfaces via toast instead of static hint text.
+    page.evaluate("window.accountsError = '模拟错误提示'")
+    detail.get_by_text("移除", exact=True).click()
+    modal.get_by_text("确认移除", exact=True).click()
+    expect(toast).to_contain_text("模拟错误提示")
+    page.evaluate("window.accountsError = ''")
+
     # Removing the currently active logged-out account switches to the remaining one,
     # and once only 1 account remains, the Remove button is hidden.
     detail.get_by_text("移除", exact=True).click()
@@ -2478,7 +2594,8 @@ def test_manage_accounts_add_reopen_switch_qr_and_remove(page):
     modal.get_by_text("确认移除", exact=True).click()
     page.wait_for_function("pendingChecks.length > 4")
     complete(page, offline_result(), 4)
+    expect(toast).to_contain_text("微信账号已移除")
     expect(rows).not_to_contain_text("A1")
     expect(rows).to_contain_text(label)
     expect(detail.get_by_text("移除", exact=True)).to_have_count(0)
-    assert page.evaluate("calls.filter(c=>c[1]?.action==='remove').length") == 1
+    assert page.evaluate("calls.filter(c=>c[1]?.action==='remove').length") == 2

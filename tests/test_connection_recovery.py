@@ -1042,3 +1042,77 @@ async def test_account_panel_recovers_created_slot_without_second_post(serve, tm
     status, data = await call("add", label="客服", confirm=True)
     assert status == 200 and data["accounts"][1]["label"] == "客服"
     assert calls == ["POST"] and len(ctx._config["platform"]) == 2
+
+
+async def test_account_panel_switch_combines_unconfirmed_other_bot_logout(serve, tmp_path):
+    call, ctx, state, _, _ = await account_panel(serve, tmp_path)
+    _, added = await call("add", label="客服1", confirm=True)
+    other_id = added["accounts"][1]["account_id"]
+    _, added = await call("add", label="客服2", confirm=True)
+    target_id = added["accounts"][2]["account_id"]
+    state["a"] = True
+    other_bot = ctx._config["platform"][1]
+    _, other_key, other_identity = ctx.sessions._config_key(other_bot)
+    await ctx.sessions.kv.put_kv_data(
+        other_key,
+        {
+            "schema_version": 1,
+            "identity_hash": other_identity,
+            "created_at": "now",
+            "idempotency_key": "other-logout-key",
+            "operation_id": None,
+            "state": "needs_review",
+            "logout_pending": True,
+        },
+    )
+
+    async def fake_maybe_logout(bot, *, locked=False, allow_disabled=False):
+        if bot["account_id"] == "a":
+            state["a"] = False
+            return {"remote_confirmed": True}
+        if bot["account_id"] == other_id:
+            assert allow_disabled is True
+            return {"remote_confirmed": False}
+        return None
+
+    panel = ctx.platform_manager  # keep fixture ref
+    assert panel is not None
+    # Patch AccountPanel._maybe_logout directly via instance creation.
+    view_mod = module("connection_view")
+    view = view_mod.ConnectionView(ctx, ctx.sessions)
+    view.account_panel._maybe_logout = fake_maybe_logout
+    result = await view.account_panel.handle(
+        {
+            "bot_id": "native-1",
+            "action": "switch",
+            "account_id": target_id,
+            "confirm": True,
+            "logout": True,
+        }
+    )
+    assert result == {"bot_id": ctx._config["platform"][2]["id"], "remote_confirmed": False}
+
+
+async def test_account_panel_remove_current_returns_fallback_bot_on_remove_error(serve, tmp_path):
+    call, ctx, _, _, _ = await account_panel(serve, tmp_path)
+    await call("add", label="客服1", confirm=True)
+    child = ctx._config["platform"][1]
+    view_mod = module("connection_view")
+    view = view_mod.ConnectionView(ctx, ctx.sessions)
+
+    async def fail_remove(group_key, legacy_key, group, target):
+        raise module("native_client").NativeAPIError(502)
+
+    view.account_panel._remove = fail_remove
+    result = await view.account_panel.handle(
+        {
+            "bot_id": "native-1",
+            "action": "remove",
+            "account_id": "a",
+            "confirm": True,
+        }
+    )
+    assert result["bot_id"] == child["id"]
+    assert "已切换至其他账号" in result["reason"]
+    assert child["enable"] is True
+    assert ctx._config["platform"][0]["enable"] is False

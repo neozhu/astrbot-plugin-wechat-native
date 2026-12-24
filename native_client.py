@@ -1252,7 +1252,11 @@ class NativeClient:
             raise NativeAPIError(502)
         try:
             async with self._session.get(
-                self.api_url + self.prefix + "/operations/" + quote(operation_id, safe="") + "/qr",
+                self.api_url
+                + self.prefix
+                + "/operations/"
+                + quote(operation_id, safe="")
+                + "/qr",
                 params={"generation": str(generation)},
                 allow_redirects=False,
             ) as response:
@@ -1811,11 +1815,8 @@ class NativeClient:
         try:
             body = await self.media_assets(message_id, item_id=item_id)
         except NativeAPIError as error:
-            if (
-                item_id is None
-                and quoted
-                and error.status == 409
-                and (error.code == "media_metadata_invalid")
+            if item_id is None and quoted and error.status == 409 and (
+                error.code == "media_metadata_invalid"
             ):
                 raise QuotedMediaMetadataError() from None
             logger.warning(
@@ -2166,7 +2167,8 @@ class NativeClient:
                     (
                         a
                         for a in assets
-                        if a.get("state") == "available" and _effective_variant(a) in preferred
+                        if a.get("state") == "available"
+                        and _effective_variant(a) in preferred
                     ),
                     key=lambda a: _VARIANT_RANK.get(_effective_variant(a), 99),
                 )
@@ -2191,10 +2193,8 @@ class NativeClient:
                         ),
                         key=lambda a: _VARIANT_RANK.get(a.get("variant", ""), 99),
                     )
-                    if (
-                        item_id is not None
-                        or not transfer_candidates
-                        and not any(a.get("variant") in {"original", "standard"} for a in assets)
+                    if item_id is not None or not transfer_candidates and not any(
+                        a.get("variant") in {"original", "standard"} for a in assets
                     ):
                         transfer_candidates.extend(
                             a

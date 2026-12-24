@@ -75,14 +75,8 @@ class ConnectionView:
             values = await request.json()
             if not isinstance(values, dict) or request.query:
                 raise LoginError("群聊请求参数无效", 400)
-            bot = next(
-                (
-                    r
-                    for r in saved_robots(self.context, enabled_only=True)
-                    if r["id"] == values.get("bot_id")
-                ),
-                None,
-            )
+            bot = next((r for r in saved_robots(self.context, enabled_only=True)
+                        if r["id"] == values.get("bot_id")), None)
             if not bot:
                 raise LoginError("请选择已启用的机器人", 404)
             return _json(await self.group_panel.handle(bot, values))
@@ -101,14 +95,8 @@ class ConnectionView:
             values = await request.json()
             if not isinstance(values, dict) or request.query:
                 raise LoginError("资料请求参数无效", 400)
-            bot = next(
-                (
-                    r
-                    for r in saved_robots(self.context, enabled_only=True)
-                    if r["id"] == values.get("bot_id")
-                ),
-                None,
-            )
+            bot = next((r for r in saved_robots(self.context, enabled_only=True)
+                        if r["id"] == values.get("bot_id")), None)
             if not bot:
                 raise LoginError("请选择已启用的机器人", 404)
             if values.get("action") == "signature" and set(values) == {"action", "bot_id"}:
@@ -117,20 +105,14 @@ class ConnectionView:
                 adapter = self.context.get_platform_inst(bot["id"])
                 config = NativeConfig.from_dict(bot)
                 active = getattr(adapter, "native_config", None)
-                if (
-                    active
-                    and active.account_id == config.account_id
-                    and active.api_url == config.api_url
-                ):
+                if (active and active.account_id == config.account_id
+                        and active.api_url == config.api_url):
                     return _json({"signal": getattr(adapter, "profile_signal", None)})
                 return _json({"signal": None})
             return _json(await self.profiles.handle(bot, values))
         except LoginError as error:
-            return json_response(
-                {"reason": error.reason},
-                status_code=error.status,
-                headers={"Cache-Control": "no-store"},
-            )
+            return json_response({"reason": error.reason}, status_code=error.status,
+                                 headers={"Cache-Control": "no-store"})
         except Exception:
             return _json({"reason": "请求未完成，请稍后刷新。"})
 
@@ -248,23 +230,14 @@ class ConnectionView:
             allowed = {"bot_id", "retry"} if action == "start" else {"bot_id", "generation"}
             if action == "logout":
                 allowed = {"bot_id", "confirm"}
-            if (
-                not isinstance(values, dict)
-                or set(values) - allowed
-                or not isinstance(values.get("bot_id"), str)
-                or not values["bot_id"]
-            ):
+            if (not isinstance(values, dict) or set(values) - allowed
+                    or not isinstance(values.get("bot_id"), str)
+                    or not values["bot_id"]):
                 raise LoginError("登录请求参数无效", 400)
             if any(len(request.query.getlist(key)) != 1 for key in request.query.keys()):
                 raise LoginError("登录请求参数重复", 400)
-            bot = next(
-                (
-                    r
-                    for r in saved_robots(self.context, enabled_only=True)
-                    if r["id"] == values["bot_id"]
-                ),
-                None,
-            )
+            bot = next((r for r in saved_robots(self.context, enabled_only=True)
+                        if r["id"] == values["bot_id"]), None)
             if bot is None:
                 raise LoginError("请选择已启用的 WeChat Native 机器人", 404)
             if action == "start":
@@ -290,11 +263,8 @@ class ConnectionView:
                 result = await self.login_sessions.qr(bot, generation)
             return _json(result)
         except LoginError as error:
-            return json_response(
-                {"reason": error.reason},
-                status_code=error.status,
-                headers={"Cache-Control": "no-store"},
-            )
+            return json_response({"reason": error.reason}, status_code=error.status,
+                                 headers={"Cache-Control": "no-store"})
 
     async def login_start(self):
         return await self._login("start")

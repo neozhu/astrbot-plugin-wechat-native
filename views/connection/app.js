@@ -171,9 +171,16 @@ function loginFailure(entry, botId, revision) {
   loginRetry.disabled = false;
 }
 
-function toggleLogin() {
+function isInProgressAuth(entry) {
+  return Boolean(
+    entry?.allowed
+    && (entry.verify || ["awaiting_approval", "authenticating"].includes(entry.result?.state))
+  );
+}
+
+function toggleLogin({openOnly = false} = {}) {
   const botId = select.value;
-  if (!loginPanel.hidden) {
+  if (!loginPanel.hidden && !openOnly) {
     const entry = loginEntries.get(botId);
     if (entry) entry.allowed = false;
     loginEntries.delete(botId);
@@ -182,11 +189,56 @@ function toggleLogin() {
     syncLoginButton();
     return;
   }
+  if (!loginPanel.hidden) return;
+  const existing = loginEntries.get(botId);
+  if (existing?.allowed) {
+    loginPanel.hidden = false;
+    syncLoginButton();
+    if (existing.verify) {
+      void renderLogin(existing, {state: "succeeded", qr_available: false}, botId, viewRevision);
+    } else if (existing.terminal) {
+      if (existing.error) loginFailure(existing, botId, viewRevision);
+      else void renderLogin(existing, existing.result, botId, viewRevision);
+    } else if (existing.result) {
+      void renderLogin(existing, existing.result, botId, viewRevision);
+      void pollLogin();
+    } else {
+      void pollLogin();
+    }
+    return;
+  }
   loginEntries.set(botId, {allowed: true, busy: false});
-  void beginLogin(botId, viewRevision);
+  void beginLogin(botId, viewRevision, false, {explicit: true});
 }
 
-async function beginLogin(botId, revision) {
+toggleLogin.syncSelection = isCurrentSelected => {
+  const botId = select.value;
+  const entry = loginEntries.get(botId);
+  if (!isCurrentSelected) {
+    clearQr();
+    loginPanel.hidden = true;
+    syncLoginButton();
+    if (entry && !isInProgressAuth(entry)) {
+      entry.allowed = false;
+      loginEntries.delete(botId);
+    }
+    return;
+  }
+  if (isInProgressAuth(entry)) {
+    loginPanel.hidden = false;
+    syncLoginButton();
+    if (entry.verify) {
+      void renderLogin(entry, {state: "succeeded", qr_available: false}, botId, viewRevision);
+    } else if (entry.result) {
+      void renderLogin(entry, entry.result, botId, viewRevision);
+      void pollLogin();
+    } else {
+      void pollLogin();
+    }
+  }
+};
+
+async function beginLogin(botId, revision, retry = false, {explicit = false} = {}) {
   const entry = loginEntries.get(botId);
   if (!entry?.allowed || entry.busy || document.hidden) return;
   entry.busy = true;
@@ -200,8 +252,13 @@ async function beginLogin(botId, revision) {
   loginRetry.disabled = true;
   loginRetry.hidden = true;
   try {
-    const params = {bot_id: botId, retry: true};
-    await renderLogin(entry, await bridge.apiPost("connection/login/start", params), botId, revision);
+    const params = retry ? {bot_id: botId, retry: true} : {bot_id: botId};
+    let result = await bridge.apiPost("connection/login/start", params);
+    if (!retry && explicit && result?.state === "needs_login") {
+      if (!currentView(botId, revision) || document.hidden || !entry.allowed) return;
+      result = await bridge.apiPost("connection/login/start", {bot_id: botId, retry: true});
+    }
+    await renderLogin(entry, result, botId, revision);
   } catch {
     loginFailure(entry, botId, revision);
   } finally {
@@ -230,7 +287,7 @@ async function pollLogin() {
   }
 }
 
-async function onAccountSwitch(botId, {autoLogin = false, remoteConfirmed} = {}) {
+async function onAccountSwitch(botId, {autoLogin = false, remoteConfirmed, removed = false, errorReason = ""} = {}) {
   loginEntries.delete(select.value);
   loginEntries.delete(botId);
   if (select.selectedOptions[0]) {
@@ -246,10 +303,24 @@ async function onAccountSwitch(botId, {autoLogin = false, remoteConfirmed} = {})
   renderPanel(null, "统计加载中…");
   const revision = ++viewRevision;
   render("checking");
-  if (remoteConfirmed === false) {
-    toast.show("本地已退出原账号，微信端未确认，请在手机上核查登录设备。", "error");
+  const loadingId = toast.show("正在加载账号状态…", "loading");
+  try {
+    await Promise.all([loadConnection(botId, revision, {autoLogin}), loadPanel(botId, revision)]);
+  } finally {
+    toast.hideLoading(loadingId);
   }
-  await Promise.all([loadConnection(botId, revision, {autoLogin}), loadPanel(botId, revision)]);
+  if (!currentView(botId, revision)) return;
+  if (errorReason) {
+    toast.show(errorReason, "error");
+  } else if (remoteConfirmed === false) {
+    toast.show("本地已退出原账号，微信端未确认，请在手机上核查登录设备。", "error");
+  } else if (removed) {
+    toast.show("微信账号已移除");
+  } else if (remoteConfirmed === true) {
+    toast.show("已退出原账号并切换，请扫码登录");
+  } else {
+    toast.show(autoLogin ? "已切换账号，请扫码登录" : "已切换微信账号");
+  }
 }
 
 async function onLogout(botId, result) {
@@ -909,12 +980,11 @@ async function loadConnection(botId, revision, {autoLogin = false} = {}) {
     if (!currentView(botId, revision)) return;
     render(result.state === "connected" ? "connected" : "failed", result.wechat_online, result.reason || "");
     const needsLogin = result.health === "offline" && result.auth_state === "unauthenticated";
-    if (needsLogin) notice.hidden = true;
     updateLogin(result, botId, revision);
     profileView.connection(result);
     if (autoLogin && needsLogin && currentView(botId, revision)) {
       loginEntries.set(botId, {allowed: true, busy: false});
-      await beginLogin(botId, revision);
+      await beginLogin(botId, revision, false, {explicit: true});
     }
     return result.state === "connected";
   } catch {
@@ -1044,7 +1114,7 @@ select.addEventListener("change", () => {
   renderPanel(null, "统计加载中…");
   checkConnection();
 });
-loginRetry.addEventListener("click", () => { void beginLogin(select.value, viewRevision); });
+loginRetry.addEventListener("click", () => { void beginLogin(select.value, viewRevision, true); });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     clearQr();

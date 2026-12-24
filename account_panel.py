@@ -146,7 +146,7 @@ class AccountPanel:
                 if (
                     other.api_url != cfg.api_url
                     or other.account_id != item["account_id"]
-                    or (name != bot["id"] and robots[name]["enable"])
+                    or (name != bot["id"] and robots[name].get("enable"))
                 ):
                     raise LoginError("机器人配置发生变化，请检查账号绑定")
             active_bot_id = bot["id"]
@@ -203,7 +203,18 @@ class AccountPanel:
                     active_bot_id = fallback_name
                 elif self.context.get_platform_inst(name):
                     raise LoginError("该账号仍在运行，请刷新状态")
-                await self._remove(group_key, legacy_key, group, target)
+                try:
+                    await self._remove(group_key, legacy_key, group, target)
+                except (LoginError, NativeAPIError) as exc:
+                    if active_bot_id != bot["id"]:
+                        if isinstance(exc, LoginError):
+                            reason = exc.reason
+                        elif exc.status in (401, 403):
+                            reason = "请配置可管理全部账号的独立 Admin Token"
+                        else:
+                            reason = "Native 账号移除未确认，已切换至其他账号，请刷新核对"
+                        return {"bot_id": active_bot_id, "reason": reason}
+                    raise
             robots = {b["id"]: b for b in saved_robots(self.context)}
             ready = [(name, item) for name, item in entries.items() if item["state"] == "ready"]
             profiles = await asyncio.gather(*(self._profile(robots[name]) for name, _ in ready))
@@ -314,8 +325,16 @@ class AccountPanel:
             logout_result = await self._maybe_logout(current, locked=True)
             for other in other_bots:
                 extra = await self._maybe_logout(other, locked=False, allow_disabled=True)
+                if extra is None:
+                    continue
                 if logout_result is None:
                     logout_result = extra
+                else:
+                    logout_result = {
+                        "remote_confirmed": (
+                            logout_result["remote_confirmed"] and extra["remote_confirmed"]
+                        )
+                    }
         async with await self.sessions._client(NativeConfig.from_dict(current)) as client:
             await self._offline(current, client, cancel_qr=True)
         config = self.context.get_config()

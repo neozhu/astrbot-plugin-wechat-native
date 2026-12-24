@@ -152,11 +152,11 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
     login = needsLogin;
     if (!online && (wasOnline || wasLogin !== login || wasAuth !== authenticated)) clear();
     if (firstLogin && byId('attachments-view').hidden) showAccount(true);
-    else if (!account.hidden && (online !== wasOnline || login !== wasLogin || authenticated !== wasAuth)) void manage("list");
+    else if (!account.hidden && (!accountsLoaded || online !== wasOnline || login !== wasLogin || authenticated !== wasAuth)) void manage("list");
     groups.connection(online);
     byId("go-login").hidden = !login || !account.hidden;
     if (online && !account.hidden) load();
-    else if (!online && !login && byId("login-panel").hidden) {
+    else if (!online && !login && byId("login-panel").hidden && accountSummary.hidden) {
       notice.textContent = "请检查连接状态，恢复在线后可管理资料。";
     }
   }
@@ -293,12 +293,15 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
     return row;
   }
 
+  const accountSplit = account.querySelector(".account-split");
   const accountList = byId("account-list");
   const accountSummary = byId("account-summary");
   const hint = byId("account-hint");
   const addAccount = byId("add-account");
-  let managing = false, accountRequest = 0;
+  let managing = false, accountRequest = 0, accountsLoaded = false;
   let accountItems = [], selectedAccountId = null;
+  accountSplit.classList.add("open");
+  byId("account-back").onclick = () => accountSplit.classList.remove("open");
 
   function cleanLabel(item) {
     return item.label && item.label !== "原账号" ? item.label : "";
@@ -348,9 +351,10 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
   }
 
   function selectAccount(item) {
+    accountSplit.classList.add("open");
     if (selectedAccountId === item.account_id) return;
-    if (!byId("login-panel").hidden) toggleLogin();
     selectedAccountId = item.account_id;
+    toggleLogin.syncSelection?.(Boolean(item.current));
     renderAccountSplit();
   }
 
@@ -361,8 +365,7 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
     const isSelected = selected?.account_id === item.account_id;
     const row = element("button", "", isSelected ? "account-row selected" : "account-row");
     row.type = "button";
-    row.setAttribute("role", "option");
-    row.setAttribute("aria-selected", String(isSelected));
+    if (isSelected) row.setAttribute("aria-current", "true");
     row.onclick = () => selectAccount(item);
 
     const text = element("div");
@@ -385,19 +388,30 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
     svg.setAttribute("preserveAspectRatio", "none");
     svg.setAttribute("aria-hidden", "true");
     const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-    for (const [k, v] of [["cx", "288"], ["cy", "53"], ["r", "29"], ["fill", "#fff9de"]]) {
+    for (const [k, v] of [["cx", "288"], ["cy", "53"], ["r", "29"], ["fill", "var(--hero-sun)"]]) {
       circle.setAttribute(k, v);
     }
     svg.append(circle);
     for (const [fill, d] of [
-      ["#abcdf7", "M0 85L90 60 115 62 183 28 240 67 260 62 316 87 400 26 440 52V130H0"],
-      ["#82b4ee", "M0 111L110 66 164 92 216 69 254 82 311 69 335 71 395 41 440 55V130H0"],
-      ["#d8efff", "M0 91H440V130H0"],
-      ["#588fe1", "M0 58L104 73 146 92 230 104H0M440 46L381 69 354 85 288 100H440"],
-      ["#3264bd", "M440 70Q382 95 346 100L286 115 247 130H440"],
+      ["var(--hero-m1)", "M0 85L90 60 115 62 183 28 240 67 260 62 316 87 400 26 440 52V130H0"],
+      ["var(--hero-m2)", "M0 111L110 66 164 92 216 69 254 82 311 69 335 71 395 41 440 55V130H0"],
+      ["var(--hero-water)", "M0 91H440V130H0"],
+      ["var(--hero-m3)", "M0 58L104 73 146 92 230 104H0M440 46L381 69 354 85 288 100H440"],
+      ["var(--hero-m4)", "M440 70Q382 95 346 100L286 115 247 130H440"],
     ]) {
       const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
       path.setAttribute("fill", fill);
+      path.setAttribute("d", d);
+      svg.append(path);
+    }
+    for (const [stroke, width, d] of [
+      ["var(--hero-shimmer)", "2", "M250 96h32m-68 15h61m-78 8h39"],
+      ["var(--hero-birds)", "1.6", "M212 26q6-2 10 4 4-7 10-7m-34 15q5-1 8 3 3-5 8-5"],
+    ]) {
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("stroke", stroke);
+      path.setAttribute("stroke-width", width);
+      path.setAttribute("fill", "none");
       path.setAttribute("d", d);
       svg.append(path);
     }
@@ -407,8 +421,12 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
   function renderAccountDetail() {
     const selected = selectedAccount();
     if (!selected) {
+      if (accountSummary.contains(logout)) notice.after(logout);
       accountSummary.hidden = true;
       accountSummary.replaceChildren();
+      if (!online && !login && byId("login-panel").hidden) {
+        notice.textContent = "请检查连接状态，恢复在线后可管理资料。";
+      }
       return;
     }
     const loggedIn = accountItems.find(isAccountLoggedIn) || null;
@@ -438,13 +456,7 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
     content.hidden = true;
     const isCurrentAuthOffline = itemAuth && selected.current && !online;
     logout.hidden = !isCurrentAuthOffline;
-    if (isCurrentAuthOffline) {
-      notice.textContent = "请检查连接状态，恢复在线后可管理资料。";
-    } else if (selected.current && !online && !login && byId("login-panel").hidden) {
-      notice.textContent = "请检查连接状态，恢复在线后可管理资料。";
-    } else {
-      notice.textContent = "";
-    }
+    notice.textContent = "";
 
     const hero = element("div", "", "account-hero");
     hero.append(buildHeroBackdrop(), accountFace(selected, title));
@@ -516,7 +528,6 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
       line("账号备注", labelText || "未设置"),
     );
     if (selected.alias) pane.append(line("微信号", selected.alias, true));
-    pane.append(line("账号 ID", selected.account_id, true));
 
     let noteText = "";
     if (loggedIn && !itemAuth) {
@@ -547,17 +558,30 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
     const ticket = ++accountRequest;
     const current = () => ticket === accountRequest && select.value === botId;
     const previousIds = new Set(accountItems.map(item => item.account_id));
+    let loadingId = 0;
     if (action !== "list") {
       managing = true;
       modal.close();
-      hint.textContent = "正在处理…";
+      const loadingMsg = action === "add"
+        ? "正在添加账号…"
+        : action === "remove"
+          ? "正在移除账号…"
+          : fields.logout
+            ? "正在退出当前账号并切换…"
+            : "正在切换账号…";
+      loadingId = toast(loadingMsg, "loading");
       accountList.inert = accountSummary.inert = addAccount.disabled = true;
     }
     try {
       const data = await bridge.apiPost("connection/login/accounts", {bot_id: botId, action, ...fields});
       if (!current()) return;
       if (data.reason) {
-        hint.textContent = data.reason;
+        if (data.bot_id && data.bot_id !== botId) {
+          await onAccountSwitch(data.bot_id, {errorReason: data.reason});
+          return;
+        }
+        toast(data.reason, "error");
+        if (action === "list" && login && !accountItems.length) toggleLogin({openOnly: true});
         return;
       }
       if (action === "switch" && data.bot_id) {
@@ -568,20 +592,33 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
         return;
       }
       if (action === "remove" && data.bot_id && data.bot_id !== botId) {
-        await onAccountSwitch(data.bot_id);
+        await onAccountSwitch(data.bot_id, {removed: true});
         return;
       }
       if (!Array.isArray(data.accounts)) return;
+      accountsLoaded = true;
       accountItems = data.accounts;
       if (action === "add") {
         const created = accountItems.find(item => !previousIds.has(item.account_id));
         if (created) selectedAccountId = created.account_id;
+        accountSplit.classList.add("open");
       }
       renderAccountSplit();
       hint.textContent = "每个账号绑定一个微信，点击左侧账号查看详情或切换。";
+      if (action === "add") toast("微信账号已添加");
+      else if (action === "remove") toast("微信账号已移除");
     } catch {
-      if (current()) hint.textContent = "操作未确认，请刷新并检查账号状态、管理员权限和 Native 连接。";
+      if (current()) {
+        toast(
+          action === "list"
+            ? "账号列表加载失败，请检查管理员权限和 Native 连接。"
+            : "操作未确认，请刷新并检查账号状态、管理员权限和 Native 连接。",
+          "error",
+        );
+        if (action === "list" && login && !accountItems.length) toggleLogin({openOnly: true});
+      }
     } finally {
+      if (loadingId) profileToast.hideLoading(loadingId);
       if (current()) managing = accountList.inert = accountSummary.inert = addAccount.disabled = false;
     }
   }
@@ -621,19 +658,34 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
   }
 
   addAccount.onclick = () => {
+    const form = element("form");
+    form.noValidate = true;
     const input = element("input", "", "input");
     input.id = "account-label";
+    input.required = true;
     input.maxLength = 32;
     input.placeholder = "例如：售后客服";
     const label = element("label", "账号备注");
     label.htmlFor = input.id;
-    const save = button("确认添加", () => {
-      if (input.value.trim()) void manage("add", {label: input.value.trim(), confirm: true});
-      else input.focus();
-    }, "btn btn-primary");
-    dialog("添加微信账号", label, input,
+    const save = button("确认添加", null, "btn btn-primary");
+    save.type = "submit";
+    form.append(
+      label,
+      input,
       element("p", "将创建独立的机器人和微信资料目录，默认关闭私聊和群聊自动回复。添加后点击对应账号的「扫码登录」或「切换」即可扫码。"),
-      actions(button("取消", () => modal.close()), save));
+      actions(button("取消", () => modal.close()), save),
+    );
+    form.onsubmit = event => {
+      event.preventDefault();
+      const labelValue = input.value.trim();
+      if (!labelValue) {
+        toast("请输入账号备注", "error");
+        input.focus();
+        return;
+      }
+      void manage("add", {label: labelValue, confirm: true});
+    };
+    dialog("添加微信账号", form);
     input.focus();
   };
 
@@ -643,12 +695,14 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
       if (logout.disabled || logout.hidden || select.value !== botId) return;
       logout.disabled = true;
       modal.close();
+      const loadingId = toast("正在退出微信登录…", "loading");
       let result;
       try {
         result = await bridge.apiPost("connection/login/logout", {bot_id: botId, confirm: true});
       } catch {
         // Bridge errors can include private upstream details.
       } finally {
+        profileToast.hideLoading(loadingId);
         logout.disabled = false;
       }
       if (select.value === botId) onLogout(botId, result);
@@ -922,7 +976,13 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
   byId("overview-tab").onclick = () => showAccount(false);
   byId("attachments-tab").onclick = () => showAccount(false, false, true);
   byId("groups-tab").onclick = () => showAccount(false, true);
-  byId("go-login").onclick = byId("account-tab").onclick = () => showAccount(true);
+  byId("go-login").onclick = () => {
+    const cur = accountItems.find(item => item.current);
+    selectedAccountId = cur ? cur.account_id : null;
+    accountSplit.classList.add("open");
+    showAccount(true);
+  };
+  byId("account-tab").onclick = () => showAccount(true);
   byId("sync-profile").onclick = () => load(true);
   byId("edit-profile").onclick = edit;
   byId("personal-qr").onclick = () => { dialog("我的二维码"); submit("qr-code"); };
@@ -946,10 +1006,13 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
   });
   return {connection, reset() {
     accountRequest++;
+    accountsLoaded = false;
     managing = accountList.inert = accountSummary.inert = addAccount.disabled = false;
     accountItems = [];
     selectedAccountId = null;
+    accountSplit.classList.add("open");
     accountList.replaceChildren();
+    if (accountSummary.contains(logout)) notice.after(logout);
     accountSummary.hidden = true;
     accountSummary.replaceChildren();
     hint.textContent = "";
