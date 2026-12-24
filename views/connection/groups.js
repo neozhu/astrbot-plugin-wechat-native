@@ -28,13 +28,14 @@ export function createGroupView(bridge, select) {
   const view=$("groups-view"), root=$("group-content"), dialog=$("group-dialog")
   const groupToast=createToast("groups")
   const labels={name:"群名称",nick:"我的群昵称",remark:"群备注",notice:"群公告",saved:"保存到通讯录",pin:"置顶聊天"}
-  const esc=v=>String(v??"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;")
+  const esc=v=>String(v??"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#39;")
   const avatar=(g,i)=>`<span class="avatar" style="--hue:${218+i*53}">${esc(Array.from(g.name)[0])}</span>`
   const empty=text=>`<div class="empty">${esc(text)}</div>`
   const manager=()=>editable && ["群主","管理员"].includes(group.role)
   const actionIcon=(key,title,svg)=>`<button class="btn btn-ghost btn-icon icon ${key==="clear"?"red":""}" data-do="${key}" title="${title}" aria-label="${title}">${icon(svg)}</button>`
   let epoch=0, online=false, scope, groups=[], group, revision, editable, tab, people=[], contacts=[]
-  let listCursor, searchTimer, busy=false, directoryId=0, modalId=0
+  let listCursor="", searchTimer, busy=false, directoryId=0, modalId=0
+  let category="joined", canEnumerate=true, syncingBot=null
 
   function notify(text, state="success") {
     return groupToast.show(text, state)
@@ -57,21 +58,28 @@ export function createGroupView(bridge, select) {
   async function api(action, fields={}) {
     const bot=select.value, version=epoch
     const params={bot_id:bot,action,...fields}
-    if(action!=="list")Object.assign(params,{scope,room:group.room})
+    if(action!=="list" && action!=="cancel_sync" && scope)params.scope=scope
+    if(!["list","sync_status","cancel_sync"].includes(action) && group)params.room=group.room
     let data
     try { data=await bridge.apiPost("connection/groups",params) } catch {}
     if(version!==epoch || bot!==select.value || view.hidden)return null
     if(!data || data.reason) {
-      notify(data?.reason||"请求未完成，请刷新核对。","error")
-      return null
+      if(!data?.unsupported)notify(data?.reason||"请求未完成，请刷新核对。","error")
+      return data?.unsupported?data:null
     }
     return data
   }
   function clear() {
     epoch++
     clearTimeout(searchTimer)
+    if(syncingBot){
+      const bot=syncingBot
+      syncingBot=null
+      void bridge.apiPost("connection/groups",{bot_id:bot,action:"cancel_sync"}).catch(()=>{})
+    }
     close()
     groupToast.hide()
+    category="joined";canEnumerate=true;listCursor=""
     groups=[];people=[];contacts=[];group=null;scope=null;busy=false
     root.inert=false
     dialog.inert=false
@@ -92,15 +100,32 @@ export function createGroupView(bridge, select) {
     $("groups-tab").setAttribute("aria-pressed",String(active))
     if(active)connection(value)
   }
+  function updateSyncBar() {
+    const btn=root.querySelector('[data-do="sync_status"]')
+    const hint=$("group-sync-hint")
+    if(btn)btn.hidden=btn.disabled=!canEnumerate
+    if(hint)hint.hidden=canEnumerate
+  }
   function start(){
     root.innerHTML=`<div class="split"><aside class="box">
       <h3>群聊列表<button class="push link" data-do="refresh" aria-label="刷新群列表">${icon("sync")}</button></h3>
+      <div class="cat-tabs" role="group" aria-label="群列表分类">
+        <button type="button" data-category="joined" aria-pressed="true">在群</button>
+        <button type="button" data-category="unknown" aria-pressed="false">状态未知</button>
+        <button type="button" data-category="hidden" aria-pressed="false">已隐藏</button>
+      </div>
       <label>${icon("search")}<input id="group-search" type="search" placeholder="搜索群名、备注或群 ID"></label>
+      <div id="group-sync-bar" class="sync-bar">
+        <button type="button" class="btn btn-sm btn-soft" data-do="sync_status">${icon("sync")}同步群状态</button>
+        <small id="group-sync-hint" hidden>当前 Native 不支持全量列举，仅提供单群同步。</small>
+      </div>
+      <div id="group-sync-summary" class="sync-summary" role="status" hidden></div>
       <div id="group-entries"></div><div class="row legend muted"><i class="dot"></i>允许回复<i class="dot off"></i>限制回复</div>
       </aside><article id="group-detail"></article></div>`
     $("group-search").oninput=()=>{
       epoch++
       clearTimeout(searchTimer)
+      listCursor=""
       $("group-detail").replaceChildren()
       $("group-entries").innerHTML=empty("搜索中…")
       searchTimer=setTimeout(()=>list(),280)
@@ -111,28 +136,52 @@ export function createGroupView(bridge, select) {
     clearTimeout(searchTimer)
     const ticket=++epoch
     const loadingId=manual?notify("正在刷新群列表…","loading"):0
-    const args={search:$("group-search").value.trim()}
+    const args={search:$("group-search").value.trim(),category}
     if(more)Object.assign(args,{cursor:listCursor,scope})
     else {
+      listCursor=""
       groups=[];group=null
       $("group-entries").innerHTML=empty("加载中…")
       $("group-detail").replaceChildren()
+      root.firstElementChild?.classList.remove("open")
     }
     const data=await api("list",args)
     if(ticket!==epoch){if(loadingId)groupToast.hideLoading(loadingId);return}
     if(!data){if(loadingId)groupToast.hideLoading(loadingId);if(!more)$("group-entries").innerHTML=empty("群列表加载失败，请刷新重试。");return}
     scope=data.scope
-    listCursor=data.cursor
+    listCursor=data.cursor||""
+    if(typeof data.can_enumerate==="boolean"){
+      canEnumerate=data.can_enumerate
+      updateSyncBar()
+    }
     groups.push(...data.items)
     entries()
     if(manual)notify("群列表已刷新")
     if(!group && groups.length && !matchMedia("(max-width:780px)").matches)choose(0,false)
   }
   function entries() {
+    const emptyText=listCursor
+      ? "当前页暂无匹配群聊，可继续加载下一页"
+      : !canEnumerate && !$("group-search").value.trim()
+        ? "当前 Native 不支持列举全部群聊，请输入关键词搜索。"
+        : category==="hidden"
+          ? "暂无已隐藏群聊"
+          : category==="unknown"
+            ? "暂无状态未知的群聊"
+            : "暂无匹配群聊"
     $("group-entries").innerHTML=groups.map((g,i)=>`<button class="item ${group?.room===g.room?"selected":""}" data-index="${i}">
-      ${avatar(g,i)}<span><strong>${esc(g.name)}</strong><small>${esc(g.role)} · ${g.joined?esc(g.rule):"在群状态未知"}</small></span>
+      ${avatar(g,i)}<span><strong>${esc(g.name)}</strong><small>${esc(g.role)} · ${g.hidden?"已手动隐藏":g.joined?esc(g.rule):"在群状态未知"}</small></span>
       <i class="dot push ${["白名单外","群回复已关闭"].includes(g.rule)?"off":""}"></i></button>`).join("")+
-      (listCursor?'<button class="link" data-do="more">加载更多</button>':groups.length?"":empty("暂无匹配群聊"))
+      (groups.length?"":empty(emptyText))+
+      (listCursor?'<button class="link more-groups" data-do="more">加载更多</button>':"")
+  }
+  function removeCurrentGroup() {
+    const idx=groups.indexOf(group)
+    if(idx>=0)groups.splice(idx,1)
+    group=null;people=[];contacts=[]
+    $("group-detail").replaceChildren()
+    root.firstElementChild?.classList.remove("open")
+    entries()
   }
   async function choose(index,open=true,nextTab=0) {
     const version=++epoch
@@ -153,7 +202,8 @@ export function createGroupView(bridge, select) {
     detail.innerHTML=back+`<div class="box"><div class="hero row">${landscape}${avatar(group,index)}
       <div><h2>${esc(group.name)}</h2><div class="row"><code>${esc(group.room)}</code>${actionIcon("copy","复制群 ID","copy")}</div></div>
       <span class="push"></span>${editable?`<button class="btn btn-icon" data-do="qr" title="群二维码" aria-label="群二维码">${icon("qr")}</button>`:""}
-      <button class="btn btn-icon" data-do="sync" aria-label="同步群资料">${icon("sync")}</button></div>
+      <button class="btn btn-icon" data-do="sync" title="同步群资料" aria-label="同步群资料">${icon("sync")}</button>
+      <button class="btn btn-sm" data-do="${group.hidden?"unhide":"hide"}">${group.hidden?"恢复显示":"从列表隐藏"}</button></div>
       <div class="tabs">${["群资料","群成员","群设置"].map((name,n)=>`<button data-tab="${n}">${name}</button>`).join("")}</div>
       <div id="group-pane" class="pane"></div></div>
       <div class="box rule"><h3>${icon("bot")}机器人回复规则 <span class="tag tag-blue">${esc(group.rule)}</span><small class="push">只读</small></h3>
@@ -216,19 +266,80 @@ export function createGroupView(bridge, select) {
     }
     load()
   }
+  async function runSyncStatus(){
+    if(busy || !canEnumerate)return
+    close()
+    const version=epoch, bot=select.value
+    syncingBot=bot
+    busy=root.inert=true
+    const loadingId=notify("正在同步群状态…","loading")
+    const data=await api("sync_status")
+    if(syncingBot===bot)syncingBot=null
+    if(epoch!==version){groupToast.hideLoading(loadingId);return}
+    busy=root.inert=false
+    if(!data){groupToast.hideLoading(loadingId);return}
+    if(data.unsupported){
+      canEnumerate=false
+      updateSyncBar()
+      notify(data.reason||"当前 Native 不支持全量列举","error")
+      return
+    }
+    const summary=$("group-sync-summary")
+    if(summary){
+      const prefix=data.partial?"仅完成部分检查 · ":""
+      summary.textContent=`${prefix}共检查 ${data.checked} 个群：在群 ${data.joined} · 退群 ${data.left} · 已删除 ${data.deleted} · 状态未知 ${data.unknown} · 失败 ${data.failed}`
+      summary.hidden=false
+    }
+    const allFailed=data.failed>0 && data.checked===data.failed
+    notify(allFailed?"群状态同步失败":data.partial?"已完成部分群状态同步":"群状态同步完成",allFailed?"error":"success")
+    await list(false,false)
+  }
   async function submit(action,value){
     if(busy)return
     const version=epoch
     busy=root.inert=dialog.inert=true
     const sync=action.startsWith("sync")
-    const loadingId=notify(sync?"正在同步…":"正在提交…","loading")
-    const data=await api(action,sync?{}:{value,revision})
+    const label=action==="hide"?"正在隐藏…":action==="unhide"?"正在恢复…":sync?"正在同步…":"正在提交…"
+    const loadingId=notify(label,"loading")
+    const data=await api(action,action==="hide"||action==="unhide"||sync?{}:{value,revision})
     if(epoch!==version){groupToast.hideLoading(loadingId);return}
     busy=root.inert=dialog.inert=false
     if(!data){groupToast.hideLoading(loadingId);return}
+    if(action==="hide"){
+      close()
+      removeCurrentGroup()
+      notify(data.category===null?"该群已不在群内，已从列表移除":"已从列表隐藏，可在「已隐藏」中恢复")
+      return
+    }
+    if(action==="unhide"){
+      close()
+      removeCurrentGroup()
+      notify(data.category==="joined"?"已恢复显示，归入「在群」":data.category==="unknown"?"已恢复显示，归入「状态未知」":"该群已不在群内，已从列表移除")
+      return
+    }
     if(!sync && data.status!=="accepted"){notify("请刷新核对操作结果。","error");return}
     close()
-    notify(sync?"同步完成":"Native 已受理，请以微信实际结果为准。")
+    if(sync){
+      if("category" in data && data.category!==category){
+        removeCurrentGroup()
+        const msg=data.outcome==="left"?"已确认退群，已从列表移除"
+          :data.outcome==="deleted"?"群已删除，已从列表移除"
+          :data.category==="joined"?"已确认在群，已移至「在群」"
+          :data.category==="unknown"?"在群状态未知，已移至「状态未知」"
+          :"同步完成"
+        notify(msg)
+        return
+      }
+      const idx=groups.indexOf(group)
+      if(data.group && idx>=0){
+        group=groups[idx]=data.group
+        entries()
+      }
+      notify("同步完成")
+      if(idx>=0)choose(idx,true,tab)
+      return
+    }
+    notify("Native 已受理，请以微信实际结果为准。")
     choose(groups.indexOf(group),true,tab)
   }
   function confirmAction(action,value,message,label){
@@ -258,7 +369,15 @@ export function createGroupView(bridge, select) {
   view.onclick=async event=>{
     const button=event.target.closest("button")
     if(!button||busy)return
-    const {index,tab:next,do:key,person,add,remove}=button.dataset
+    const {index,tab:next,category:nextCat,do:key,person,add,remove}=button.dataset
+    if(nextCat!==undefined){
+      if(nextCat===category)return
+      category=nextCat
+      view.querySelectorAll("[data-category]").forEach(node=>node.setAttribute("aria-pressed",String(node.dataset.category===category)))
+      listCursor=""
+      list()
+      return
+    }
     if(index!==undefined)return choose(Number(index))
     if(next!==undefined){tab=Number(next);pane();return}
     if(person!==undefined){
@@ -276,6 +395,17 @@ export function createGroupView(bridge, select) {
       case "back":root.firstElementChild.classList.remove("open");return
       case "refresh":return list(false,true)
       case "more":return list(true)
+      case "sync_status":
+        modal("同步群状态",`<p>将核验当前微信账号可列举的全部群聊状态（包含尚未加载的分页），按群 ID 去重并限速刷新。仅调整面板展示，不影响群资料、历史消息、白名单和回复策略。</p>
+          <div class="dlg-foot"><button class="btn" data-do="close">取消</button><button id="group-sync-confirm" class="btn btn-primary">开始同步</button></div>`)
+        $("group-sync-confirm").onclick=()=>void runSyncStatus()
+        return
+      case "hide":
+        modal("从列表隐藏",`<p>${esc(group.name)} · ${esc(group.room)}</p><p>仅调整面板展示，不会退群，也不影响历史消息、白名单或机器人回复策略。之后可在「已隐藏」分类中恢复。</p>
+          <div class="dlg-foot"><button class="btn" data-do="close">取消</button><button id="group-hide-confirm" class="btn btn-danger-outline">确认隐藏</button></div>`)
+        $("group-hide-confirm").onclick=()=>submit("hide")
+        return
+      case "unhide":return submit("unhide")
       case "sync":case "sync_members":return submit(key)
       case "name":case "remark":case "nick":case "notice":return edit(key)
       case "pin":case "saved":return submit(key,button.getAttribute("aria-checked")!=="true")

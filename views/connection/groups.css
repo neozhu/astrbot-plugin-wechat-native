@@ -1,5 +1,6 @@
 .panel:has(#groups-tab[aria-pressed=true]) #login-panel { display:none }
 #groups-view {
+  min-width:0;
   overflow-wrap:anywhere;
   & button, & input, & textarea { font:inherit; color:inherit; background:none; border:none; padding:0 }
   & button { cursor:pointer; font-size:var(--text-label) }
@@ -17,6 +18,17 @@
   & .split { display:grid; grid-template-columns:31% minmax(0,1fr); gap:14px; align-items:start }
   & aside { padding:18px 12px 12px }
   & aside h3 { margin:0 6px 12px }
+  & .cat-tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:2px; padding:3px;
+    margin-bottom:10px; border-radius:9px; background:var(--subtle); border:1px solid var(--border) }
+  & .cat-tabs button { justify-content:center; padding:4px 6px; min-height:28px; border-radius:6px;
+    font-size:var(--text-body); color:var(--muted); white-space:nowrap }
+  & .cat-tabs button[aria-pressed=true] { background:var(--surface); color:var(--ink);
+    font-weight:600; box-shadow:0 1px 2px rgba(15,23,42,.08) }
+  & .sync-bar { display:flex; align-items:center; flex-wrap:wrap; gap:6px 8px; margin-bottom:10px }
+  & .sync-summary { padding:8px 10px; margin-bottom:10px; border-radius:8px; background:var(--canvas);
+    border:1px solid var(--border); color:var(--muted); font-size:var(--text-caption);
+    line-height:1.45; overflow-wrap:anywhere }
+  & .more-groups { width:100%; justify-content:center; padding:8px 0 }
   & label { padding:7px 10px; border-radius:8px; border:1px solid var(--border);
     background:var(--canvas); font-size:var(--text-label); width:100%; min-width:0 }
   & label input { width:100%; min-width:0 }
@@ -32,7 +44,7 @@
   & .dot { width:7px; height:7px; background:#10b981; border-radius:50%; flex:none }
   & .off { background:#94a3b8 }
   & .legend { border-top:1px solid var(--border); margin-top:12px; padding:12px 6px 2px; font-size:var(--text-body) }
-  & .hero { position:relative; isolation:isolate; padding:22px 25px; min-height:110px;
+  & .hero { position:relative; isolation:isolate; flex-wrap:wrap; padding:22px 25px; min-height:110px;
     color:#152d54; gap:14px; background:linear-gradient(110deg,#ecf4ff,#c1ddff) }
   & .hero>svg { position:absolute; right:0; top:0; width:55%; height:100%; z-index:-1;
     mask-image:linear-gradient(90deg,transparent,#000 55%) }

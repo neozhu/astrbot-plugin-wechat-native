@@ -22,7 +22,34 @@ CHANGES = {
 }
 WRITES = set(CHANGES) | {"pin", "add", "remove"}
 MANAGERS = {"name", "notice", "clear", "add", "remove", "friends"}
+CATEGORIES = ("joined", "unknown", "hidden")
+MAX_SYNC_PAGES = 100
+MAX_SYNC_GROUPS = 1000
 UNKNOWN = {"status": "needs_review", "reason": "操作结果待核对，请刷新查看，勿重复提交。"}
+
+
+def _valid_room(room):
+    return (
+        isinstance(room, str)
+        and room.endswith("@chatroom")
+        and len(room) <= 512
+        and "/" not in room
+        and "\\" not in room
+    )
+
+
+def _hidden_key(scope):
+    return "group_hidden:" + scope
+
+
+def classify(group, hidden_rooms):
+    if group.get("deleted") or group.get("isInGroup") is False:
+        return None
+    if group.get("roomId") in hidden_rooms:
+        return "hidden"
+    if group.get("isInGroup") is True:
+        return "joined"
+    return "unknown"
 
 
 def role(group, username):
@@ -34,12 +61,10 @@ def role(group, username):
     return "管理员" if username in admins else "普通成员"
 
 
-def summary(group, cfg, username):
+def summary(group, cfg, username, *, hidden=False):
     room = group.get("roomId")
     if (
-        not isinstance(room, str)
-        or not room.endswith("@chatroom")
-        or len(room) > 512
+        not _valid_room(room)
         or group.get("id") != room
         or group.get("accountId", cfg.account_id) != cfg.account_id
     ):
@@ -60,6 +85,8 @@ def summary(group, cfg, username):
         rule=rule,
         joined=group.get("isInGroup") is True,
         remark=group.get("remark"),
+        hidden=bool(hidden),
+        category=classify(group, {room} if hidden else ()),
     )
 
 
@@ -68,22 +95,67 @@ class GroupPanel:
         self.kv = kv
         self.locks = {}
         self.secret = secrets.token_hex(32)
+        self.sync_interval = 0.15
+        self._active_syncs = {}
+
+    async def _load_hidden(self, scope):
+        record = await self.kv.get_kv_data(_hidden_key(scope), {})
+        if not isinstance(record, dict):
+            return set()
+        rooms = record.get("rooms")
+        if not isinstance(rooms, list):
+            return set()
+        return {r for r in rooms if _valid_room(r)}
+
+    async def _save_hidden(self, scope, rooms):
+        await self.kv.put_kv_data(_hidden_key(scope), {"rooms": sorted(rooms)})
+
+    async def _verify_identity(self, client, bot, cfg):
+        server = (await client.status()).get("serverId")
+        account = await client.account()
+        username = account.get("ownUsername")
+        if (
+            not isinstance(server, str)
+            or not server
+            or not isinstance(username, str)
+            or not username
+            or account.get("authenticated") is not True
+            or account.get("id") != cfg.account_id
+        ):
+            raise LoginError("请确认当前微信登录身份", 409)
+        scope = digest([bot["id"], identity_hash(cfg), server, username])
+        return scope, username
 
     async def handle(self, bot, args):
         action = args.get("action")
         allowed = {"bot_id", "action", "scope", "room"}
         if not isinstance(action, str):
             raise LoginError("群聊请求参数无效", 400)
-        if action in ("list", "members", "friends"):
+        if action == "cancel_sync":
+            if args.keys() - {"bot_id", "action"}:
+                raise LoginError("群聊请求参数无效", 400)
+            event = self._active_syncs.get(bot["id"])
+            if event:
+                event.set()
+            return {"ok": True}
+        if action == "list":
+            allowed.update({"search", "cursor", "category"})
+            allowed.remove("room")
+        elif action in ("members", "friends"):
             allowed.update({"search", "cursor"})
-            if action == "list":
-                allowed.remove("room")
+        elif action == "sync_status":
+            allowed.remove("room")
         elif action in WRITES:
             allowed.update({"value", "revision"})
-        elif action not in ("detail", "qr", "sync", "sync_members", "settings"):
+        elif action not in ("detail", "qr", "sync", "sync_members", "settings", "hide", "unhide"):
             raise LoginError("未知群操作", 400)
         if args.keys() - allowed:
             raise LoginError("群聊请求参数无效", 400)
+        category = "joined"
+        if action == "list":
+            category = args.get("category", "joined")
+            if not isinstance(category, str) or category not in CATEGORIES:
+                raise LoginError("分类参数无效", 400)
         cfg = NativeConfig.from_dict(bot)
         token = await asyncio.to_thread(cfg.load_token)
         admin = None
@@ -96,36 +168,41 @@ class GroupPanel:
                 pass
         try:
             async with NativeClient(cfg.api_url, cfg.account_id, token) as client:
+                if action == "sync_status":
+                    if bot["id"] in self._active_syncs:
+                        return {"reason": "群状态同步正在进行中，请稍候。"}
+                    return await self._sync_status(client, bot, cfg, args)
                 async with self.locks.setdefault(bot["id"], asyncio.Lock()):
-                    server = (await client.status()).get("serverId")
-                    account = await client.account()
-                    username = account.get("ownUsername")
-                    if (
-                        not isinstance(server, str)
-                        or not server
-                        or not isinstance(username, str)
-                        or not username
-                        or account.get("authenticated") is not True
-                        or account.get("id") != cfg.account_id
-                    ):
-                        raise LoginError("请确认当前微信登录身份", 409)
-                    scope = digest([bot["id"], identity_hash(cfg), server, username])
+                    scope, username = await self._verify_identity(client, bot, cfg)
                     if args.get("scope", scope if action == "list" else None) != scope:
                         raise LoginError("账号已变化，请刷新群列表", 409)
                     if action != "list":
                         return await self.room(client, cfg, admin, scope, username, args)
                     search, cursor = self.page_args(args, scope)
-                    page = await client.search_groups(search, limit=30, cursor=cursor)
+                    hidden_rooms = await self._load_hidden(scope)
+                    try:
+                        page = await client.search_groups(search, limit=30, cursor=cursor)
+                    except NativeAPIError as error:
+                        if not search and not cursor and error.status in (400, 422):
+                            return dict(
+                                items=[],
+                                scope=scope,
+                                editable=bool(admin),
+                                cursor="",
+                                can_enumerate=False,
+                            )
+                        raise
                     items = [
-                        summary(g, cfg, username)
+                        summary(g, cfg, username, hidden=g.get("roomId") in hidden_rooms)
                         for g in page["items"]
-                        if not g.get("deleted") and g.get("isInGroup") is not False
+                        if classify(g, hidden_rooms) == category
                     ]
                     return dict(
                         items=items,
                         scope=scope,
                         editable=bool(admin),
                         cursor=self.cursor(args, scope, page.get("nextCursor")),
+                        can_enumerate=True,
                     )
         except ToolError:
             raise LoginError("请检查输入内容和长度", 400) from None
@@ -136,19 +213,155 @@ class GroupPanel:
                 return {"reason": "资料不存在或当前 Native 版本不支持此操作。"}
             return {"reason": "群聊请求失败，请检查连接后刷新。"}
 
+    async def _sync_status(self, client, bot, cfg, args):
+        if bot["id"] in self._active_syncs:
+            return {"reason": "群状态同步正在进行中，请稍候。"}
+        cancel_event = asyncio.Event()
+        self._active_syncs[bot["id"]] = cancel_event
+        try:
+            scope, _ = await self._verify_identity(client, bot, cfg)
+            if args.get("scope") != scope:
+                raise LoginError("账号已变化，请刷新群列表", 409)
+            seen_rooms = set()
+            seen_cursors = set()
+            cursor = ""
+            pages = 0
+            checked = joined = left = deleted = unknown = failed = 0
+            partial = False
+            while pages < MAX_SYNC_PAGES:
+                if cancel_event.is_set():
+                    partial = True
+                    break
+                if pages > 0:
+                    cur_scope, _ = await self._verify_identity(client, bot, cfg)
+                    if cur_scope != scope:
+                        raise LoginError("账号已变化，请刷新群列表", 409)
+                try:
+                    page = await client.search_groups("", limit=30, cursor=cursor)
+                except NativeAPIError as err:
+                    if pages == 0 and err.status in (400, 404, 405, 422):
+                        return {
+                            "unsupported": True,
+                            "reason": "当前 Native 不支持全量列举，请进入具体群聊后使用单群同步。",
+                        }
+                    if pages == 0:
+                        raise
+                    partial = True
+                    break
+                except TimeoutError:
+                    if pages == 0:
+                        return {"reason": "群列表读取超时，请稍后重试。"}
+                    partial = True
+                    break
+                pages += 1
+                for raw in page.get("items") or []:
+                    if cancel_event.is_set() or checked >= MAX_SYNC_GROUPS:
+                        partial = True
+                        break
+                    room = raw.get("roomId") if isinstance(raw, dict) else None
+                    if not _valid_room(room) or room in seen_rooms:
+                        continue
+                    seen_rooms.add(room)
+                    if raw.get("deleted") or raw.get("isInGroup") is False:
+                        continue
+                    if checked > 0 and self.sync_interval > 0:
+                        await asyncio.sleep(self.sync_interval)
+                    if cancel_event.is_set():
+                        partial = True
+                        break
+                    cur_scope, _ = await self._verify_identity(client, bot, cfg)
+                    if cur_scope != scope:
+                        raise LoginError("账号已变化，请刷新群列表", 409)
+                    checked += 1
+                    if (
+                        raw.get("id") != room
+                        or raw.get("accountId", cfg.account_id) != cfg.account_id
+                    ):
+                        failed += 1
+                        continue
+                    try:
+                        op = await client.refresh_group(room, members=False)
+                        op = await poll(client, op, "metadata")
+                        if op.get("state") != "succeeded":
+                            failed += 1
+                            continue
+                        latest = await client.group(room)
+                        if (
+                            not isinstance(latest, dict)
+                            or latest.get("roomId") != room
+                            or latest.get("id") != room
+                            or latest.get("accountId", cfg.account_id) != cfg.account_id
+                        ):
+                            failed += 1
+                            continue
+                    except (NativeAPIError, TimeoutError):
+                        failed += 1
+                        continue
+                    if latest.get("deleted"):
+                        deleted += 1
+                    elif latest.get("isInGroup") is False:
+                        left += 1
+                    elif latest.get("isInGroup") is True:
+                        joined += 1
+                    else:
+                        unknown += 1
+                if partial:
+                    break
+                next_cursor = page.get("nextCursor") or ""
+                if not next_cursor:
+                    break
+                if next_cursor in seen_cursors or pages >= MAX_SYNC_PAGES:
+                    partial = True
+                    break
+                seen_cursors.add(next_cursor)
+                cursor = next_cursor
+            return dict(
+                ok=True,
+                checked=checked,
+                joined=joined,
+                left=left,
+                deleted=deleted,
+                unknown=unknown,
+                failed=failed,
+                partial=partial,
+            )
+        finally:
+            self._active_syncs.pop(bot["id"], None)
+
     async def room(self, client, cfg, admin, scope, username, args):
         room, action = args.get("room"), args["action"]
-        if (
-            not isinstance(room, str)
-            or not room.endswith("@chatroom")
-            or len(room) > 512
-            or "/" in room
-            or "\\" in room
-        ):
+        if not _valid_room(room):
             raise LoginError("群 ID 无效", 400)
+        hidden_rooms = await self._load_hidden(scope)
         group = await client.group(room)
-        item = summary(group, cfg, username)
-        if item["room"] != room or group.get("deleted") or group.get("isInGroup") is False:
+        item = summary(group, cfg, username, hidden=room in hidden_rooms)
+        if item["room"] != room:
+            raise LoginError("群身份或成员状态已变化", 409)
+        if action in ("hide", "unhide"):
+            if group.get("deleted") or group.get("isInGroup") is False:
+                if room in hidden_rooms:
+                    hidden_rooms.discard(room)
+                    await self._save_hidden(scope, hidden_rooms)
+                return {
+                    "ok": True,
+                    "hidden": False,
+                    "category": None,
+                    "outcome": "deleted" if group.get("deleted") else "left",
+                }
+            if action == "hide":
+                hidden_rooms.add(room)
+                await self._save_hidden(scope, hidden_rooms)
+                return {"ok": True, "hidden": True, "category": "hidden"}
+            hidden_rooms.discard(room)
+            await self._save_hidden(scope, hidden_rooms)
+            refreshed = summary(group, cfg, username, hidden=False)
+            return {
+                "ok": True,
+                "hidden": False,
+                "category": refreshed["category"],
+                "group": refreshed,
+            }
+        if group.get("deleted") or group.get("isInGroup") is False:
             raise LoginError("群身份或成员状态已变化", 409)
         item.update(
             nick=group.get("myDisplayName"),
@@ -169,11 +382,30 @@ class GroupPanel:
         if action in ("sync", "sync_members"):
             op = await client.refresh_group(room, members=action == "sync_members")
             op = await poll(client, op, "metadata")
-            return (
-                {"ok": True}
-                if op.get("state") == "succeeded"
-                else {"reason": "同步尚未完成，请稍后刷新。"}
-            )
+            if op.get("state") != "succeeded":
+                return {"reason": "同步尚未完成，请稍后刷新。"}
+            try:
+                latest = await client.group(room)
+                if (
+                    not isinstance(latest, dict)
+                    or latest.get("roomId") != room
+                    or latest.get("id") != room
+                    or latest.get("accountId", cfg.account_id) != cfg.account_id
+                ):
+                    raise NativeAPIError(502)
+            except (NativeAPIError, TimeoutError):
+                return {"reason": "同步后无法确认群资料，保留原分类。"}
+            if latest.get("deleted"):
+                return {"ok": True, "outcome": "deleted", "category": None, "group": None}
+            if latest.get("isInGroup") is False:
+                return {"ok": True, "outcome": "left", "category": None, "group": None}
+            refreshed = summary(latest, cfg, username, hidden=room in hidden_rooms)
+            return {
+                "ok": True,
+                "outcome": "joined" if latest.get("isInGroup") is True else "unknown",
+                "category": refreshed["category"],
+                "group": refreshed,
+            }
         if action == "members":
             return await self.directory(client, group, username, args, scope)
         if not admin or not item["joined"]:
@@ -252,6 +484,7 @@ class GroupPanel:
             args["action"],
             args.get("room"),
             args.get("search", ""),
+            args.get("category", "joined") if args["action"] == "list" else "",
             value,
         ]
         return digest(binding) + value

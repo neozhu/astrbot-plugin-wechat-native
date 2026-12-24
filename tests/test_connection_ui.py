@@ -2053,3 +2053,144 @@ def test_upload_dialogs_consistency(page):
     assert page.evaluate("document.getElementById('dialog-body').ondrop === null")
     assert page.evaluate("document.getElementById('dialog-body').ondragover === null")
     assert page.evaluate("document.getElementById('dialog-body').ondragleave === null")
+
+
+def test_group_cleanup_categories_sync_hide_and_xss(page):
+    open_view(page, [{"id": "native-1"}, {"id": "native-2"}])
+    page.evaluate("""() => {
+      window.groupCalls = [];
+      const xssName = '<img id="grp-xss" src=x onerror=1>';
+      window.groupsDb = {
+        joined: {room: "j@chatroom", name: xssName, role: "普通成员", rule: "仅 @ 回复",
+                 joined: true, hidden: false, category: "joined", owner: "o", saved: false},
+        unknown: {room: "u@chatroom", name: "未知群", role: "身份未知", rule: "仅 @ 回复",
+                  joined: false, hidden: false, category: "unknown", owner: "o", saved: false},
+      };
+      window.pageMode = "normal";
+      window.AstrBotPluginView.apiPost = async (path, args) => {
+        if (path !== "connection/groups") return {};
+        window.groupCalls.push(args);
+        const db = window.groupsDb;
+        if (args.action === "cancel_sync") {
+          window.cancelledSync = true;
+          return {ok: true};
+        }
+        if (args.action === "list") {
+          const cat = args.category || "joined";
+          if (cat === "unknown" && !args.cursor && window.pageMode === "empty_page1") {
+            return {scope: "s1", items: [], cursor: "p2", can_enumerate: true};
+          }
+          const items = Object.values(db).filter(g => g.category === cat);
+          return {scope: "s1", items, cursor: "", can_enumerate: true};
+        }
+        if (args.action === "detail") {
+          return {group: db[args.room[0] === "j" ? "joined" : "unknown"],
+                  revision: "r", editable: false};
+        }
+        if (args.action === "hide") {
+          const g = Object.values(db).find(x => x.room === args.room);
+          g.hidden = true;
+          g.category = "hidden";
+          return {ok: true, hidden: true, category: "hidden"};
+        }
+        if (args.action === "unhide") {
+          const g = Object.values(db).find(x => x.room === args.room);
+          g.hidden = false;
+          g.category = g.joined ? "joined" : "unknown";
+          return {ok: true, hidden: false, category: g.category, group: g};
+        }
+        if (args.action === "sync") {
+          if (args.room === "u@chatroom") {
+            delete db.unknown;
+            return {ok: true, outcome: "left", category: null, group: null};
+          }
+          return {ok: true, outcome: "joined", category: db.joined.category, group: db.joined};
+        }
+        if (args.action === "sync_status") {
+          if (window.pageMode === "defer_sync") {
+            return new Promise(resolve => { window.finishSyncStatus = resolve; });
+          }
+          return {
+            ok: true, checked: 5, joined: 2, left: 1, deleted: 1,
+            unknown: 0, failed: 1, partial: true
+          };
+        }
+        return {ok: true};
+      };
+    }""")
+    start_check(page)
+    complete(page, dict(health="online", state="connected", wechat_online=True))
+    page.set_default_timeout(2500)
+
+    page.click("#groups-tab")
+    root = page.locator("#groups-view")
+    xss_name = '<img id="grp-xss" src=x onerror=1>'
+    expect(root.locator("#group-entries .item strong")).to_have_text(xss_name)
+    expect(page.locator("#grp-xss")).to_have_count(0)
+
+    # Search term with HTML stays literal and causes no injection.
+    xss_search = '<svg id="search-xss">'
+    root.locator("#group-search").fill(xss_search)
+    expect(root.locator("#group-search")).to_have_value(xss_search)
+    expect(page.locator("#search-xss")).to_have_count(0)
+    root.locator("#group-search").fill("")
+
+    # Category switch: empty filtered page preserves 加载更多.
+    page.evaluate("window.pageMode = 'empty_page1'")
+    root.get_by_role("button", name="状态未知").click()
+    expect(root.get_by_role("button", name="加载更多")).to_be_visible()
+    root.get_by_role("button", name="加载更多").click()
+    expect(root.locator("#group-entries .item strong")).to_have_text("未知群")
+
+    # Single-group sync removing current group clears detail and removes from list.
+    root.locator("#group-entries .item").click()
+    root.get_by_role("button", name="同步群资料").click()
+    expect(page.locator("#panel-toast")).to_have_text("已确认退群，已从列表移除")
+    expect(root.locator("#group-entries .item")).to_have_count(0)
+    expect(root.locator("#group-detail")).to_be_empty()
+
+    # Hide -> 已隐藏 -> 刷新保留 -> 恢复显示 back to 在群.
+    page.evaluate("window.pageMode = 'normal'")
+    root.get_by_role("button", name="在群", exact=True).click()
+    expect(root.locator("#group-entries .item strong")).to_have_text(xss_name)
+    root.locator("#group-entries .item").click()
+    root.get_by_role("button", name="从列表隐藏").click()
+    expect(root.locator("#group-dialog")).to_contain_text("不会退群")
+    root.locator("#group-hide-confirm").click()
+    expect(root.locator("#group-entries .item")).to_have_count(0)
+    root.get_by_role("button", name="已隐藏").click()
+    expect(root.locator("#group-entries .item strong")).to_have_text(xss_name)
+    root.get_by_role("button", name="刷新群列表").click()
+    expect(root.locator("#group-entries .item strong")).to_have_text(xss_name)
+    root.locator("#group-entries .item").click()
+    root.get_by_role("button", name="恢复显示").click()
+    expect(root.locator("#group-entries .item")).to_have_count(0)
+    root.get_by_role("button", name="在群", exact=True).click()
+    expect(root.locator("#group-entries .item strong")).to_have_text(xss_name)
+    expect(page.locator("#grp-xss")).to_have_count(0)
+
+    # Batch sync_status confirmation explains unloaded pages and displays partial summary.
+    root.get_by_role("button", name="同步群状态").click()
+    expect(root.locator("#group-dialog")).to_contain_text("尚未加载的分页")
+    root.locator("#group-sync-confirm").click()
+    summary = root.locator("#group-sync-summary")
+    expect(summary).to_be_visible()
+    expect(summary).to_contain_text("仅完成部分检查")
+    expect(summary).to_contain_text("共检查 5 个群")
+    expect(summary).to_contain_text("在群 2 · 退群 1 · 已删除 1 · 状态未知 0 · 失败 1")
+
+    # Mobile 320px has no horizontal overflow.
+    page.set_viewport_size({"width": 320, "height": 640})
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+    # Switching robot during active sync_status triggers cancel_sync and discards late response.
+    page.evaluate("window.pageMode = 'defer_sync'")
+    root.get_by_role("button", name="同步群状态").click()
+    root.locator("#group-sync-confirm").click()
+    page.wait_for_function("typeof window.finishSyncStatus === 'function'")
+    page.locator("#robot-select").select_option("native-2")
+    page.wait_for_function("window.cancelledSync === true")
+    page.evaluate(
+        "window.finishSyncStatus({ok:true,checked:9,joined:9,left:0,deleted:0,unknown:0,failed:0,partial:false})"
+    )
+    expect(page.locator("#group-sync-summary")).to_be_hidden()
