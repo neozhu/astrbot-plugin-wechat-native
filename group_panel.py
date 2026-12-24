@@ -25,6 +25,7 @@ MANAGERS = {"name", "notice", "clear", "add", "remove", "friends"}
 CATEGORIES = ("joined", "unknown", "hidden")
 MAX_SYNC_PAGES = 100
 MAX_SYNC_GROUPS = 1000
+HYDRATE_CONCURRENCY = 8
 UNKNOWN = {"status": "needs_review", "reason": "操作结果待核对，请刷新查看，勿重复提交。"}
 
 
@@ -126,6 +127,34 @@ class GroupPanel:
         scope = digest([bot["id"], identity_hash(cfg), server, username])
         return scope, username
 
+    async def _hydrate_group(self, client, cfg, raw, sem):
+        if (
+            not isinstance(raw, dict)
+            or raw.get("deleted")
+            or type(raw.get("isInGroup")) is bool
+        ):
+            return raw
+        room = raw.get("roomId")
+        if (
+            not _valid_room(room)
+            or raw.get("id") != room
+            or raw.get("accountId", cfg.account_id) != cfg.account_id
+        ):
+            return raw
+        async with sem:
+            try:
+                detail = await client.group(room)
+            except (NativeAPIError, TimeoutError):
+                return raw
+        if (
+            isinstance(detail, dict)
+            and detail.get("roomId") == room
+            and detail.get("id") == room
+            and detail.get("accountId", cfg.account_id) == cfg.account_id
+        ):
+            return detail
+        return raw
+
     async def handle(self, bot, args):
         action = args.get("action")
         allowed = {"bot_id", "action", "scope", "room"}
@@ -192,9 +221,13 @@ class GroupPanel:
                                 can_enumerate=False,
                             )
                         raise
+                    sem = asyncio.Semaphore(HYDRATE_CONCURRENCY)
+                    hydrated = await asyncio.gather(
+                        *(self._hydrate_group(client, cfg, g, sem) for g in page["items"])
+                    )
                     items = [
                         summary(g, cfg, username, hidden=g.get("roomId") in hidden_rooms)
-                        for g in page["items"]
+                        for g in hydrated
                         if classify(g, hidden_rooms) == category
                     ]
                     return dict(
@@ -228,6 +261,7 @@ class GroupPanel:
             pages = 0
             checked = joined = left = deleted = unknown = failed = 0
             partial = False
+            hydrate_sem = asyncio.Semaphore(HYDRATE_CONCURRENCY)
             while pages < MAX_SYNC_PAGES:
                 if cancel_event.is_set():
                     partial = True
@@ -262,6 +296,8 @@ class GroupPanel:
                     if not _valid_room(room) or room in seen_rooms:
                         continue
                     seen_rooms.add(room)
+                    if not raw.get("deleted") and type(raw.get("isInGroup")) is not bool:
+                        raw = await self._hydrate_group(client, cfg, raw, hydrate_sem)
                     if raw.get("deleted") or raw.get("isInGroup") is False:
                         continue
                     if checked > 0 and self.sync_interval > 0:

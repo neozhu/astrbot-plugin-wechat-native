@@ -461,3 +461,137 @@ async def test_group_sync_status_dedup_failures_partial_and_abort(serve, monkeyp
     assert getattr(raised, "status", None) == 409
     assert len(refreshed) == 1
     await asyncio.sleep(0)
+
+
+async def test_group_list_hydrates_missing_membership_from_detail(serve, monkeypatch):
+    from conftest import module
+    from test_connection_recovery import MemoryKV
+
+    GroupPanel = module("group_panel").GroupPanel
+    kv = MemoryKV()
+    account = dict(id="a", ownUsername="me", authenticated=True)
+    refreshed = []
+    unk_joined = {"value": False}
+
+    def list_row(room, title):
+        return dict(
+            id=room,
+            roomId=room,
+            displayName=title,
+            ownerId="owner",
+            announcement=None,
+            isInGroup=None,
+            administratorIds=None,
+            name=None,
+        )
+
+    details = {
+        "joined@chatroom": dict(
+            id="joined@chatroom",
+            roomId="joined@chatroom",
+            name="开发群",
+            displayName="开发群",
+            ownerId="owner",
+            administratorIds=["me"],
+            isInGroup=True,
+        ),
+        "left@chatroom": dict(
+            id="left@chatroom",
+            roomId="left@chatroom",
+            name="已退群",
+            displayName="已退群",
+            ownerId="owner",
+            isInGroup=False,
+        ),
+        "del@chatroom": dict(
+            id="del@chatroom",
+            roomId="del@chatroom",
+            name="已删群",
+            displayName="已删群",
+            ownerId="owner",
+            deleted=True,
+        ),
+        "unk@chatroom": dict(
+            id="unk@chatroom",
+            roomId="unk@chatroom",
+            name="未知群",
+            displayName="未知群",
+            ownerId="owner",
+            isInGroup=None,
+        ),
+    }
+
+    async def native(req):
+        if req.path.endswith("/status"):
+            return web.json_response(dict(serverId="server"))
+        if req.path.endswith("/a"):
+            return web.json_response(account)
+        if req.path.endswith("/groups"):
+            rows = [
+                list_row("joined@chatroom", "开发群(旧)"),
+                list_row("left@chatroom", "已退群"),
+                list_row("del@chatroom", "已删群"),
+                list_row("unk@chatroom", "未知群"),
+                list_row("err@chatroom", "读取失败群"),
+            ]
+            return web.json_response(dict(items=rows))
+        if req.path.endswith("/refresh"):
+            room_id = req.path.split("/")[-2]
+            refreshed.append(room_id)
+            if room_id == "unk@chatroom":
+                unk_joined["value"] = True
+            if room_id == "err@chatroom":
+                return web.Response(status=404)
+            return web.json_response(
+                dict(id=room_id, accountId="a", kind="metadata", state="queued"), status=202
+            )
+        if "/operations/" in req.path:
+            op_id = req.path.rsplit("/", 1)[-1]
+            return web.json_response(
+                dict(id=op_id, accountId="a", kind="metadata", state="succeeded")
+            )
+        room_id = req.path.rsplit("/", 1)[-1]
+        if room_id == "err@chatroom":
+            return web.Response(status=404)
+        item = dict(details[room_id])
+        if room_id == "unk@chatroom" and unk_joined["value"]:
+            item["isInGroup"] = True
+        return web.json_response(item)
+
+    bot = robot(await serve(native), id="native-1")
+    panel = GroupPanel(kv)
+    panel.sync_interval = 0
+
+    joined_res = await panel.handle(
+        bot, {"bot_id": "native-1", "action": "list", "category": "joined"}
+    )
+    assert len(joined_res["items"]) == 1
+    assert joined_res["items"][0]["room"] == "joined@chatroom"
+    assert joined_res["items"][0]["role"] == "管理员"
+    assert joined_res["items"][0]["name"] == "开发群"
+    assert joined_res["items"][0]["joined"] is True
+
+    unknown_res = await panel.handle(
+        bot, {"bot_id": "native-1", "action": "list", "category": "unknown"}
+    )
+    assert [g["room"] for g in unknown_res["items"]] == ["unk@chatroom", "err@chatroom"]
+
+    hidden_res = await panel.handle(
+        bot, {"bot_id": "native-1", "action": "list", "category": "hidden"}
+    )
+    assert hidden_res["items"] == []
+
+    # sync_status hydrates before skipping left/deleted, refreshes joined/unk/err only.
+    sync_res = await panel.handle(
+        bot, {"bot_id": "native-1", "action": "sync_status", "scope": joined_res["scope"]}
+    )
+    assert sync_res == dict(
+        ok=True, checked=3, joined=2, left=0, deleted=0, unknown=0, failed=1, partial=False
+    )
+    assert "left@chatroom" not in refreshed
+    assert "del@chatroom" not in refreshed
+
+    joined_after = await panel.handle(
+        bot, {"bot_id": "native-1", "action": "list", "category": "joined"}
+    )
+    assert [g["room"] for g in joined_after["items"]] == ["joined@chatroom", "unk@chatroom"]
