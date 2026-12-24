@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.26 — 2026-12-24
+
+- Enhance [Group Management](docs/features.md#面板群聊管理) post-leave cleanup: hydrate missing `isInGroup` and role/name metadata from cached `GET /groups/{id}` reads when Native `GET /groups` omits boolean membership (falling back to unknown on read errors), exclude left and deleted groups while keeping `加载更多` on empty filtered pages, and merge paginated, deduplicated, rate-limited `refresh_group()` status verification into the group list refresh button with Toast summaries and cancellation/abort on robot or account switches. Single-group sync now removes confirmed left or deleted groups from the list.
+- Unify Dashboard toast notifications across Overview, Account, Groups, and Attachments into a single top-layer `#panel-toast` (`popover="manual"` with fallback), standardizing icons, durations (2.2 s success, 3.5 s error, persistent loading), modal stacking, scope-isolated cleanup, reduced-motion fades, and `ariaNotify` / live-region announcements.
+- Unify Avatar and Moments Cover upload dialogs with Attachment Upload/Replace using a shared `.dropzone` component, adding real drag-and-drop handling with boundary-checked `dragleave`, framed crop preview with zoom readout, and consistent cancel/confirm dialog footers. Also fix narrow-viewport (`320px`) horizontal overflow in Groups.
+- Harden [WeChat Attachment Library](docs/features.md#微信附件库) path handling by removing `attachments_dir`, deriving storage strictly from `StarTools.get_data_dir(PLUGIN_ID)/attachments` while verifying saved KV bindings, and rejecting symlink/path redirects on database, staging, and blob paths.
+- Expand AI signature prompt themes/guidance, increase signature generation timeout from 20 s to 60 s, and simplify the `admin_token_file` configuration description.
+
 ## 0.4.25 — 2026-12-23
 
 - Fix LoopGuard false circuit-breaking when a single incoming message triggers segmented replies via `Context.send_message()` or multi-part chains. Replies attributed to the same active, non-recalled incoming message now count as one round within the window while keeping independent send intents and receipts; proactive sends without a valid incoming trigger continue to count individually. (#46)
