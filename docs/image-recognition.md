@@ -10,7 +10,7 @@
 
 核心设计约束如下：
 
-* **最小配置面**。仅暴露一个布尔开关 `enable_media`（默认 `True`），内部固定单图上限 10 MiB、总超时 60 秒、最大并发下载数 3 以及空提示词兜底文案 `请描述这张图片的内容。`。
+* **最小配置面**。仅暴露一个布尔开关 `enable_media`（默认 `True`），内部固定单图上限 10 MiB、总超时 60 秒、最大并发下载数 3。
 * **无落盘与有界内存**。图片字节流在内存中按 64 KiB 分块流式读取，一旦 `Content-Length`、资产元数据或已读字节超过 `MAX_IMAGE_BYTES`（`10 * 1024 * 1024`）立即中断连接，不在插件侧写入临时文件。
 * **非阻塞事件流**。SSE 接收循环在调用 `StateStore.accept` 完成去重落库后立即孵化后台任务拉取媒体，慢速图片下载不会阻塞后续纯文本消息处理。
 * **撤回联动与安全降级**。在下载前、轮询中、下载后及错误提示发送前全程检查原消息与被引用消息的撤回状态，任何撤回均静默终止且不向微信发送提示。
@@ -21,13 +21,13 @@
 
 | 聊天类型 | 消息形式 | Native 消息特征 | 配置要求 | 触发结果与提示词行为 |
 | --- | --- | --- | --- | --- |
-| 私聊 | 直接发送图片 | `type == 3`，`body` 为空、`None` 或附带文本 | `enable_private_reply=True` 且 `enable_media=True` | 归类为 `"media"` 并立即下载分析。无文本时自动使用 `请描述这张图片的内容。` |
+| 私聊 | 直接发送图片 | `type == 3`，`body` 为空、`None` 或附带文本 | `enable_private_reply=True` 且 `enable_media=True` | 归类为 `"media"` 并立即下载分析。无配文时只传递图片 |
 | 私聊 | 引用图片并发送文字 | `type == 49, appMessageType == 57`，`quote.type == 3`，`body` 非空 | `enable_private_reply=True` 且 `enable_media=True` | 归类为 `"media"`，按用户提问结合被引用图片分析 |
 | 私聊 | 引用图片或直接发图 | 同上 | `enable_media=False` | 直接发图归类为 `"ignore"`。带文字的引用图片退化为普通 `"text"` 引用文本处理 |
 | 群聊 | 直接发送图片 | `type == 3` | `enable_media=True`，群聊权限允许 | `mention` 临时记录图片标识，`all` 和 `probability` 下载并交付给 AstrBot |
 | 群聊 | 发图后另发 `@机器人 读取图片` | `type == 1` 且真实 @机器人，正文以完整读取指令开头 | `enable_media=True`，群聊权限允许 | 读取同群、同发送者最近 120 秒内的图片；仅 @机器人不读取图片 |
 | 群聊 | 引用图片但未 `@` 机器人 | `type == 49, appMessageType == 57`，`quote.type == 3`，未真实 `@` 机器人 | `all` 或 `probability`，且 `enable_media=True` | 归类为 `"media"`，下载并连同评论交给 AstrBot |
-| 群聊 | 引用图片并真正 `@` 机器人 | `type == 49, appMessageType == 57`，`quote.type == 3`，`mentions.state == "known"` 且 `mentions.self is True` | 群聊权限允许，且 `enable_media=True` | 归类为 `"media"`。剥离前导 `@昵称\u2005` 后若文本为空，自动使用 `请描述这张图片的内容。` |
+| 群聊 | 引用图片并真正 `@` 机器人 | `type == 49, appMessageType == 57`，`quote.type == 3`，`mentions.state == "known"` 且 `mentions.self is True` | 群聊权限允许，且 `enable_media=True` | 归类为 `"media"`。剥离前导 `@昵称\u2005` 后若文本为空，保留 @、引用和图片组件，不添加配文 |
 | 群聊 | 引用图片并 `@` 机器人发送摘要命令 | 同上，且剥离 `@` 后的文本为 `总结群聊` 或 `群聊摘要` | `group_reply_mode != "disabled"` | 优先归类为 `"text"` 执行群聊摘要，不下载被引用图片 |
 
 ## 工作流程
@@ -99,7 +99,7 @@ sequenceDiagram
 
 [`convert_message`](../event.py) 在收到 `image_bytes` 时按以下规则构造 `AstrBotMessage`：
 
-* **提示词归一化**。群聊真实 `@` 机器人时先剥离前导 `@昵称\u2005`。若剩余文本为空白，将 `text` 设为 `DEFAULT_IMAGE_PROMPT`（`"请描述这张图片的内容。"`），同时赋值给 `result.message_str` 与顶层 `Plain(text)`。
+* **图片配文**。群聊真实 `@` 机器人时先剥离前导 `@昵称\u2005`。若没有配文或只剩空白，`result.message_str` 为空字符串，不添加顶层 `Plain` 组件。有配文时保留原文。AstrBot 的 `ProviderRequest.assemble_context()` 在组装无配文图片请求时可能添加 `[图片]` 标记。
 * **引用组件占位优化**。当引用图片（`quote.type == 3`）成功解析出 `image_bytes` 时，若 `quote.embeddedText` 非空则保留该文本，否则将 `Reply.message_str` 与 `Reply.chain` 设为 `"[图片]"`，避免出现误导模型的 `"不支持此引用消息的内容"` 或 `"引用消息内容不可用"`。
 * **单一顶层图片组件**。仅在 `result.message` 顶层末尾追加一个 `Image.fromBytes(image_bytes)`，不在 `Reply.chain` 内重复塞入 `Image`，防止多模态模型收到重复图像输入。
 
@@ -121,8 +121,8 @@ sequenceDiagram
 
 ## 代码落点
 
-* [`config.py`](../config.py) 定义 `enable_media` 配置项及 `MAX_IMAGE_BYTES`、`MEDIA_DOWNLOAD_TIMEOUT`、`MAX_CONCURRENT_MEDIA_TASKS`、`DEFAULT_IMAGE_PROMPT` 四个内部常量。
+* [`config.py`](../config.py) 定义 `enable_media` 配置项及 `MAX_IMAGE_BYTES`、`MEDIA_DOWNLOAD_TIMEOUT`、`MAX_CONCURRENT_MEDIA_TASKS` 三个内部常量。
 * [`native_client.py`](../native_client.py) 定义 `MediaError`、`MEDIA_ERROR_MESSAGES`、`validate_image_bytes`、`_map_media_code` 以及 `NativeClient` 的 `media_assets`、`transfer_media`、`job`、`media_content` 和 `fetch_image`。
-* [`event.py`](../event.py) 在 `convert_message` 中处理默认提示词注入、引用图片 `[图片]` 摘要占位和顶层 `Image.fromBytes(image_bytes)` 挂载。
+* [`event.py`](../event.py) 在 `convert_message` 中处理图片配文、引用图片 `[图片]` 摘要占位和顶层 `Image.fromBytes(image_bytes)` 挂载。
 * [`adapter.py`](../adapter.py) 在 `WeChatNativeAdapter` 中实现 `_classify`、`_process_media_message`、`_media_semaphore` 并发控制、撤回取消与停机清理。
 * 测试覆盖位于 [`tests/test_config_state.py`](../tests/test_config_state.py)、[`tests/test_native_client.py`](../tests/test_native_client.py)、[`tests/test_adapter.py`](../tests/test_adapter.py) 和 [`tests/test_quotes.py`](../tests/test_quotes.py)。

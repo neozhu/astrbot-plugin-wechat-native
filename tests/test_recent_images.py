@@ -62,7 +62,7 @@ async def test_group_image_then_mention_attaches_image(serve, tmp_path, mode, pr
         if mode == "all":
             direct = await asyncio.wait_for(queue.get(), 1)
             assert direct.message_obj.raw_message == image
-            assert [type(part) for part in direct.get_messages()] == [At, Plain, Image]
+            assert [type(part) for part in direct.get_messages()] == [At, Image]
         else:
             assert queue.empty()
             assert not any(path.endswith("/media") for path in paths)

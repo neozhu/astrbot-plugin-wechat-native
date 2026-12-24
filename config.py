@@ -38,8 +38,6 @@ MEDIA_DOWNLOAD_TIMEOUT: int = 60
 # 每个机器人同时处理的媒体任务数上限。
 MAX_CONCURRENT_MEDIA_TASKS: int = 3
 
-# 图片消息未附提问时使用的默认提示词。
-DEFAULT_IMAGE_PROMPT: str = "请描述这张图片的内容。"
 # PDF 消息未附提问时使用的默认提示词。
 DEFAULT_PDF_PROMPT: str = "请阅读并总结这份 PDF 文件的主要内容。"
 

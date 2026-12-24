@@ -1032,7 +1032,6 @@ class WeChatNativeAdapter(Platform):
                         self.native_config,
                         self.bot_self_id,
                         image_bytes=image_bytes,
-                        image_count=len(album.members) if album else 1,
                         pdf_name=pdf_name,
                         voice_bytes=voice_bytes,
                         sticker=is_sticker,
