@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
 from .config import ADAPTER_ID, NativeConfig
-from .native_client import NativeAPIError, NativeClient
+from .native_client import NativeAPIError, NativeCAError, NativeClient
 
 
 def saved_robots(context, *, enabled_only=False):
@@ -80,6 +80,8 @@ async def probe_connection(robot):
                         "offline", "微信账号当前不在线", "authenticated", "connection_offline"
                     )
                 return ProbeResult("online", auth_state="authenticated", failure_kind="")
+    except NativeCAError as error:
+        return ProbeResult("unavailable", str(error))
     except (TypeError, ValueError):
         return ProbeResult("unavailable", "连接配置无效，请检查地址、Account ID 和 Token 配置")
     except TimeoutError:

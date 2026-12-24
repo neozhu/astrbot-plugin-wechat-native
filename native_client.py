@@ -950,15 +950,30 @@ async def _download_public_media(url: str, *, max_bytes: int, total_seconds: flo
         await resolver.close()
 
 
-def _pem_cadata(value: str) -> str:
-    """Re-emit canonical PEM; single-line config fields collapse line breaks to spaces."""
+class NativeCAError(ValueError):
+    """Invalid Native HTTPS trust configuration."""
+
+
+def _native_ssl_context(value: str) -> ssl.SSLContext:
     begin, end = "-----BEGIN CERTIFICATE-----", "-----END CERTIFICATE-----"
-    blocks = []
-    for chunk in value.split(begin)[1:]:
-        # PEM_cert_to_DER_cert tolerates whitespace inside the base64 body.
-        der = ssl.PEM_cert_to_DER_cert(begin + chunk.partition(end)[0] + end)
-        blocks.append(ssl.DER_cert_to_PEM_cert(der))
-    return "".join(blocks)
+    try:
+        if begin not in value:
+            return ssl.create_default_context(cafile=value)
+        # Single-line forms may collapse PEM line breaks into spaces.
+        blocks = []
+        while value:
+            body, marker, rest = value.partition(end)
+            if not marker or not body.startswith(begin):
+                raise ValueError
+            encoded = "".join(body[len(begin) :].split())
+            if not encoded:
+                raise ValueError
+            der = base64.b64decode(encoded, validate=True)
+            blocks.append(ssl.DER_cert_to_PEM_cert(der))
+            value = rest.strip()
+        return ssl.create_default_context(cadata="".join(blocks))
+    except (OSError, ValueError):
+        raise NativeCAError("ca_cert 无效，请检查 PEM 证书内容或证书文件路径及权限") from None
 
 
 class NativeClient:
@@ -982,7 +997,7 @@ class NativeClient:
         self.account_id = account_id
         self.prefix = f"/accounts/{quote(account_id, safe='')}"
         self._token = token
-        self.ca_cert = ca_cert
+        self.ca_cert = ca_cert.strip()
         self.request_timeout = request_timeout
         self.send_timeout, self.poll_interval = send_timeout, poll_interval
         self.media_timeout = media_timeout
@@ -1008,18 +1023,10 @@ class NativeClient:
     async def open(self):
         if self.closed:
             connector = None
-            if self.ca_cert:
-                # Private CA for the Native HTTPS endpoint only; public media keeps system trust.
-                # PEM content carries the BEGIN marker; anything else is treated as a file path.
-                try:
-                    if "-----BEGIN CERTIFICATE-----" in self.ca_cert:
-                        context = ssl.create_default_context(cadata=_pem_cadata(self.ca_cert))
-                    else:
-                        context = ssl.create_default_context(cafile=self.ca_cert)
-                except (OSError, ValueError):
-                    raise ValueError(
-                        "ca_cert 不是有效的 PEM 证书内容或可读的证书文件路径"
-                    ) from None
+            if self.ca_cert and urlsplit(self.api_url).scheme == "https":
+                context = await asyncio.to_thread(_native_ssl_context, self.ca_cert)
+                if not self.closed:
+                    return
                 connector = aiohttp.TCPConnector(ssl=context)
             self._session = aiohttp.ClientSession(
                 headers={"Authorization": f"Bearer {self._token}"},

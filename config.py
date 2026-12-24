@@ -224,7 +224,7 @@ CONFIG_METADATA: dict[str, dict[str, object]] = {
             "Native 地址为 HTTPS 且证书由私有 CA 签发时填写；"
             "可直接粘贴 PEM 格式证书内容（可含证书链，单行粘贴丢失换行也可识别），"
             "或填写 AstrBot 容器内可读的证书文件路径，按是否含 BEGIN CERTIFICATE 标记自动识别。"
-            "留空使用系统默认 CA；仅用于 Native 连接，不影响公网媒体下载。"
+            "HTTPS 留空使用系统默认 CA，HTTP 忽略此项。仅用于 Native 连接，不影响公网媒体下载。"
         ),
     },
     "enable_private_reply": {
@@ -411,7 +411,7 @@ class NativeConfig:
     account_id: str
     token: str = field(repr=False)
     token_file: str = field(repr=False)
-    ca_cert: str = ""
+    ca_cert: str = field(default="", repr=False, kw_only=True)
     enable_private_reply: bool = True
     enable_attachments: bool = DEFAULT_ENABLE_ATTACHMENTS
     attachment_max_mb: int = DEFAULT_ATTACHMENT_MAX_MB
