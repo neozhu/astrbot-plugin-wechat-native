@@ -166,140 +166,6 @@ async def test_group_operation_receipts(serve, tmp_path, monkeypatch):
     assert writes == ["rename", "pin", "add_members", "remove_members", "add_members"]
 
 
-async def test_group_categories_and_hide_persistence(serve, monkeypatch):
-    from conftest import module
-    from test_connection_recovery import MemoryKV
-
-    group_panel = module("group_panel")
-    GroupPanel = group_panel.GroupPanel
-
-    kv = MemoryKV()
-    account = dict(id="a", ownUsername="me", authenticated=True)
-    rooms = {
-        "joined@chatroom": dict(
-            id="joined@chatroom", roomId="joined@chatroom", name="在群", isInGroup=True
-        ),
-        "unknown@chatroom": dict(
-            id="unknown@chatroom", roomId="unknown@chatroom", name="未知", isInGroup=None
-        ),
-        "missing@chatroom": dict(
-            id="missing@chatroom", roomId="missing@chatroom", name="缺字段"
-        ),
-        "left@chatroom": dict(
-            id="left@chatroom", roomId="left@chatroom", name="已退", isInGroup=False
-        ),
-        "del@chatroom": dict(
-            id="del@chatroom", roomId="del@chatroom", name="已删", isInGroup=True, deleted=True
-        ),
-    }
-    search_status = {"code": 200}
-
-    async def native(req):
-        if req.path.endswith("/status"):
-            return web.json_response(dict(serverId="server"))
-        if req.path.endswith("/a"):
-            return web.json_response(account)
-        if req.path.endswith("/groups"):
-            if search_status["code"] != 200:
-                return web.Response(status=search_status["code"])
-            cursor = req.query.get("cursor", "")
-            if not cursor:
-                items = [rooms["left@chatroom"], rooms["del@chatroom"], rooms["unknown@chatroom"]]
-                return web.json_response(dict(items=items, nextCursor="p2"))
-            return web.json_response(
-                dict(items=[rooms["joined@chatroom"], rooms["missing@chatroom"]])
-            )
-        room_id = req.path.rsplit("/", 1)[-1]
-        return web.json_response(rooms[room_id])
-
-    bots = [robot(await serve(native), id="native-1"), robot(await serve(native), id="native-2")]
-    instance, ctx = plugin(bots)
-    monkeypatch.setattr(instance, "get_kv_data", kv.get_kv_data)
-    monkeypatch.setattr(instance, "put_kv_data", kv.put_kv_data)
-    ctx._config["dashboard"] = {"username": "admin"}
-    call = profile_api(ctx, "groups")
-
-    # Empty filtered page still preserves nextCursor; unknown excludes joined/left/deleted.
-    page1 = (await call("list", category="joined"))[1]
-    assert page1["items"] == [] and page1["cursor"] and page1["can_enumerate"] is True
-    assert (await call("list", category="unknown", cursor=page1["cursor"]))[0] == 400
-    page2 = (await call("list", category="joined", cursor=page1["cursor"]))[1]
-    assert [g["room"] for g in page2["items"]] == ["joined@chatroom"]
-    assert page2["items"][0]["category"] == "joined" and page2["items"][0]["hidden"] is False
-
-    unk1 = (await call("list", category="unknown"))[1]
-    assert [g["room"] for g in unk1["items"]] == ["unknown@chatroom"]
-    unk2 = (await call("list", category="unknown", cursor=unk1["cursor"]))[1]
-    assert [g["room"] for g in unk2["items"]] == ["missing@chatroom"]
-
-    scope = page1["scope"]
-    # Hide works without Admin Token and persists across GroupPanel restart.
-    res = await call("hide", scope=scope, room="joined@chatroom")
-    assert res == (200, {"ok": True, "hidden": True, "category": "hidden"})
-    assert (await call("hide", scope=scope, room="unknown@chatroom"))[0] == 200
-    # Deleted/left cannot remain hidden even if previously stored in KV.
-    kv.data[f"group_hidden:{scope}"]["rooms"].append("left@chatroom")
-    kv.data[f"group_hidden:{scope}"]["rooms"].append("del@chatroom")
-
-    # Fresh GroupPanel instance simulates plugin restart.
-    fresh_panel = GroupPanel(kv)
-    bot1 = ctx._config["platform"][0]
-    fresh_list = await fresh_panel.handle(bot1, {"bot_id": "native-1", "action": "list"})
-    assert fresh_list["items"] == []
-    hid1 = await fresh_panel.handle(
-        bot1, {"bot_id": "native-1", "action": "list", "category": "hidden"}
-    )
-    hid2 = await fresh_panel.handle(
-        bot1,
-        {
-            "bot_id": "native-1",
-            "action": "list",
-            "category": "hidden",
-            "cursor": hid1["cursor"],
-        },
-    )
-    assert [g["room"] for g in hid1["items"]] == ["unknown@chatroom"]
-    assert [g["room"] for g in hid2["items"]] == ["joined@chatroom"]
-    assert all(g["hidden"] and g["category"] == "hidden" for g in hid1["items"] + hid2["items"])
-
-    # Isolated by bot_id and by ownUsername.
-    other_bot = await fresh_panel.handle(
-        ctx._config["platform"][1], {"bot_id": "native-2", "action": "list", "category": "hidden"}
-    )
-    assert other_bot["items"] == []
-    account["ownUsername"] = "other"
-    other_acct = await fresh_panel.handle(
-        bot1, {"bot_id": "native-1", "action": "list", "category": "hidden"}
-    )
-    assert other_acct["items"] == []
-    account["ownUsername"] = "me"
-
-    # Unhide reclassifies by latest status; left/deleted clears stale KV entry.
-    unh = await fresh_panel.handle(
-        bot1, {"bot_id": "native-1", "action": "unhide", "scope": scope, "room": "joined@chatroom"}
-    )
-    assert unh["ok"] is True and unh["category"] == "joined" and unh["hidden"] is False
-    rooms["unknown@chatroom"]["isInGroup"] = False
-    unh_left = await fresh_panel.handle(
-        bot1, {"bot_id": "native-1", "action": "unhide", "scope": scope, "room": "unknown@chatroom"}
-    )
-    assert unh_left == {"ok": True, "hidden": False, "category": None, "outcome": "left"}
-    assert "unknown@chatroom" not in kv.data[f"group_hidden:{scope}"]["rooms"]
-
-    # Rejoined group (not hidden) automatically shows in joined.
-    rooms["left@chatroom"]["isInGroup"] = True
-    kv.data[f"group_hidden:{scope}"]["rooms"] = []
-    rejoined = await fresh_panel.handle(
-        bot1, {"bot_id": "native-1", "action": "list", "category": "joined"}
-    )
-    assert [g["room"] for g in rejoined["items"]] == ["left@chatroom"]
-
-    # Native returning 400 for empty keyword search sets can_enumerate=False.
-    search_status["code"] = 400
-    no_enum = await fresh_panel.handle(bot1, {"bot_id": "native-1", "action": "list"})
-    assert no_enum["can_enumerate"] is False and no_enum["items"] == []
-
-
 async def test_group_sync_status_dedup_failures_partial_and_abort(serve, monkeypatch):
     import asyncio
 
@@ -433,17 +299,17 @@ async def test_group_sync_status_dedup_failures_partial_and_abort(serve, monkeyp
     assert cancel_res["partial"] is True and cancel_res["checked"] == 1
     assert len(refreshed) == 1
 
-    # Single-group sync returns updated category/outcome and preserves category on 404.
+    # Single-group sync returns removal/outcome and preserves state on 404.
     refreshed.clear()
     single_left = await panel.handle(
         bot, {"bot_id": "native-1", "action": "sync", "scope": scope, "room": "left@chatroom"}
     )
-    assert single_left == {"ok": True, "outcome": "left", "category": None, "group": None}
+    assert single_left == {"ok": True, "outcome": "left", "removed": True, "group": None}
     single_ok = await panel.handle(
         bot, {"bot_id": "native-1", "action": "sync", "scope": scope, "room": "ok@chatroom"}
     )
     assert single_ok["ok"] is True and single_ok["outcome"] == "joined"
-    assert single_ok["category"] == "joined"
+    assert single_ok["removed"] is False and single_ok["group"]["room"] == "ok@chatroom"
     single_err = await panel.handle(
         bot, {"bot_id": "native-1", "action": "sync", "scope": scope, "room": "err404@chatroom"}
     )
@@ -521,12 +387,38 @@ async def test_group_list_hydrates_missing_membership_from_detail(serve, monkeyp
         ),
     }
 
+    search_status = {"code": 200}
+    split_empty_page = {"enabled": False}
+
     async def native(req):
         if req.path.endswith("/status"):
             return web.json_response(dict(serverId="server"))
         if req.path.endswith("/a"):
             return web.json_response(account)
         if req.path.endswith("/groups"):
+            if search_status["code"] != 200:
+                return web.Response(status=search_status["code"])
+            cursor = req.query.get("cursor", "")
+            if split_empty_page["enabled"]:
+                if not cursor:
+                    return web.json_response(
+                        dict(
+                            items=[
+                                list_row("left@chatroom", "已退群"),
+                                list_row("del@chatroom", "已删群"),
+                            ],
+                            nextCursor="p2",
+                        )
+                    )
+                return web.json_response(
+                    dict(
+                        items=[
+                            list_row("joined@chatroom", "开发群(旧)"),
+                            list_row("unk@chatroom", "未知群"),
+                            list_row("err@chatroom", "读取失败群"),
+                        ]
+                    )
+                )
             rows = [
                 list_row("joined@chatroom", "开发群(旧)"),
                 list_row("left@chatroom", "已退群"),
@@ -562,28 +454,44 @@ async def test_group_list_hydrates_missing_membership_from_detail(serve, monkeyp
     panel = GroupPanel(kv)
     panel.sync_interval = 0
 
-    joined_res = await panel.handle(
-        bot, {"bot_id": "native-1", "action": "list", "category": "joined"}
+    # Empty filtered page still preserves signed nextCursor.
+    split_empty_page["enabled"] = True
+    empty_page = await panel.handle(bot, {"bot_id": "native-1", "action": "list"})
+    assert empty_page["items"] == [] and empty_page["cursor"]
+    assert empty_page["can_enumerate"] is True
+    page2 = await panel.handle(
+        bot, {"bot_id": "native-1", "action": "list", "cursor": empty_page["cursor"]}
     )
-    assert len(joined_res["items"]) == 1
-    assert joined_res["items"][0]["room"] == "joined@chatroom"
-    assert joined_res["items"][0]["role"] == "管理员"
-    assert joined_res["items"][0]["name"] == "开发群"
-    assert joined_res["items"][0]["joined"] is True
+    assert [g["room"] for g in page2["items"]] == [
+        "joined@chatroom",
+        "unk@chatroom",
+        "err@chatroom",
+    ]
+    assert page2["items"][0]["role"] == "管理员"
+    assert page2["items"][0]["name"] == "开发群"
+    assert page2["items"][0]["joined"] is True
+    assert page2["items"][1]["joined"] is False
+    assert page2["items"][2]["joined"] is False
+    assert "category" not in page2["items"][0] and "hidden" not in page2["items"][0]
 
-    unknown_res = await panel.handle(
-        bot, {"bot_id": "native-1", "action": "list", "category": "unknown"}
-    )
-    assert [g["room"] for g in unknown_res["items"]] == ["unk@chatroom", "err@chatroom"]
-
-    hidden_res = await panel.handle(
-        bot, {"bot_id": "native-1", "action": "list", "category": "hidden"}
-    )
-    assert hidden_res["items"] == []
+    # Removed hide/unhide/category parameters are rejected with 400.
+    scope = empty_page["scope"]
+    for bad in (
+        {"bot_id": "native-1", "action": "hide", "scope": scope, "room": "joined@chatroom"},
+        {"bot_id": "native-1", "action": "unhide", "scope": scope, "room": "joined@chatroom"},
+        {"bot_id": "native-1", "action": "list", "category": "hidden"},
+    ):
+        raised = None
+        try:
+            await panel.handle(bot, bad)
+        except Exception as error:
+            raised = error
+        assert getattr(raised, "status", None) == 400
 
     # sync_status hydrates before skipping left/deleted, refreshes joined/unk/err only.
+    split_empty_page["enabled"] = False
     sync_res = await panel.handle(
-        bot, {"bot_id": "native-1", "action": "sync_status", "scope": joined_res["scope"]}
+        bot, {"bot_id": "native-1", "action": "sync_status", "scope": scope}
     )
     assert sync_res == dict(
         ok=True, checked=3, joined=2, left=0, deleted=0, unknown=0, failed=1, partial=False
@@ -591,7 +499,13 @@ async def test_group_list_hydrates_missing_membership_from_detail(serve, monkeyp
     assert "left@chatroom" not in refreshed
     assert "del@chatroom" not in refreshed
 
-    joined_after = await panel.handle(
-        bot, {"bot_id": "native-1", "action": "list", "category": "joined"}
-    )
-    assert [g["room"] for g in joined_after["items"]] == ["joined@chatroom", "unk@chatroom"]
+    after = await panel.handle(bot, {"bot_id": "native-1", "action": "list"})
+    by_room = {g["room"]: g for g in after["items"]}
+    assert by_room["joined@chatroom"]["joined"] is True
+    assert by_room["unk@chatroom"]["joined"] is True
+    assert by_room["err@chatroom"]["joined"] is False
+
+    # Empty-keyword 400 sets can_enumerate=False.
+    search_status["code"] = 400
+    no_enum = await panel.handle(bot, {"bot_id": "native-1", "action": "list"})
+    assert no_enum["can_enumerate"] is False and no_enum["items"] == []
