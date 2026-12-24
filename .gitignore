@@ -232,3 +232,4 @@ data/
 *.lock
 htmlcov/
 .superpowers/
+.scratch/
