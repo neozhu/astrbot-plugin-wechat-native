@@ -693,7 +693,7 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
 
   function showQuickIdentity(active) {
     const name = active ? accountTitle(active) : "选择微信";
-    quick.replaceChildren(element("strong", name), "⌄");
+    quick.replaceChildren(element("strong", name));
     if (active) quick.prepend(accountFace(active, name));
   }
 
@@ -883,7 +883,11 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
 
   function remarkLine(item) {
     const row = line("账号备注", cleanLabel(item) || "未设置");
-    row.append(button("修改备注", () => editRemark(item), "btn btn-ghost"));
+    const edit = button("", () => editRemark(item), "btn btn-ghost btn-icon profile-icon");
+    edit.title = "修改备注";
+    edit.setAttribute("aria-label", edit.title);
+    edit.append(byId("edit-profile").querySelector("svg").cloneNode(true));
+    row.append(edit);
     return row;
   }
 
@@ -1255,7 +1259,7 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
     menu.replaceChildren();
     loginRemark.hidden = true;
     loginLabel.value = loginLabel.defaultValue = "";
-    quick.textContent = "选择微信 ⌄";
+    showQuickIdentity(null);
     accountRequest++;
     accountsLoaded = false;
     managing = loginRemark.inert = accountList.inert = accountSummary.inert = addAccount.disabled = false;

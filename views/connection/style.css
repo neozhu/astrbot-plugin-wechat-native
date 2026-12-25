@@ -1709,7 +1709,7 @@ article.profile-card { overflow: hidden; }
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-#account-view .copy, #account-view .signature-generate { margin-left: auto; }
+#account-view .profile-line > .profile-icon { margin-left: auto; }
 #account-view .signature-generate { color: var(--accent); }
 @media (prefers-reduced-motion: no-preference) {
   .signature-generate:disabled svg { animation: profile-spin 1s linear infinite; }
@@ -2129,9 +2129,35 @@ article.profile-card { overflow: hidden; }
   }
 }
 
-#quick-account { max-width: 13em; }
-#quick-account strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#quick-account .account-face { width: 24px; height: 24px; font-size: 12px; }
+.topbar #quick-account {
+  max-width: 13em;
+  padding: 4px 12px;
+  border-radius: 999px;
+  gap: 7px;
+}
+@media (pointer: fine) {
+  #quick-account { min-height: calc(1.5em + 16px); }
+}
+#quick-account:has(.account-face) { padding-inline-start: 5px; }
+#quick-account strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#quick-account .account-face { width: 24px; height: 24px; border-radius: 50%; font-size: 12px; }
+#quick-account::after {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border: solid var(--ink-secondary);
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+.topbar #quick-account.btn[aria-expanded="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+#quick-account[aria-expanded="true"]::after {
+  border-color: var(--accent);
+  transform: translateY(1px) rotate(225deg);
+}
 .account-footer {
   display: flex;
   flex-wrap: wrap;

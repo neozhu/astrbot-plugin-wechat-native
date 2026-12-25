@@ -2519,7 +2519,14 @@ def test_manage_accounts_add_reopen_switch_qr_and_remove(page):
     expect(detail.locator(".account-hero")).to_contain_text("新微信 2")
     expect(detail.locator(".account-hero")).to_contain_text("未绑定")
     label = '<img id="bad" src=x>'
-    detail.get_by_text("修改备注", exact=True).click()
+    edit = detail.get_by_role("button", name="修改备注")
+    expect(edit).to_have_text("", timeout=1500)
+    expect(edit.locator("svg")).to_be_visible()
+    assert edit.evaluate(
+        "b => Math.abs(b.parentElement.getBoundingClientRect().right"
+        " - b.getBoundingClientRect().right) < 1"
+    )
+    edit.click()
     page.locator("#account-label").fill(label)
     page.locator("#account-label").press("Enter")
     expect(toast).to_contain_text("备注已更新")
@@ -2527,7 +2534,7 @@ def test_manage_accounts_add_reopen_switch_qr_and_remove(page):
     page.locator("#overview-switch").click()
     expect(page.locator("#account-menu")).to_contain_text(label)
     page.get_by_text("管理微信账号", exact=True).click()
-    detail.get_by_text("修改备注", exact=True).click()
+    edit.click()
     expect(page.locator("#account-label")).to_have_value(label)
     page.locator("#profile-dialog").get_by_text("取消", exact=True).click()
     expect(rows).to_contain_text(label)
@@ -2808,6 +2815,8 @@ def test_overview_shows_current_identity_and_toggles_menu(page):
     complete(page, dict(health="online", wechat_online=True, auth_state="authenticated"))
     quick = page.locator("#quick-account")
     expect(quick).to_contain_text("客服甲", timeout=1500)
+    refresh = page.locator("#test-connection")
+    assert abs(quick.bounding_box()["height"] - refresh.bounding_box()["height"]) <= 1
     menu = page.locator("#account-menu")
     for trigger in (quick, page.locator("#overview-switch")):
         trigger.click()
