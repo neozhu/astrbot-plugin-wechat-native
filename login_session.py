@@ -187,32 +187,59 @@ class LoginSessionManager:
         except Exception:
             raise LoginError("无法确认退出状态，请检查服务和存储", 503) from None
 
+    @staticmethod
+    def _evaluate_logout_receipt(value):
+        state = value["state"]
+        result = value.get("result") or {}
+        if state in ("queued", "submitting"):
+            return ("pending", None)
+        if state == "needs_review":
+            return ("needs_review", None)
+        if state == "failed":
+            return ("failed", False)
+        if state == "succeeded":
+            outcome = result.get("remoteOutcome")
+            if result.get("localCommitted") is True and outcome in (
+                "confirmed",
+                "not_attempted",
+            ):
+                return ("succeeded", outcome == "confirmed")
+        return ("needs_review", None)
+
+    async def _reconcile_logout(self, client, key, record):
+        if not record or not record.get("logout_pending"):
+            return record, None
+        if not record.get("logout_id"):
+            return record, "missing_id"
+        value = await client.logout_status(record["logout_id"])
+        verdict, remote_confirmed = self._evaluate_logout_receipt(value)
+        if verdict in ("succeeded", "failed"):
+            updated = {**record, "state": "needs_login", "logout_pending": False}
+            await self.kv.put_kv_data(key, updated)
+            return updated, (verdict, remote_confirmed)
+        return record, verdict
+
     async def _finish_logout(self, client, key, record):
         # A logout receipt must never be polled as a login or used to fetch a QR.
         if not record.get("logout_id"):
             value = await client.start_logout(record["idempotency_key"])
             record = {**record, "logout_id": value["id"]}
             await self.kv.put_kv_data(key, record)
+        verdict, remote_confirmed = ("pending", None)
         for _ in range(10):
             value = await client.logout_status(record["logout_id"])
-            if value["state"] not in ("queued", "submitting"):
+            verdict, remote_confirmed = self._evaluate_logout_receipt(value)
+            if verdict != "pending":
                 break
             await asyncio.sleep(0.3)
-        result = value.get("result") or {}
-        if value["state"] == "needs_review":
+        if verdict == "needs_review":
             raise LoginError("微信端退出结果不明，请在手机上核查登录设备")
-        if value["state"] not in ("succeeded", "failed"):
+        if verdict == "pending":
             raise LoginError("退出处理中，请稍后刷新")
-        outcome = result.get("remoteOutcome")
-        if value["state"] == "succeeded" and (
-            result.get("localCommitted") is not True
-            or outcome not in ("confirmed", "not_attempted")
-        ):
-            raise LoginError("退出结果未确认，请核查登录设备")
         await self.kv.put_kv_data(key, {**record, "state": "needs_login", "logout_pending": False})
-        if value["state"] == "failed":
+        if verdict == "failed":
             raise LoginError("微信端退出失败，请在手机上核查登录设备")
-        return {"state": "logged_out", "remote_confirmed": outcome == "confirmed"}
+        return {"state": "logged_out", "remote_confirmed": remote_confirmed}
 
     async def start(self, bot, *, retry=False):
         async with self._lock(bot):
@@ -227,14 +254,16 @@ class LoginSessionManager:
                 async with await self._client(config) as client:
                     if record and record.get("logout_pending"):
                         # Refreshing a login panel must never submit a logout request.
-                        if not retry:
-                            return self._public(record)
+                        outcome = None
                         if record.get("logout_id"):
-                            receipt = await client.logout_status(record["logout_id"])
-                            if receipt["state"] in ("queued", "submitting"):
+                            record, outcome = await self._reconcile_logout(client, key, record)
+                        if record.get("logout_pending"):
+                            if not retry:
+                                return self._public(record)
+                            if outcome == "pending":
                                 raise LoginError("退出处理中，请稍后刷新")
-                        review_key = f"{key}:review:{record['idempotency_key']}"
-                        await self.kv.put_kv_data(review_key, record)
+                            review_key = f"{key}:review:{record['idempotency_key']}"
+                            await self.kv.put_kv_data(review_key, record)
                     if record and record.get("logout_id") and not retry:
                         return self._public(record)
                     if record and record["operation_id"]:
@@ -275,6 +304,9 @@ class LoginSessionManager:
                 record = await self._read(key, identity)
                 if not record:
                     return {"state": "idle", "qr_available": False}
+                if record.get("logout_pending") and record.get("logout_id"):
+                    async with await self._client(config) as client:
+                        record, _ = await self._reconcile_logout(client, key, record)
                 if not record["operation_id"] or record["state"] in TERMINAL_STATES:
                     return self._public(record)
                 async with await self._client(config) as client:

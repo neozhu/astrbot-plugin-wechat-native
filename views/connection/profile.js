@@ -311,12 +311,18 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
     return item.nickname || cleanLabel(item) || item.account_id;
   }
 
+  function isPendingAccount(item) {
+    return ["creating", "created", "removing"].includes(item?.state);
+  }
+
   function isAccountLoggedIn(item) {
+    if (isPendingAccount(item)) return false;
     if (item.current && checked) return authenticated;
     return item.authenticated === true;
   }
 
   function isAccountOnline(item) {
+    if (isPendingAccount(item)) return false;
     if (item.current && checked) return online;
     return item.online === true;
   }
@@ -371,12 +377,18 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
     const text = element("div");
     const subParts = [];
     const label = cleanLabel(item);
+    if (isPendingAccount(item)) subParts.push("待核查");
     if (label && label !== title) subParts.push(label);
     if (item.alias) subParts.push(item.alias);
     if (!subParts.length || subParts.length < 2) subParts.push(item.account_id);
     text.append(element("strong", title), element("small", subParts.join(" · ")));
 
-    const dot = element("i", "", "account-dot" + (itemOnline ? " is-online" : itemAuth ? " is-auth" : ""));
+    const dotClass = isPendingAccount(item) || (itemAuth && !itemOnline)
+      ? " is-auth"
+      : itemOnline
+        ? " is-online"
+        : "";
+    const dot = element("i", "", "account-dot" + dotClass);
     dot.setAttribute("aria-hidden", "true");
     row.append(accountFace(item, title), text, dot);
     return row;
@@ -429,15 +441,56 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
       }
       return;
     }
-    const loggedIn = accountItems.find(isAccountLoggedIn) || null;
+    const pending = isPendingAccount(selected);
+    const loggedInAccounts = accountItems.filter(isAccountLoggedIn);
+    const loggedIn = loggedInAccounts.length === 1 ? loggedInAccounts[0] : null;
+    const multipleLoggedIn = loggedInAccounts.length > 1;
     const serviceAvailable = online || authenticated || login;
     const title = accountTitle(selected);
     const itemAuth = isAccountLoggedIn(selected);
     const itemOnline = isAccountOnline(selected);
-    const canRemove = accountItems.length > 1 && !itemAuth && selected.removable !== false;
+    const readyCount = accountItems.filter(item => !isPendingAccount(item)).length;
+    const canRemove = !pending && readyCount > 1 && !itemAuth && selected.removable !== false;
 
     if (selected.current) {
       byId("login-title").textContent = "微信扫码登录 · " + title;
+    }
+
+    if (pending) {
+      content.hidden = true;
+      logout.hidden = true;
+      if (accountSummary.contains(logout)) notice.after(logout);
+      notice.textContent = "";
+
+      const hero = element("div", "", "account-hero");
+      hero.append(buildHeroBackdrop(), accountFace(selected, title));
+      const heroInfo = element("div", "", "account-hero-info");
+      const heading = element("h2");
+      heading.append(element("span", title), element("span", "待核查", "tag tag-amber"));
+      const sub = element("div", "", "account-hero-sub");
+      sub.append(element("code", selected.account_id));
+      heroInfo.append(heading, sub);
+      hero.append(heroInfo);
+
+      const heroActions = element("div", "", "account-hero-actions");
+      heroActions.append(button("核查状态", () => {
+        void manage("reconcile", {account_id: selected.account_id, confirm: true});
+      }, "btn btn-primary"));
+      hero.append(heroActions);
+
+      const pane = element("div", "", "account-pane");
+      const taskLabel = selected.state === "removing" ? "移除待核查" : "创建待核查";
+      const noteText = selected.state === "removing"
+        ? "上次移除未确认结果。点击右上角「核查状态」，将按原账号 ID 查询 Native 后恢复可见或完成本地清理。"
+        : "上次创建未确认结果。点击右上角「核查状态」，将按原账号 ID 查询 Native 后补写停用机器人或清理待核查记录。";
+      pane.append(
+        line("任务状态", taskLabel),
+        line("账号备注", cleanLabel(selected) || "未设置"),
+        element("p", noteText, "account-pane-note"),
+      );
+      accountSummary.replaceChildren(hero, pane);
+      accountSummary.hidden = false;
+      return;
     }
 
     if (itemAuth && selected.current && online) {
@@ -468,7 +521,7 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
       heading.append(element("span", "当前登录", "tag tag-blue"));
       heading.append(element("span", itemOnline ? "在线" : "离线",
         itemOnline ? "tag tag-green" : "tag tag-muted"));
-    } else if (!loggedIn && serviceAvailable) {
+    } else if (!multipleLoggedIn && !loggedIn && serviceAvailable) {
       heading.append(element("span", "离线", "tag tag-muted"));
     } else {
       heading.append(element("span", "未登录", "tag tag-muted"));
@@ -489,7 +542,7 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
     hero.append(heroInfo);
 
     const heroActions = element("div", "", "account-hero-actions");
-    if (!loggedIn && serviceAvailable) {
+    if (!multipleLoggedIn && !loggedIn && serviceAvailable) {
       const loginLabel = selected.bound === false ? "扫码登录" : "重新登录";
       const panel = byId("login-panel");
       if (selected.current) {
@@ -515,6 +568,12 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
       if (canRemove) {
         heroActions.append(button("移除", () => confirmAccount(selected, "remove"), "btn btn-danger-outline"));
       }
+    } else if (multipleLoggedIn && !itemAuth) {
+      if (canRemove) {
+        heroActions.append(button("移除", () => confirmAccount(selected, "remove"), "btn btn-danger-outline"));
+      }
+    } else if (itemAuth && !selected.current) {
+      heroActions.append(button("退出登录", () => confirmAccount(selected, "logout"), "btn btn-danger-outline"));
     } else if (isCurrentAuthOffline) {
       heroActions.append(logout);
     }
@@ -530,11 +589,15 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
     if (selected.alias) pane.append(line("微信号", selected.alias, true));
 
     let noteText = "";
-    if (loggedIn && !itemAuth) {
+    if (multipleLoggedIn && !itemAuth) {
+      noteText = "检测到多个账号处于登录状态，请先在对应已登录账号中退出后再切换。";
+    } else if (loggedIn && !itemAuth) {
       noteText = `当前已登录账号「${accountTitle(loggedIn)}」。点击右上角「切换」将先退出当前账号的微信登录，再自动展开「${title}」的扫码登录。`;
     } else if (!itemAuth && serviceAvailable) {
       const verb = selected.bound === false ? "扫码登录" : "重新登录";
       noteText = `点击右上角「${verb}」即可展开扫码二维码；各账号的本地聊天记录与资料目录独立保存。`;
+    } else if (itemAuth && !selected.current) {
+      noteText = "该账号当前处于登录状态。点击右上角「退出登录」可单独退出，不影响其他账号。";
     } else if (itemAuth) {
       noteText = "当前账号已认证但暂未连上微信，请检查网络或 Native 服务状态。";
     } else {
@@ -559,6 +622,7 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
     const current = () => ticket === accountRequest && select.value === botId;
     const previousIds = new Set(accountItems.map(item => item.account_id));
     let loadingId = 0;
+    let needsListRefresh = false;
     if (action !== "list") {
       managing = true;
       modal.close();
@@ -566,9 +630,13 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
         ? "正在添加账号…"
         : action === "remove"
           ? "正在移除账号…"
-          : fields.logout
-            ? "正在退出当前账号并切换…"
-            : "正在切换账号…";
+          : action === "reconcile"
+            ? "正在核查账号状态…"
+            : action === "logout"
+              ? "正在退出微信登录…"
+              : fields.logout
+                ? "正在退出当前账号并切换…"
+                : "正在切换账号…";
       loadingId = toast(loadingMsg, "loading");
       accountList.inert = accountSummary.inert = addAccount.disabled = true;
     }
@@ -581,6 +649,7 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
           return;
         }
         toast(data.reason, "error");
+        if (action === "switch") needsListRefresh = true;
         if (action === "list" && login && !accountItems.length) toggleLogin({openOnly: true});
         return;
       }
@@ -600,13 +669,26 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
       accountItems = data.accounts;
       if (action === "add") {
         const created = accountItems.find(item => !previousIds.has(item.account_id));
-        if (created) selectedAccountId = created.account_id;
-        accountSplit.classList.add("open");
+        if (created) {
+          selectAccount(created);
+        } else {
+          accountSplit.classList.add("open");
+          renderAccountSplit();
+        }
+      } else {
+        renderAccountSplit();
       }
-      renderAccountSplit();
       hint.textContent = "每个账号绑定一个微信，点击左侧账号查看详情或切换。";
       if (action === "add") toast("微信账号已添加");
       else if (action === "remove") toast("微信账号已移除");
+      else if (action === "reconcile") toast("账号状态核查完成");
+      else if (action === "logout") {
+        if (data.remote_confirmed === false) {
+          toast("本地已退出，微信端未确认，请在手机上核查登录设备。", "error");
+        } else {
+          toast("微信已退出登录，本地资料已保留");
+        }
+      }
     } catch {
       if (current()) {
         toast(
@@ -615,11 +697,13 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
             : "操作未确认，请刷新并检查账号状态、管理员权限和 Native 连接。",
           "error",
         );
+        if (action === "switch") needsListRefresh = true;
         if (action === "list" && login && !accountItems.length) toggleLogin({openOnly: true});
       }
     } finally {
       if (loadingId) profileToast.hideLoading(loadingId);
       if (current()) managing = accountList.inert = accountSummary.inert = addAccount.disabled = false;
+      if (needsListRefresh && current()) void manage("list");
     }
   }
 
@@ -639,6 +723,15 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
             "btn btn-danger-outline")));
       return;
     }
+    if (action === "logout") {
+      dialog("退出微信登录？",
+        element("p", `将退出账号「${targetName}」（${item.account_id}）的微信登录。`),
+        element("p", "退出后将停止该账号的登录状态，保留本地资料和聊天记录，可重新扫码登录。"),
+        actions(cancel,
+          button("确认退出", () => void manage("logout", {account_id: item.account_id, confirm: true}),
+            "btn btn-danger-outline")));
+      return;
+    }
     const currentName = loggedIn ? accountTitle(loggedIn) : "";
     const lead = currentName
       ? `当前已登录账号「${currentName}」，是否注销当前登录的账号并切换到「${targetName}」？`
@@ -652,7 +745,7 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
           () => void manage("switch", {
             account_id: item.account_id,
             confirm: true,
-            ...(currentName ? {logout: true} : {}),
+            ...(loggedIn ? {logout: true, source_account_id: loggedIn.account_id} : {}),
           }, {autoLogin: true}),
           "btn btn-primary")));
   }

@@ -83,6 +83,42 @@ class AccountPanel:
                 hidden.update(r["id"] for r in members[1:])
         return [r for r in robots if r.get("enable") or r["id"] not in hidden]
 
+    @staticmethod
+    def _try_canonical_url(bot):
+        if not isinstance(bot, dict):
+            return None
+        try:
+            probe_cfg = NativeConfig.from_dict(
+                {
+                    "server_url": bot.get("server_url", ""),
+                    "account_id": "probe",
+                    "token": "probe",
+                }
+            )
+            return canonical_api_url(probe_cfg)
+        except (TypeError, ValueError):
+            return None
+
+    def _shared_with_other(self, target):
+        target_cfg = NativeConfig.from_dict(target)
+        target_url = canonical_api_url(target_cfg)
+        target_id = identity_hash(target_cfg)
+        for other in saved_robots(self.context):
+            if other is target:
+                continue
+            try:
+                other_cfg = NativeConfig.from_dict(other)
+            except (TypeError, ValueError):
+                other_url = self._try_canonical_url(other)
+                if other_url is not None and other_url != target_url:
+                    continue
+                raise LoginError(
+                    "存在无效的机器人配置，无法确认账号共享关系，请先核对配置"
+                ) from None
+            if identity_hash(other_cfg) == target_id:
+                return True
+        return False
+
     async def handle(self, args):
         if not isinstance(args, dict) or not isinstance(args.get("bot_id"), str):
             raise LoginError("账号请求参数无效", 400)
@@ -91,7 +127,7 @@ class AccountPanel:
         fields = {"bot_id", "action"}
         if action == "add":
             fields |= {"label", "confirm"}
-        elif action == "remove":
+        elif action in ("remove", "reconcile", "logout"):
             fields |= {"account_id", "confirm"}
         elif action == "switch":
             fields |= {"account_id", "confirm"}
@@ -99,11 +135,21 @@ class AccountPanel:
                 logout = args["logout"]
                 if type(logout) is not bool:
                     raise LoginError("账号请求参数无效", 400)
+            if logout:
+                source = args.get("source_account_id")
+                if not isinstance(source, str) or not source.strip():
+                    raise LoginError("请确认要退出的源账号", 400)
+            elif "source_account_id" in args:
+                raise LoginError("账号请求参数无效", 400)
         elif action != "list":
             raise LoginError("不支持的账号操作", 400)
-        extra = {"logout"} if action == "switch" else set()
+        extra = {"logout", "source_account_id"} if action == "switch" else set()
         if (set(args) - extra) != fields or (action != "list" and args["confirm"] is not True):
             raise LoginError("请确认账号操作", 400)
+        if action in ("reconcile", "logout") and (
+            not isinstance(args.get("account_id"), str) or not args["account_id"].strip()
+        ):
+            raise LoginError("账号请求参数无效", 400)
         async with self.lock:
             robots = {b["id"]: b for b in saved_robots(self.context)}
             bot = robots.get(args["bot_id"])
@@ -144,39 +190,71 @@ class AccountPanel:
                     raise LoginError("机器人配置发生变化，请检查账号绑定")
                 other = NativeConfig.from_dict(robots[name])
                 if (
-                    other.api_url != cfg.api_url
+                    canonical_api_url(other) != canonical_api_url(cfg)
                     or other.account_id != item["account_id"]
                     or (name != bot["id"] and robots[name].get("enable"))
                 ):
                     raise LoginError("机器人配置发生变化，请检查账号绑定")
             active_bot_id = bot["id"]
+            extra_payload = {}
             if args["action"] == "add":
                 await self._add(bot, group_key, legacy_key, group, root, args["label"])
-            elif args["action"] == "switch":
+            elif args["action"] == "reconcile":
+                await self._reconcile(
+                    robots, bot, cfg, group_key, legacy_key, group, args["account_id"].strip()
+                )
+            elif args["action"] == "logout":
+                ready_names = [n for n, item in entries.items() if item["state"] == "ready"]
+                account_id = args["account_id"].strip()
                 name = next(
-                    (
-                        name
-                        for name, item in entries.items()
-                        if item["account_id"] == args["account_id"] and item["state"] == "ready"
-                    ),
+                    (n for n in ready_names if entries[n]["account_id"] == account_id),
+                    None,
+                )
+                if not name:
+                    raise LoginError("请选择要退出的账号")
+                target = robots[name]
+                if name == bot["id"]:
+                    logout_result = await self.sessions._logout_unlocked(target)
+                else:
+                    async with self.sessions._lock(target):
+                        logout_result = await self.sessions._logout_unlocked(
+                            target, allow_disabled=True
+                        )
+                extra_payload["remote_confirmed"] = logout_result["remote_confirmed"]
+            elif args["action"] == "switch":
+                ready_names = [n for n, item in entries.items() if item["state"] == "ready"]
+                name = next(
+                    (n for n in ready_names if entries[n]["account_id"] == args["account_id"]),
                     None,
                 )
                 if not name or name == bot["id"] or self.context.get_platform_inst(name):
                     raise LoginError("请选择未启用的账号")
                 target = robots[name]
-                if any(
-                    other is not target and other.get("account_id") == target["account_id"]
-                    for other in saved_robots(self.context)
-                ):
+                if self._shared_with_other(target):
                     raise LoginError("该账号仍被其他机器人引用，请先核对配置")
-                other_bots = [
-                    robots[n]
-                    for n, item in entries.items()
-                    if item["state"] == "ready" and n not in (bot["id"], name)
-                ]
-                logout_result = await self._switch(
-                    bot, target, logout=logout, other_bots=other_bots
+                logged_in, reconciled_logouts = await self._check_logged_in_slots(
+                    robots, ready_names
                 )
+                source_bot = None
+                reconciled_result = None
+                if not logged_in:
+                    if logout:
+                        source_id = args.get("source_account_id", "").strip()
+                        outcome = reconciled_logouts.get(source_id)
+                        if outcome and outcome[0] == "succeeded":
+                            reconciled_result = {"remote_confirmed": outcome[1]}
+                        else:
+                            raise LoginError("账号登录状态已变化，请刷新列表后重试")
+                elif len(logged_in) == 1:
+                    only_name, only_account_id = logged_in[0]
+                    if not logout or args.get("source_account_id", "").strip() != only_account_id:
+                        raise LoginError("已登录账号与确认内容不一致，请刷新列表后重新确认")
+                    source_bot = robots[only_name]
+                else:
+                    raise LoginError("检测到多个账号处于登录状态，请刷新列表并先逐一退出后再切换")
+                logout_result = await self._switch(bot, target, source_bot=source_bot)
+                if logout_result is None:
+                    logout_result = reconciled_result
                 result = {"bot_id": name}
                 if logout_result is not None:
                     result["remote_confirmed"] = logout_result["remote_confirmed"]
@@ -192,13 +270,19 @@ class AccountPanel:
                 if not name:
                     raise LoginError("请选择要移除的账号")
                 target = robots[name]
-                if any(
-                    other is not target and other.get("account_id") == target["account_id"]
-                    for other in saved_robots(self.context)
-                ):
+                if self._shared_with_other(target):
                     raise LoginError("该账号仍被其他机器人引用，请先核对配置")
                 if name == bot["id"]:
-                    fallback_name = next(n for n in ready_names if n != name)
+                    fallback_name = next(
+                        (
+                            n
+                            for n in ready_names
+                            if n != name and not self._shared_with_other(robots[n])
+                        ),
+                        None,
+                    )
+                    if fallback_name is None:
+                        raise LoginError("没有可切换的独立备用账号，请先核对共享配置")
                     await self._switch(bot, robots[fallback_name])
                     active_bot_id = fallback_name
                 elif self.context.get_platform_inst(name):
@@ -217,18 +301,36 @@ class AccountPanel:
                     raise
             robots = {b["id"]: b for b in saved_robots(self.context)}
             ready = [(name, item) for name, item in entries.items() if item["state"] == "ready"]
+            await asyncio.gather(*(self._try_reconcile_logout(robots[name]) for name, _ in ready))
             profiles = await asyncio.gather(*(self._profile(robots[name]) for name, _ in ready))
+            pending = [
+                {
+                    "account_id": item["account_id"],
+                    "label": item["label"],
+                    "current": False,
+                    "removable": False,
+                    "state": item["state"],
+                }
+                for _, item in entries.items()
+                if item["state"] in ("creating", "created", "removing")
+            ]
             payload = {
                 "accounts": [
-                    {
-                        "account_id": item["account_id"],
-                        "label": item["label"],
-                        "current": name == active_bot_id,
-                        "removable": len(ready) > 1 and profile.get("authenticated") is not True,
-                        **profile,
-                    }
-                    for (name, item), profile in zip(ready, profiles, strict=True)
-                ]
+                    *[
+                        {
+                            "account_id": item["account_id"],
+                            "label": item["label"],
+                            "current": name == active_bot_id,
+                            "state": "ready",
+                            "removable": len(ready) > 1
+                            and profile.get("authenticated") is not True,
+                            **profile,
+                        }
+                        for (name, item), profile in zip(ready, profiles, strict=True)
+                    ],
+                    *pending,
+                ],
+                **extra_payload,
             }
             if args["action"] == "remove":
                 payload["bot_id"] = active_bot_id
@@ -272,10 +374,52 @@ class AccountPanel:
             pass  # A missing profile or avatar must not block account management.
         return summary
 
-    async def _offline(self, bot, client, *, cancel_qr=False):
+    async def _reconcile_slot_logout(self, bot, client):
         _, key, identity = self.sessions._config_key(bot)
         record = await self.sessions._read(key, identity)
         if record and record.get("logout_pending"):
+            return await self.sessions._reconcile_logout(client, key, record)
+        return record, None
+
+    async def _try_reconcile_logout(self, bot):
+        try:
+            cfg, key, identity = self.sessions._config_key(bot)
+            record = await self.sessions._read(key, identity)
+            if not record or not record.get("logout_pending") or not record.get("logout_id"):
+                return
+            async with await self.sessions._client(cfg) as client:
+                await self.sessions._reconcile_logout(client, key, record)
+        except (LoginError, NativeAPIError, ValueError, TimeoutError):
+            pass  # Passive list refresh must remain resilient to transient failures.
+
+    async def _check_logged_in_slots(self, robots, ready_names):
+        logged_in = []
+        reconciled = {}
+        for name in ready_names:
+            slot = robots[name]
+            cfg = NativeConfig.from_dict(slot)
+            async with await self.sessions._client(cfg) as client:
+                record, outcome = await self._reconcile_slot_logout(slot, client)
+                if isinstance(outcome, tuple):
+                    reconciled[cfg.account_id] = outcome
+                account = await client.account()
+                if (
+                    account.get("id") != cfg.account_id
+                    or type(account.get("authenticated")) is not bool
+                ):
+                    raise LoginError("无法确认各账号登录状态，请刷新核对")
+                if account["authenticated"] is True or (
+                    record and record.get("logout_pending")
+                ):
+                    logged_in.append((name, cfg.account_id))
+        return logged_in, reconciled
+
+    async def _offline(self, bot, client, *, cancel_qr=False):
+        cfg, key, identity = self.sessions._config_key(bot)
+        record, outcome = await self._reconcile_slot_logout(bot, client)
+        if record and record.get("logout_pending"):
+            if outcome == "pending":
+                raise LoginError("退出处理中，请稍后刷新")
             raise LoginError("退出尚未确认，请先核查登录状态")
         if record and record["state"] not in TERMINAL_STATES:
             if not record.get("operation_id"):
@@ -292,15 +436,15 @@ class AccountPanel:
             if record["state"] not in TERMINAL_STATES:
                 raise LoginError("登录任务进行中，请等待二维码失效后再试")
         account = await client.account()
-        if account.get("id") != bot["account_id"] or account.get("authenticated") is not False:
+        if account.get("id") != cfg.account_id or account.get("authenticated") is not False:
             raise LoginError("请先退出微信登录")
 
     async def _maybe_logout(self, bot, *, locked=False, allow_disabled=False):
         cfg, key, identity = self.sessions._config_key(bot)
         async with await self.sessions._client(cfg) as client:
-            record = await self.sessions._read(key, identity)
+            record, _ = await self._reconcile_slot_logout(bot, client)
             account = await client.account()
-            if account.get("id") != bot["account_id"]:
+            if account.get("id") != cfg.account_id:
                 raise LoginError("Account ID 与 Native 返回的账号不一致")
             needs_logout = account.get("authenticated") is True or bool(
                 record and record.get("logout_pending")
@@ -312,7 +456,7 @@ class AccountPanel:
         async with self.sessions._lock(bot):
             return await self.sessions._logout_unlocked(bot, allow_disabled=allow_disabled)
 
-    async def _switch(self, current, target, *, logout=False, other_bots=()):
+    async def _switch(self, current, target, *, source_bot=None):
         cfg = NativeConfig.from_dict(target)
         async with await self.sessions._client(cfg) as client:
             await self._offline(target, client)
@@ -321,20 +465,12 @@ class AccountPanel:
             if (await reader.account()).get("id") != cfg.account_id:
                 raise LoginError("普通 Token 无法访问目标账号")
         logout_result = None
-        if logout:
-            logout_result = await self._maybe_logout(current, locked=True)
-            for other in other_bots:
-                extra = await self._maybe_logout(other, locked=False, allow_disabled=True)
-                if extra is None:
-                    continue
-                if logout_result is None:
-                    logout_result = extra
-                else:
-                    logout_result = {
-                        "remote_confirmed": (
-                            logout_result["remote_confirmed"] and extra["remote_confirmed"]
-                        )
-                    }
+        if source_bot is not None:
+            logout_result = await self._maybe_logout(
+                source_bot,
+                locked=(source_bot is current),
+                allow_disabled=(source_bot is not current),
+            )
         async with await self.sessions._client(NativeConfig.from_dict(current)) as client:
             await self._offline(current, client, cancel_qr=True)
         config = self.context.get_config()
@@ -357,6 +493,62 @@ class AccountPanel:
             raise LoginError("切换失败，已恢复原机器人配置", 503) from None
         return logout_result
 
+    @staticmethod
+    def _build_child_config(bot, name, account):
+        child = deepcopy(DEFAULT_CONFIG)
+        for field in ("server_url", "token_file", "admin_token_file", "profile_management_mode"):
+            if field not in bot:
+                continue
+            child[field] = bot.get(field, "")
+        if not child["token_file"]:
+            raise LoginError("多账号需配置独立的 Token 文件")
+        child.update(
+            id=name,
+            account_id=account,
+            enable=False,
+            enable_private_reply=False,
+            group_reply_mode="disabled",
+        )
+        return child
+
+    async def _save_child_config(self, group_key, legacy_key, group, item, child):
+        config = self.context.get_config()
+        config["platform"].append(child)
+        try:
+            config.save_config()
+        except Exception:
+            config["platform"].remove(child)
+            raise LoginError("账号已创建，保存失败。请使用相同备注重新添加", 503) from None
+        item["state"] = "ready"
+        await self._save_group(group_key, legacy_key, group)
+
+    async def _finalize_local_remove(self, group_key, legacy_key, group, name, target):
+        config = self.context.get_config()
+        platforms = config["platform"]
+        entry = target
+        index = None
+        if entry is not None:
+            for idx, item in enumerate(platforms):
+                if item is entry:
+                    index = idx
+                    break
+        if index is None:
+            for idx, item in enumerate(platforms):
+                if isinstance(item, dict) and item.get("id") == name:
+                    index = idx
+                    entry = item
+                    break
+        if index is not None:
+            platforms.pop(index)
+            try:
+                config.save_config()
+            except Exception:
+                platforms.insert(index, entry)
+                raise LoginError("Native 账号已移除，但本地配置保存失败，请核查重试", 503) from None
+        if name in group["entries"]:
+            del group["entries"][name]
+            await self._save_group(group_key, legacy_key, group)
+
     async def _remove(self, group_key, legacy_key, group, target):
         name = target["id"]
         async with await self.sessions._client(NativeConfig.from_dict(target)) as client:
@@ -370,11 +562,77 @@ class AccountPanel:
                     group["entries"][name]["state"] = "ready"
                     await self._save_group(group_key, legacy_key, group)
                 raise
-        config = self.context.get_config()
-        config["platform"].remove(target)
-        config.save_config()
-        del group["entries"][name]
-        await self._save_group(group_key, legacy_key, group)
+        await self._finalize_local_remove(group_key, legacy_key, group, name, target)
+
+    async def _reconcile(self, robots, bot, cfg, group_key, legacy_key, group, account_id):
+        entries = group["entries"]
+        match = next(
+            (
+                (n, item)
+                for n, item in entries.items()
+                if item["account_id"] == account_id
+                and item["state"] in ("creating", "created", "removing")
+            ),
+            None,
+        )
+        if match is None:
+            raise LoginError("未找到待核查的账号任务")
+        name, item = match
+        if name in robots:
+            target_cfg = NativeConfig.from_dict(robots[name])
+            if (
+                canonical_api_url(target_cfg) != canonical_api_url(cfg)
+                or target_cfg.account_id != account_id
+            ):
+                raise LoginError("机器人配置与待核查任务不一致")
+            child = None
+        else:
+            child = self._build_child_config(bot, name, account_id)
+            target_cfg = NativeConfig.from_dict(child)
+        exists = None
+        async with await self.sessions._client(target_cfg) as client:
+            try:
+                account = await client.account()
+            except NativeAPIError as exc:
+                if exc.status == 404:
+                    exists = False
+                elif exc.status in (401, 403):
+                    raise LoginError("请配置可管理全部账号的独立 Admin Token", 403) from None
+                else:
+                    raise LoginError("Native 状态暂无法确认，已保留待核查记录", 502) from None
+            else:
+                if account.get("id") != account_id:
+                    raise LoginError("Native 返回的账号身份不一致，已保留待核查记录", 502)
+                exists = True
+        if exists:
+            if item["state"] in ("creating", "created"):
+                if name in robots:
+                    if robots[name].get("enable"):
+                        raise LoginError("机器人已启用，请先核对配置")
+                    item["state"] = "ready"
+                    await self._save_group(group_key, legacy_key, group)
+                else:
+                    item["state"] = "created"
+                    await self._save_group(group_key, legacy_key, group)
+                    await self._save_child_config(group_key, legacy_key, group, item, child)
+            else:
+                if name not in robots:
+                    raise LoginError("本地机器人配置缺失，请先核对配置")
+                item["state"] = "ready"
+                await self._save_group(group_key, legacy_key, group)
+        else:
+            if item["state"] in ("creating", "created"):
+                if name in robots:
+                    await self._finalize_local_remove(
+                        group_key, legacy_key, group, name, robots[name]
+                    )
+                else:
+                    del entries[name]
+                    await self._save_group(group_key, legacy_key, group)
+            else:
+                await self._finalize_local_remove(
+                    group_key, legacy_key, group, name, robots.get(name)
+                )
 
     async def _add(self, bot, group_key, legacy_key, group, root, label):
         if (
@@ -398,20 +656,7 @@ class AccountPanel:
             prior["state"] = "ready"
             await self._save_group(group_key, legacy_key, group)
             return
-        child = deepcopy(DEFAULT_CONFIG)
-        for field in ("server_url", "token_file", "admin_token_file", "profile_management_mode"):
-            if field not in bot:
-                continue
-            child[field] = bot.get(field, "")
-        if not child["token_file"]:
-            raise LoginError("多账号需配置独立的 Token 文件")
-        child.update(
-            id=name,
-            account_id=account,
-            enable=False,
-            enable_private_reply=False,
-            group_reply_mode="disabled",
-        )
+        child = self._build_child_config(bot, name, account)
         item = prior or {"account_id": account, "label": label, "state": "creating"}
         if not prior:
             entries[name] = item
@@ -426,11 +671,4 @@ class AccountPanel:
                     raise
             item["state"] = "created"
             await self._save_group(group_key, legacy_key, group)
-        config["platform"].append(child)
-        try:
-            config.save_config()
-        except Exception:
-            config["platform"].remove(child)
-            raise LoginError("账号已创建，保存失败。请使用相同备注重新添加", 503) from None
-        item["state"] = "ready"
-        await self._save_group(group_key, legacy_key, group)
+        await self._save_child_config(group_key, legacy_key, group, item, child)

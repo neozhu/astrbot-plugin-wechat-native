@@ -2575,6 +2575,7 @@ def test_manage_accounts_add_reopen_switch_qr_and_remove(page):
         "account_id": "a",
         "confirm": True,
         "logout": True,
+        "source_account_id": "wx_new",
     }
     assert page.evaluate("calls.filter(c=>c[0].endsWith('/start')).at(-1)[1].bot_id") == "native-1"
 
@@ -2599,3 +2600,132 @@ def test_manage_accounts_add_reopen_switch_qr_and_remove(page):
     expect(rows).to_contain_text(label)
     expect(detail.get_by_text("移除", exact=True)).to_have_count(0)
     assert page.evaluate("calls.filter(c=>c[1]?.action==='remove').length") == 2
+
+
+def test_adding_account_hides_qr_and_blocks_late_qr_response(page):
+    open_view(page, [{"id": "native-1"}])
+    page.set_viewport_size({"width": 1280, "height": 720})
+    page.evaluate("""() => {
+        const post = window.AstrBotPluginView.apiPost;
+        const accounts = [
+            {account_id:'a', nickname:'A1', label:'', bound:true, current:true,
+             state:'ready', authenticated:false, online:false, removable:false}
+        ];
+        window.AstrBotPluginView.apiPost = async (endpoint, p) => {
+            if (endpoint !== 'connection/login/accounts') return post(endpoint, p);
+            window.calls.push([endpoint, p]);
+            if (p.action === 'add') {
+                accounts.push({
+                    account_id:'wx_b', label:p.label, bound:false, current:false,
+                    state:'ready', authenticated:false, online:false, removable:true
+                });
+            }
+            return {accounts: accounts.map(a => ({...a}))};
+        };
+    }""")
+    start_check(page)
+    complete(page, offline_result())
+    page.locator('#account-detail [aria-controls="login-panel"]').click(timeout=3000)
+    expect(page.locator("#login-qr")).to_be_visible()
+    assert page.locator("#login-qr").get_attribute("src").startswith("data:image/png;base64,")
+
+    # Start a second deferred QR generation before adding account B.
+    page.evaluate("""() => {
+        window.deferQr = true;
+        window.loginStatusResult = {state:'awaiting_scan', qr_available:true, qr_generation:2};
+    }""")
+    page.wait_for_function("window.pendingQrs.length === 1", timeout=4000)
+
+    page.locator("#add-account").click()
+    page.locator("#account-label").fill("账号B")
+    page.locator("#account-label").press("Enter")
+    rows = page.locator("#account-list .account-row")
+    expect(rows.nth(1)).to_have_attribute("aria-current", "true")
+    expect(page.locator("#login-panel")).to_be_hidden()
+    assert not page.locator("#login-qr").get_attribute("src")
+
+    # Resolve the delayed QR for account A; it must not reappear under account B.
+    page.evaluate("window.pendingQrs[0]({image:'data:image/png;base64,OLDQR', generation:2})")
+    page.wait_for_timeout(150)
+    expect(page.locator("#login-panel")).to_be_hidden()
+    assert not page.locator("#login-qr").get_attribute("src")
+
+
+def test_pending_reconcile_and_multiple_logged_in_accounts_ui(page):
+    open_view(page, [{"id": "native-1"}])
+    page.set_viewport_size({"width": 1280, "height": 720})
+    page.evaluate("""() => {
+        const post = window.AstrBotPluginView.apiPost;
+        let accounts = [
+            {account_id:'a', nickname:'A1', label:'', bound:true, current:true,
+             state:'ready', authenticated:true, online:true, removable:false},
+            {account_id:'wx_b', nickname:'B2', label:'客服B', bound:true, current:false,
+             state:'ready', authenticated:true, online:false, removable:false},
+            {account_id:'wx_c', label:'待核查C', bound:false, current:false,
+             state:'removing', authenticated:false, online:false, removable:false},
+            {account_id:'wx_d', label:'离线D', bound:false, current:false,
+             state:'ready', authenticated:false, online:false, removable:true}
+        ];
+        window.AstrBotPluginView.apiPost = async (endpoint, p) => {
+            if (endpoint !== 'connection/login/accounts') return post(endpoint, p);
+            window.calls.push([endpoint, p]);
+            if (p.action === 'reconcile') {
+                accounts = accounts.map(a =>
+                    a.account_id === p.account_id ? {...a, state:'ready', removable:true} : a
+                );
+            }
+            if (p.action === 'logout') {
+                accounts = accounts.map(a =>
+                    a.account_id === p.account_id
+                        ? {...a, authenticated:false, online:false, removable:true}
+                        : a
+                );
+                return {remote_confirmed:true, accounts: accounts.map(a => ({...a}))};
+            }
+            return {accounts: accounts.map(a => ({...a}))};
+        };
+    }""")
+    start_check(page)
+    complete(
+        page,
+        {
+            "state": "connected",
+            "wechat_online": True,
+            "health": "online",
+            "auth_state": "authenticated",
+        },
+    )
+    page.locator("#account-tab").click()
+    rows = page.locator("#account-list .account-row")
+    detail = page.locator("#account-detail")
+    toast = page.locator("#panel-toast")
+
+    # Multiple logged-in accounts: offline D warns instead of offering single-source switch.
+    rows.nth(3).click()
+    expect(detail).to_contain_text("检测到多个账号处于登录状态")
+    expect(detail.get_by_text("切换", exact=True)).to_have_count(0)
+
+    # Non-current authenticated B offers explicit logout button.
+    rows.nth(1).click()
+    detail.get_by_role("button", name="退出登录", exact=True).click()
+    page.locator("#profile-dialog").get_by_text("确认退出", exact=True).click()
+    expect(toast).to_contain_text("微信已退出登录")
+    assert page.evaluate("calls.filter(c=>c[1]?.action==='logout').at(-1)[1]") == {
+        "bot_id": "native-1",
+        "action": "logout",
+        "account_id": "wx_b",
+        "confirm": True,
+    }
+
+    # Pending removing account C shows 待核查 and 核查状态, calls reconcile on click.
+    rows.nth(2).click()
+    expect(detail).to_contain_text("待核查")
+    expect(detail.get_by_text("移除", exact=True)).to_have_count(0)
+    detail.get_by_text("核查状态", exact=True).click()
+    expect(toast).to_contain_text("账号状态核查完成")
+    assert page.evaluate("calls.filter(c=>c[1]?.action==='reconcile').at(-1)[1]") == {
+        "bot_id": "native-1",
+        "action": "reconcile",
+        "account_id": "wx_c",
+        "confirm": True,
+    }

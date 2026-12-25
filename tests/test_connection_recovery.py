@@ -764,6 +764,8 @@ async def account_panel(serve, tmp_path):
 
     state = {"a": False}
     calls = []
+    logout_posts = []
+    status_overrides = {}
 
     async def handler(req):
         if req.path == "/v1/accounts/a/profile":
@@ -782,15 +784,19 @@ async def account_panel(serve, tmp_path):
         if req.path == "/v1/accounts/a/profile/avatar":
             return web.Response(body=png(), content_type="image/png")
         if "/account-operations/" in req.path or "/operations/" in req.path:
-            if req.path.endswith("/logout-1"):
-                logout_state = state.get("logout_state", "succeeded")
+            if "/logout-" in req.path:
+                account = req.path.split("/")[3]
+                op_id = req.path.split("/")[-1]
+                logout_state = state.get(
+                    f"logout_state:{account}", state.get("logout_state", "succeeded")
+                )
                 remote = state.get("remote_outcome", "confirmed")
                 if logout_state == "succeeded":
-                    state["a"] = False
+                    state[account] = False
                 return web.json_response(
                     {
-                        "id": "logout-1",
-                        "accountId": "a",
+                        "id": op_id,
+                        "accountId": account,
                         "kind": "logout",
                         "state": logout_state,
                         "result": {
@@ -805,19 +811,25 @@ async def account_panel(serve, tmp_path):
             state_name = "cancelled" if "cancel" in calls else "awaiting_scan"
             return web.json_response(operation(state_name))
         if req.path == "/v1/status":
-            return web.json_response({"serverId": "dev", "state": "ready"})
-        if req.path == "/v1/accounts/a/logout" and req.method == "POST":
+            return web.json_response(
+                {"serverId": state.get("server_id", "dev"), "state": "ready"}
+            )
+        if req.path.endswith("/logout") and req.method == "POST":
+            account = req.path.split("/")[3]
             assert req.headers["Authorization"] == "Bearer synthetic-admin-token"
             assert req.headers.get("Idempotency-Key")
             calls.append("logout")
-            logout_state = state.get("logout_state", "succeeded")
+            logout_posts.append(account)
+            logout_state = state.get(
+                f"logout_state:{account}", state.get("logout_state", "succeeded")
+            )
             remote = state.get("remote_outcome", "confirmed")
             if logout_state == "succeeded":
-                state["a"] = False
+                state[account] = False
             return web.json_response(
                 {
-                    "id": "logout-1",
-                    "accountId": "a",
+                    "id": f"logout-{account}",
+                    "accountId": account,
                     "kind": "logout",
                     "state": logout_state,
                     "result": {
@@ -834,12 +846,22 @@ async def account_panel(serve, tmp_path):
             account = (await req.json())["id"]
             assert account not in state
             state[account] = False
+            if state.get("create_hook"):
+                result = state["create_hook"](account)
+                if result is not None:
+                    return result
             return web.json_response({"id": account}, status=201)
         account = req.path.split("/")[-1]
         if req.method == "DELETE":
             assert await req.json() == {"confirmAccountId": account}
+            if state.get("delete_hook"):
+                result = state["delete_hook"](account)
+                if result is not None:
+                    return result
             del state[account]
             return web.json_response({"accountId": account, "removed": True, "filesRetained": True})
+        if account in status_overrides:
+            return web.Response(status=status_overrides[account])
         if account not in state:
             return web.Response(status=404)
         return web.json_response(
@@ -881,6 +903,8 @@ async def account_panel(serve, tmp_path):
             data={"bot_id": current, "action": action, **kwargs},
         )
 
+    context.logout_posts = logout_posts
+    context.status_overrides = status_overrides
     return call, context, state, calls, live
 
 
@@ -931,6 +955,8 @@ async def test_account_panel_switch_remove_and_rollback(serve, tmp_path):
     change = {"account_id": target, "confirm": True}
     assert (await call("switch", account_id="other", confirm=True))[0] == 409
     assert (await call("switch", logout="yes", **change))[0] == 400
+    assert (await call("switch", logout=True, **change))[0] == 400
+    assert (await call("switch", source_account_id="a", **change))[0] == 400
     state["a"] = True
     _, online_list = await call("list")
     assert online_list["accounts"][0]["authenticated"] is True
@@ -939,13 +965,14 @@ async def test_account_panel_switch_remove_and_rollback(serve, tmp_path):
     assert online_list["accounts"][1]["removable"] is True
     assert (await call("switch", **change))[0] == 409
     assert (await call("remove", account_id="a", confirm=True))[0] == 409
-    assert (await call("switch", account_id="other", confirm=True, logout=True))[0] == 409
+    assert (await call("switch", account_id="other", confirm=True, logout=True,
+                       source_account_id="a"))[0] == 409
     assert "logout" not in calls
     state["logout_state"] = "needs_review"
-    assert (await call("switch", logout=True, **change))[0] == 409
+    assert (await call("switch", logout=True, source_account_id="a", **change))[0] == 409
     assert root["enable"] and not child["enable"] and state["a"] is True
     state["logout_state"] = "succeeded"
-    status, logged_out_switch = await call("switch", logout=True, **change)
+    status, logged_out_switch = await call("switch", logout=True, source_account_id="a", **change)
     assert status == 200 and logged_out_switch == {"bot_id": child["id"], "remote_confirmed": True}
     assert state["a"] is False and not root["enable"] and child["enable"]
     assert (await call("switch", current=child["id"], account_id="a", confirm=True))[0] == 200
@@ -1044,53 +1071,207 @@ async def test_account_panel_recovers_created_slot_without_second_post(serve, tm
     assert calls == ["POST"] and len(ctx._config["platform"]) == 2
 
 
-async def test_account_panel_switch_combines_unconfirmed_other_bot_logout(serve, tmp_path):
-    call, ctx, state, _, _ = await account_panel(serve, tmp_path)
+async def test_account_panel_shared_check_normalizes_and_fails_closed(serve, tmp_path):
+    call, ctx, state, calls, live = await account_panel(serve, tmp_path)
     _, added = await call("add", label="客服1", confirm=True)
-    other_id = added["accounts"][1]["account_id"]
+    b_id = added["accounts"][1]["account_id"]
     _, added = await call("add", label="客服2", confirm=True)
-    target_id = added["accounts"][2]["account_id"]
+    c_id = added["accounts"][2]["account_id"]
+    root, b_bot, c_bot = ctx._config["platform"][:3]
+
+    # Same server + trailing space in account_id must block switch & remove.
+    dup = dict(b_bot, id="dup-space", enable=False, account_id=f"{b_id} ")
+    ctx._config["platform"].append(dup)
+    assert (await call("switch", account_id=b_id, confirm=True))[0] == 409
+    assert (await call("remove", account_id=b_id, confirm=True))[0] == 409
+    assert "DELETE" not in calls
+    # Removing current account skips shared B and falls back to unshared C.
+    status, removed = await call("remove", account_id="a", confirm=True)
+    assert status == 200 and removed["bot_id"] == c_bot["id"]
+    assert "a" not in state and list(live) == [c_bot["id"]]
+    # When all remaining fallbacks are shared, removing C returns 409.
+    dup_c = dict(c_bot, id="dup-c", enable=False, account_id=f" {c_id} ")
+    ctx._config["platform"].append(dup_c)
+    assert (await call("remove", current=c_bot["id"], account_id=c_id, confirm=True))[0] == 409
+    ctx._config["platform"].remove(dup_c)
+    ctx._config["platform"].remove(dup)
+
+    # Same account_id on a different server must NOT block switch/remove.
+    other_server = dict(b_bot, id="other-srv", server_url="http://other.invalid:8080", enable=False)
+    ctx._config["platform"].append(other_server)
+    assert (await call("switch", current=c_bot["id"], account_id=b_id, confirm=True))[0] == 200
+    assert (await call("switch", current=b_bot["id"], account_id=c_id, confirm=True))[0] == 200
+
+    # Unparseable config on an unknown/same server fails closed (409).
+    broken_unknown = {"id": "broken", "type": "wechat_native", "enable": False, "server_url": ""}
+    ctx._config["platform"].append(broken_unknown)
+    assert (await call("remove", current=c_bot["id"], account_id=b_id, confirm=True))[0] == 409
+    ctx._config["platform"].remove(broken_unknown)
+
+    # Unparseable config proven to point to a different server must NOT block.
+    broken_other = {
+        "id": "broken-other",
+        "type": "wechat_native",
+        "enable": False,
+        "server_url": "http://other.invalid:9090",
+        "account_id": "",
+    }
+    ctx._config["platform"].append(broken_other)
+    assert (await call("remove", current=c_bot["id"], account_id=b_id, confirm=True))[0] == 200
+    ctx._config["platform"].remove(other_server)
+    ctx._config["platform"].remove(broken_other)
+
+
+async def test_account_panel_single_source_logout_and_explicit_logout(serve, tmp_path):
+    call, ctx, state, _, _ = await account_panel(serve, tmp_path)
+    _, added = await call("add", label="客服B", confirm=True)
+    b_id = added["accounts"][1]["account_id"]
+    _, added = await call("add", label="客服C", confirm=True)
+    c_id = added["accounts"][2]["account_id"]
+
+    # Both A and B logged in -> switch A->C aborts with 409 and sends zero logout calls.
     state["a"] = True
-    other_bot = ctx._config["platform"][1]
-    _, other_key, other_identity = ctx.sessions._config_key(other_bot)
-    await ctx.sessions.kv.put_kv_data(
-        other_key,
-        {
-            "schema_version": 1,
-            "identity_hash": other_identity,
-            "created_at": "now",
-            "idempotency_key": "other-logout-key",
-            "operation_id": None,
-            "state": "needs_review",
-            "logout_pending": True,
-        },
-    )
+    state[b_id] = True
+    status, _ = await call("switch", account_id=c_id, confirm=True, logout=True,
+                           source_account_id="a")
+    assert status == 409 and ctx.logout_posts == []
 
-    async def fake_maybe_logout(bot, *, locked=False, allow_disabled=False):
-        if bot["account_id"] == "a":
-            state["a"] = False
-            return {"remote_confirmed": True}
-        if bot["account_id"] == other_id:
-            assert allow_disabled is True
-            return {"remote_confirmed": False}
-        return None
+    # Modal opened when only A logged in, then B logs in before submit -> still 409, zero logouts.
+    state[b_id] = False
+    state[b_id] = True
+    status, _ = await call("switch", account_id=c_id, confirm=True, logout=True,
+                           source_account_id="a")
+    assert status == 409 and ctx.logout_posts == []
 
-    panel = ctx.platform_manager  # keep fixture ref
-    assert panel is not None
-    # Patch AccountPanel._maybe_logout directly via instance creation.
-    view_mod = module("connection_view")
-    view = view_mod.ConnectionView(ctx, ctx.sessions)
-    view.account_panel._maybe_logout = fake_maybe_logout
-    result = await view.account_panel.handle(
-        {
-            "bot_id": "native-1",
-            "action": "switch",
-            "account_id": target_id,
-            "confirm": True,
-            "logout": True,
-        }
+    # Wrong source_account_id -> 409 and zero logouts.
+    state[b_id] = False
+    status, _ = await call("switch", account_id=c_id, confirm=True, logout=True,
+                           source_account_id=b_id)
+    assert status == 409 and ctx.logout_posts == []
+
+    # Explicit logout of non-current authenticated B logs out only B.
+    state[b_id] = True
+    status, result = await call("logout", account_id=b_id, confirm=True)
+    assert status == 200 and result["remote_confirmed"] is True
+    assert state[b_id] is False and state["a"] is True
+    assert ctx.logout_posts == [b_id]
+    ctx.logout_posts.clear()
+
+    # Now only A is logged in -> switch A->C logs out ONLY A (never B).
+    status, switched = await call("switch", account_id=c_id, confirm=True, logout=True,
+                                  source_account_id="a")
+    assert status == 200 and switched == {"bot_id": ctx._config["platform"][2]["id"],
+                                          "remote_confirmed": True}
+    assert ctx.logout_posts == ["a"] and state["a"] is False and state[b_id] is False
+
+
+async def test_logout_late_success_reconciles_without_second_post(serve, tmp_path):
+    call, ctx, state, _, _ = await account_panel(serve, tmp_path)
+    _, added = await call("add", label="客服B", confirm=True)
+    b_id = added["accounts"][1]["account_id"]
+    root, child = ctx._config["platform"]
+    state["a"] = True
+    state["logout_state:a"] = "queued"
+    with pytest.raises(module("login_session").LoginError, match="处理中"):
+        await ctx.sessions.logout(root)
+    assert ctx.logout_posts == ["a"]
+    # Native transitions to succeeded AFTER the first polling loop ended.
+    state["logout_state:a"] = "succeeded"
+    # Passive login status and list reconcile using original logout_id, no second POST.
+    assert (await ctx.sessions.status(root))["state"] == "needs_login"
+    assert (await ctx.sessions.start(root))["state"] == "needs_login"
+    assert ctx.logout_posts == ["a"]
+    # Both switch and remove succeed without resending logout.
+    assert (await call("switch", account_id=b_id, confirm=True))[0] == 200
+    assert (await call("remove", current=child["id"], account_id="a", confirm=True))[0] == 200
+    assert ctx.logout_posts == ["a"]
+
+
+async def test_logout_missing_id_stays_needs_review_and_reuses_key(serve, tmp_path):
+    bot, state = await login_server(serve, tmp_path, authenticated=True, lost=True)
+    manager = module("login_session").LoginSessionManager(state["kv"])
+    with pytest.raises(module("login_session").LoginError):
+        await manager.logout(bot)
+    assert len(state["posts"]) == 1
+    first_key = state["posts"][0]
+    state["authenticated"] = False
+    assert (await manager.status(bot))["state"] == "needs_review"
+    assert (await manager.start(bot))["state"] == "needs_review"
+    assert len(state["posts"]) == 1
+    state["authenticated"] = True
+    state["operation"] = operation("queued", kind="logout")
+    state["logout_receipt"] = operation(
+        "succeeded", kind="logout", result={"localCommitted": True, "remoteOutcome": "confirmed"}
     )
-    assert result == {"bot_id": ctx._config["platform"][2]["id"], "remote_confirmed": False}
+    assert await manager.logout(bot) == {"state": "logged_out", "remote_confirmed": True}
+    assert state["posts"] == [first_key, first_key]
+
+
+async def test_account_panel_reconcile_create_and_remove_interruptions(serve, tmp_path):
+    call, ctx, state, calls, _ = await account_panel(serve, tmp_path)
+
+    # 1. Create timeout where request never reached Native (404) -> reconcile cleans KV.
+    def drop_create(account):
+        del state[account]
+        return web.Response(status=502)
+
+    state["create_hook"] = drop_create
+    assert (await call("add", label="未送达", confirm=True))[0] == 502
+    state["create_hook"] = None
+    _, data = await call("list")
+    pending = [a for a in data["accounts"] if a["state"] == "creating"]
+    assert len(pending) == 1 and pending[0]["removable"] is False
+    lost_id = pending[0]["account_id"]
+    status, reconciled = await call("reconcile", account_id=lost_id, confirm=True)
+    assert status == 200 and [a["account_id"] for a in reconciled["accounts"]] == ["a"]
+
+    # 2. Create timeout where response was lost (account exists on Native) -> adopt original ID.
+    state["create_hook"] = lambda _account: web.Response(status=502)
+    assert (await call("add", label="响应丢失", confirm=True))[0] == 502
+    state["create_hook"] = None
+    _, data = await call("list")
+    pending = [a for a in data["accounts"] if a["state"] == "creating"]
+    assert len(pending) == 1
+    created_id = pending[0]["account_id"]
+    assert created_id in state and len(ctx._config["platform"]) == 1
+    status, reconciled = await call("reconcile", account_id=created_id, confirm=True)
+    assert status == 200 and len(ctx._config["platform"]) == 2
+    child = ctx._config["platform"][1]
+    assert child["account_id"] == created_id and child["enable"] is False
+    assert all(a["state"] == "ready" for a in reconciled["accounts"])
+
+    # 3. Remove timeout where Native still has account (200) -> restore ready for retry.
+    state["delete_hook"] = lambda _account: web.Response(status=502)
+    assert (await call("remove", account_id=created_id, confirm=True))[0] == 502
+    state["delete_hook"] = None
+    _, data = await call("list")
+    removing = [a for a in data["accounts"] if a["account_id"] == created_id][0]
+    assert removing["state"] == "removing" and removing["removable"] is False
+    # Reconcile with 403 preserves pending state.
+    ctx.status_overrides[created_id] = 403
+    assert (await call("reconcile", account_id=created_id, confirm=True))[0] == 403
+    del ctx.status_overrides[created_id]
+    # Reconcile with serverId mismatch preserves pending state.
+    state["server_id"] = "other-server"
+    assert (await call("reconcile", account_id=created_id, confirm=True))[0] == 409
+    state["server_id"] = "dev"
+    status, restored = await call("reconcile", account_id=created_id, confirm=True)
+    assert status == 200
+    assert all(a["state"] == "ready" for a in restored["accounts"])
+
+    # 4. Native delete succeeded (404), local save_config failed -> memory restored,
+    #    after simulated plugin restart reconcile completes local removal & KV cleanup.
+    ctx._config.save_config.side_effect = [OSError("disk full"), None]
+    assert (await call("remove", account_id=created_id, confirm=True))[0] == 503
+    assert created_id not in state
+    assert len(ctx._config["platform"]) == 2
+    restarted_view = module("connection_view").ConnectionView(ctx, ctx.sessions)
+    res = await restarted_view.account_panel.handle(
+        {"bot_id": "native-1", "action": "reconcile", "account_id": created_id, "confirm": True}
+    )
+    assert [a["account_id"] for a in res["accounts"]] == ["a"]
+    assert len(ctx._config["platform"]) == 1
+    assert "DELETE" in calls
 
 
 async def test_account_panel_remove_current_returns_fallback_bot_on_remove_error(serve, tmp_path):

@@ -32,6 +32,7 @@ const privacyButton = document.getElementById("toggle-privacy");
 const expandThreadsButton = document.getElementById("threads-expand");
 
 const loginEntries = new Map();
+let loginViewActive = true;
 let checking = false;
 let botsLoaded = false;
 let chartDays = [];
@@ -111,6 +112,12 @@ async function renderLogin(entry, result, botId, revision) {
   entry.error = false;
   entry.terminal = ["expired", "failed", "rejected", "cancelled", "needs_login", "needs_review"].includes(result.state);
   entry.verify = result.state === "succeeded";
+  if (!loginViewActive) {
+    clearQr();
+    loginPanel.hidden = true;
+    syncLoginButton();
+    return;
+  }
   loginPanel.hidden = false;
   syncLoginButton();
   loginRetry.hidden = !entry.terminal && !entry.verify && result.state !== "pending";
@@ -147,7 +154,7 @@ async function renderLogin(entry, result, botId, revision) {
   if (loginQr.dataset.generation === String(generation) && loginQr.hasAttribute("src")) return;
   clearQr();
   const qr = await bridge.apiGet("connection/login/qr", {bot_id: botId, generation});
-  if (!currentView(botId, revision) || document.hidden || !entry.allowed) return;
+  if (!currentView(botId, revision) || document.hidden || !entry.allowed || !loginViewActive) return;
   if (qr.generation !== generation || typeof qr.image !== "string"
       || !/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(qr.image) || qr.image.length > 1400000) {
     throw new Error("invalid QR image");
@@ -164,6 +171,11 @@ function loginFailure(entry, botId, revision) {
   entry.verify = false;
   clearQr();
   setLoginStep(1);
+  if (!loginViewActive) {
+    loginPanel.hidden = true;
+    syncLoginButton();
+    return;
+  }
   loginPanel.hidden = false;
   syncLoginButton();
   loginStatus.textContent = "登录请求失败，请检查管理员权限、Admin Token 与 Native 服务后重试。";
@@ -190,6 +202,7 @@ function toggleLogin({openOnly = false} = {}) {
     return;
   }
   if (!loginPanel.hidden) return;
+  loginViewActive = true;
   const existing = loginEntries.get(botId);
   if (existing?.allowed) {
     loginPanel.hidden = false;
@@ -212,9 +225,10 @@ function toggleLogin({openOnly = false} = {}) {
 }
 
 toggleLogin.syncSelection = isCurrentSelected => {
+  loginViewActive = Boolean(isCurrentSelected);
   const botId = select.value;
   const entry = loginEntries.get(botId);
-  if (!isCurrentSelected) {
+  if (!loginViewActive) {
     clearQr();
     loginPanel.hidden = true;
     syncLoginButton();
@@ -290,6 +304,7 @@ async function pollLogin() {
 async function onAccountSwitch(botId, {autoLogin = false, remoteConfirmed, removed = false, errorReason = ""} = {}) {
   loginEntries.delete(select.value);
   loginEntries.delete(botId);
+  loginViewActive = true;
   if (select.selectedOptions[0]) {
     select.selectedOptions[0].value = botId;
     select.selectedOptions[0].textContent = botId;
@@ -363,9 +378,9 @@ function updateLogin(result, botId, revision) {
   }
   clearQr();
   if (entry) entry.allowed = result.health === "offline" && entry.verify;
-  loginPanel.hidden = !entry?.allowed;
+  loginPanel.hidden = !entry?.allowed || !loginViewActive;
   syncLoginButton();
-  if (entry?.allowed) {
+  if (entry?.allowed && loginViewActive) {
     setLoginStep(3);
     loginStatus.textContent = "登录已完成，等待微信连接上线…";
     loginRetry.hidden = true;
@@ -1106,6 +1121,7 @@ button.addEventListener("click", () => checkConnection({manual: true}));
 select.addEventListener("change", () => {
   hideToast();
   profileView.reset();
+  loginViewActive = true;
   viewRevision++;
   clearQr();
   expandedSessionThreads.clear();
