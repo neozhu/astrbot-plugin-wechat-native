@@ -162,7 +162,7 @@ class GroupPanel:
             except ValueError:
                 pass
         try:
-            async with NativeClient(cfg.api_url, cfg.account_id, token) as client:
+            async with NativeClient.from_config(cfg, token) as client:
                 if action == "sync_status":
                     if bot["id"] in self._active_syncs:
                         return {"reason": "群状态同步正在进行中，请稍候。"}
@@ -385,7 +385,7 @@ class GroupPanel:
             raise LoginError("需要管理凭据并确认仍在群内", 403)
         if action == "friends":
             return await self.directory(client, group, username, args, scope)
-        async with NativeClient(cfg.api_url, cfg.account_id, admin) as writer:
+        async with NativeClient.from_config(cfg, admin) as writer:
             if action == "qr":
                 return image_result(await writer.group_qr(room))
             if args.get("revision") != revision:

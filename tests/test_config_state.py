@@ -40,6 +40,22 @@ def test_config_token_file_and_url(tmp_path):
     assert config_module.MAX_CONCURRENT_MEDIA_TASKS == 3
 
 
+def test_config_ca_cert(tmp_path):
+    config_module = module("config")
+    Config = config_module.NativeConfig
+    data = {"server_url": "https://native.example", "account_id": "a", "token": "fake"}
+    assert Config.from_dict(data).ca_cert == ""
+    assert config_module.DEFAULT_CONFIG["ca_cert"] == ""
+    assert config_module.CONFIG_METADATA["ca_cert"]["type"] == "text"
+    ca = tmp_path / "ca.pem"
+    ca.write_text("synthetic")
+    data["ca_cert"] = str(ca)
+    assert Config.from_dict(data).ca_cert == str(ca)
+    pem = "-----BEGIN CERTIFICATE-----\nsynthetic\n-----END CERTIFICATE-----"
+    data["ca_cert"] = pem
+    assert Config.from_dict(data).ca_cert == pem
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -62,6 +78,7 @@ def test_config_token_file_and_url(tmp_path):
         {"gif_sticker_compression": "smallest"},
         {"gif_sticker_compression": True},
         {"token": "bad\nheader"},
+        {"ca_cert": 1},
     ],
 )
 def test_invalid_config_rejected(change):

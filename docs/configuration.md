@@ -19,6 +19,9 @@
 | `account_id` | Native 的账号 `id`，从 `wx accounts list` 获取；不是微信号 | 替换为实际 ID |
 | `token_file` | Token 文件的**容器内路径**，优先于 `token` | `/run/secrets/wechat-api-token` |
 | `token` | 不用文件时先清空 `token_file`，再填写 Native API Token，会保存在 AstrBot 配置里 | 使用文件时留空 |
+| `ca_cert` | HTTP 忽略此项。HTTPS 留空使用系统默认 CA，填写后仅信任指定的 CA。可粘贴完整 PEM 证书（支持多张证书），或填写证书文件的**容器内路径**。仅影响 Native 连接（含管理操作、连接检测、面板登录），不影响公网媒体下载。更换证书后重启机器人 | 留空 |
+
+跨主机部署或从 HTTP 切换到 HTTPS 前，请先阅读[证书生成、挂载与切换注意事项](deployment.md#https-与私有-ca-部署)。
 
 Native Token 需要目标账号的 **read + send + media** 权限。同机 Docker 示例让两个容器读取同一份 Token 文件。
 模型 API Key 在 AstrBot 的模型设置中配置；更换 Token 文件后重启机器人。

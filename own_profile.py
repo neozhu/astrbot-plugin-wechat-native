@@ -127,7 +127,7 @@ class ProfilePanel:
                     pass
             if action not in ("read", "sync", "avatar", "cover") and not admin:
                 raise LoginError("需要可用的 Admin Token", 403)
-            async with NativeClient(cfg.api_url, cfg.account_id, token) as client:
+            async with NativeClient.from_config(cfg, token) as client:
                 async with self.locks.setdefault(bot["id"], asyncio.Lock()):
                     return await self.perform(client, cfg, admin, args)
         except NativeAPIError as error:
@@ -172,7 +172,7 @@ class ProfilePanel:
             return image_result(await client.profile_image(action))
         if not server or not profile["username"]:
             return {"reason": "无法确认服务或账号身份。"}
-        async with NativeClient(cfg.api_url, cfg.account_id, admin) as writer:
+        async with NativeClient.from_config(cfg, admin) as writer:
             if action == "qr-code":
                 return image_result(await writer.profile_image(action))
             operation = action

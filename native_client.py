@@ -10,6 +10,7 @@ import json
 import mmap
 import re
 import socket
+import ssl
 import wave
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
@@ -34,6 +35,7 @@ from .config import (
     VIDEO_SEND_TIMEOUT,
     VIDEO_TRANSFER_TIMEOUT,
     VOICE_SEND_TIMEOUT,
+    NativeConfig,
 )
 from .state import cursor_number
 
@@ -948,6 +950,32 @@ async def _download_public_media(url: str, *, max_bytes: int, total_seconds: flo
         await resolver.close()
 
 
+class NativeCAError(ValueError):
+    """Invalid Native HTTPS trust configuration."""
+
+
+def _native_ssl_context(value: str) -> ssl.SSLContext:
+    begin, end = "-----BEGIN CERTIFICATE-----", "-----END CERTIFICATE-----"
+    try:
+        if begin not in value:
+            return ssl.create_default_context(cafile=value)
+        # Single-line forms may collapse PEM line breaks into spaces.
+        blocks = []
+        while value:
+            body, marker, rest = value.partition(end)
+            if not marker or not body.startswith(begin):
+                raise ValueError
+            encoded = "".join(body[len(begin) :].split())
+            if not encoded:
+                raise ValueError
+            der = base64.b64decode(encoded, validate=True)
+            blocks.append(ssl.DER_cert_to_PEM_cert(der))
+            value = rest.strip()
+        return ssl.create_default_context(cadata="".join(blocks))
+    except (OSError, ValueError):
+        raise NativeCAError("ca_cert 无效，请检查 PEM 证书内容或证书文件路径及权限") from None
+
+
 class NativeClient:
     def __init__(
         self,
@@ -963,11 +991,13 @@ class NativeClient:
         voice_send_timeout: float = VOICE_SEND_TIMEOUT,
         video_send_timeout: float = VIDEO_SEND_TIMEOUT,
         video_max_mb: int = DEFAULT_VIDEO_MAX_MB,
+        ca_cert: str = "",
     ):
         self.api_url = api_url
         self.account_id = account_id
         self.prefix = f"/accounts/{quote(account_id, safe='')}"
         self._token = token
+        self.ca_cert = ca_cert.strip()
         self.request_timeout = request_timeout
         self.send_timeout, self.poll_interval = send_timeout, poll_interval
         self.media_timeout = media_timeout
@@ -978,6 +1008,11 @@ class NativeClient:
         self.native_version: tuple[int, int, int] | None = None
         self._session: aiohttp.ClientSession | None = None
 
+    @classmethod
+    def from_config(cls, cfg: NativeConfig, token: str, **kwargs):
+        """Single mapping from robot config to transport settings for all call sites."""
+        return cls(cfg.api_url, cfg.account_id, token, ca_cert=cfg.ca_cert, **kwargs)
+
     async def __aenter__(self):
         await self.open()
         return self
@@ -987,11 +1022,18 @@ class NativeClient:
 
     async def open(self):
         if self.closed:
+            connector = None
+            if self.ca_cert and urlsplit(self.api_url).scheme == "https":
+                context = await asyncio.to_thread(_native_ssl_context, self.ca_cert)
+                if not self.closed:
+                    return
+                connector = aiohttp.TCPConnector(ssl=context)
             self._session = aiohttp.ClientSession(
                 headers={"Authorization": f"Bearer {self._token}"},
                 timeout=aiohttp.ClientTimeout(total=self.request_timeout),
                 trust_env=False,  # Native commonly lives on a private Docker network.
                 cookie_jar=aiohttp.DummyCookieJar(),
+                connector=connector,
             )
 
     @property

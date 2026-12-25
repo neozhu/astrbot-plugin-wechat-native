@@ -161,9 +161,7 @@ class WeChatNativeAdapter(Platform):
         super().__init__(platform_config, event_queue)
         self.native_config = NativeConfig.from_dict(platform_config)
         cfg = self.native_config
-        self.client = NativeClient(
-            cfg.api_url, cfg.account_id, cfg.load_token(), video_max_mb=cfg.video_max_mb
-        )
+        self.client = NativeClient.from_config(cfg, cfg.load_token(), video_max_mb=cfg.video_max_mb)
         self.admin_client = None
         if cfg.admin_token_file and (
             cfg.enable_wechat_actions
@@ -177,7 +175,7 @@ class WeChatNativeAdapter(Platform):
                     raise
                 logger.warning("WeChat Native 管理 Token 不可用，管理操作暂不可用")
             else:
-                self.admin_client = NativeClient(cfg.api_url, cfg.account_id, admin_token)
+                self.admin_client = NativeClient.from_config(cfg, admin_token)
         # PlatformManager owns client_self_id (its instance/task UUID).
         self.profile_signal = 0
         self.bot_self_id = cfg.account_id
