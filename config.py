@@ -38,8 +38,6 @@ MEDIA_DOWNLOAD_TIMEOUT: int = 60
 # 每个机器人同时处理的媒体任务数上限。
 MAX_CONCURRENT_MEDIA_TASKS: int = 3
 
-# 图片消息未附提问时使用的默认提示词。
-DEFAULT_IMAGE_PROMPT: str = "请描述这张图片的内容。"
 # PDF 消息未附提问时使用的默认提示词。
 DEFAULT_PDF_PROMPT: str = "请阅读并总结这份 PDF 文件的主要内容。"
 
@@ -83,6 +81,7 @@ DEFAULT_CONFIG: dict[str, object] = {
     "account_id": "",
     "token": "",
     "token_file": "/run/secrets/wechat-api-token",
+    "ca_cert": "",
     "enable_private_reply": True,
     "enable_attachments": DEFAULT_ENABLE_ATTACHMENTS,
     "attachment_auto_describe": DEFAULT_ATTACHMENT_AUTO_DESCRIBE,
@@ -214,6 +213,16 @@ CONFIG_METADATA: dict[str, dict[str, object]] = {
         "hint": (
             "默认 /run/secrets/wechat-api-token，优先于 token；须为 AstrBot 容器内可读文件路径。"
             "不用文件时先清空此项，再填写 token；不要填写未挂载的宿主机路径。"
+        ),
+    },
+    "ca_cert": {
+        "type": "text",
+        "description": "私有 CA 证书（HTTPS）",
+        "hint": (
+            "Native 地址为 HTTPS 且证书由私有 CA 签发时填写；"
+            "可直接粘贴 PEM 格式证书内容（可含证书链，单行粘贴丢失换行也可识别），"
+            "或填写 AstrBot 容器内可读的证书文件路径，按是否含 BEGIN CERTIFICATE 标记自动识别。"
+            "HTTPS 留空使用系统默认 CA，HTTP 忽略此项。仅用于 Native 连接，不影响公网媒体下载。"
         ),
     },
     "enable_private_reply": {
@@ -400,6 +409,7 @@ class NativeConfig:
     account_id: str
     token: str = field(repr=False)
     token_file: str = field(repr=False)
+    ca_cert: str = field(default="", repr=False, kw_only=True)
     enable_private_reply: bool = True
     enable_attachments: bool = DEFAULT_ENABLE_ATTACHMENTS
     attachment_max_mb: int = DEFAULT_ATTACHMENT_MAX_MB
@@ -528,11 +538,14 @@ class NativeConfig:
             lists[key] = frozenset(value)
         if not isinstance(data.get("admin_token_file", ""), str):
             raise ValueError("admin_token_file 必须是文件路径字符串")
+        if not isinstance(data.get("ca_cert", ""), str):
+            raise ValueError("ca_cert 必须是 PEM 内容或文件路径字符串")
         return cls(
             api_url=url if parsed.path.endswith("/v1") else url + "/v1",
             account_id=account.strip(),
             token=data.get("token", ""),
             token_file=data.get("token_file", ""),
+            ca_cert=data.get("ca_cert", ""),
             enable_private_reply=data.get("enable_private_reply", True),
             receive_albums=data.get("receive_albums", True),
             send_albums=data.get("send_albums", True),

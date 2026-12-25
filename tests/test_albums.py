@@ -72,8 +72,9 @@ async def test_album_group_wake(serve, tmp_path, mode):
             await adapter.process_native_event(native_event(row, str(i)))
         if mode in ("all", "probability"):
             event = await asyncio.wait_for(queue.get(), 3)
-            assert any(isinstance(x, At) for x in event.get_messages()) == (mode == "all")
-            assert "2 张" in event.message_str
+            wake = [At] if mode == "all" else []
+            assert event.message_str == ""
+            assert [type(c) for c in event.get_messages()] == [*wake, Image, Image]
         assert queue.empty() and not sent and not adapter._pending_albums
     finally:
         await adapter.terminate()
@@ -162,6 +163,6 @@ async def test_private_text_ends_photo_wait_and_stays_separate(serve, tmp_path):
         await adapter.process_native_event(native_event(rows[1], "2"))
         await asyncio.wait_for(asyncio.gather(*adapter._media_tasks), 1.5)
         events = [queue.get_nowait(), queue.get_nowait()]
-        assert {e.message_str for e in events} == {"普通文本", "请描述这张图片的内容。"}
+        assert {e.message_str for e in events} == {"普通文本", ""}
     finally:
         await adapter.terminate()

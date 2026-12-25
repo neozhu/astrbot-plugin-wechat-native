@@ -55,6 +55,7 @@ WeChat Native 是 AstrBot 的个人微信适配器。它通过 agent-wechat-nati
 
 - [私聊和群聊工具推荐](docs/features.md#私聊和群聊工具推荐)按客服、个人助理、工作群、兴趣群和群管理等场景列出人格工具与机器人开关。
 - [Docker 部署](docs/deployment.md)提供 Compose 配置、扫码登录和管理 Token 签发步骤。
+- [HTTPS 与私有 CA 部署](docs/deployment.md#https-与私有-ca-部署)介绍证书签发、Nginx 反向代理、容器挂载和连接验证。
 - [机器人配置](docs/configuration.md)列出连接参数、回复策略、聊天工具和语音服务配置。
 - [功能使用指南](docs/features.md)提供功能说明、对话示例和权限要求。
 - [常见问题](docs/operations.md#常见问题)涵盖连接失败、消息未回复和发送状态待核对。[运维说明](docs/operations.md)

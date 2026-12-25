@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.27 — 2026-12-24
+
+- Stop asking the model to describe uncaptioned images, albums, and sticker previews. The adapter preserves user captions, mentions, and quotes so the model can respond in context. (#47)
+
 ## 0.4.26 — 2026-12-24
 
 - Enhance [Group Management](docs/features.md#面板群聊管理) post-leave cleanup: hydrate missing `isInGroup` and role/name metadata from cached `GET /groups/{id}` reads when Native `GET /groups` omits boolean membership (falling back to unknown on read errors), exclude left and deleted groups while keeping `加载更多` on empty filtered pages, and merge paginated, deduplicated, rate-limited `refresh_group()` status verification into the group list refresh button with Toast summaries and cancellation/abort on robot or account switches. Single-group sync now removes confirmed left or deleted groups from the list.

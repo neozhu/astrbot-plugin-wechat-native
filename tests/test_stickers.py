@@ -326,6 +326,7 @@ async def test_direct_group_sticker_delivers_previews(
         if delivered:
             event = adapter._event_queue.get_nowait()
             components = event.get_messages()
+            assert event.message_str == ""
             assert any(isinstance(part, Image) for part in components)
             assert not any(isinstance(part, Reply) for part in components)
             assert any(isinstance(part, At) for part in components) == (mode == "all")

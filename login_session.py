@@ -108,7 +108,7 @@ class LoginSessionManager:
             )
         except (TypeError, ValueError):
             raise LoginError("Admin Token 文件不可读或无效，请检查挂载与权限", 403) from None
-        return NativeClient(config.api_url, config.account_id, token, request_timeout=5)
+        return NativeClient.from_config(config, token, request_timeout=5)
 
     @staticmethod
     def _public(value):

@@ -1552,9 +1552,9 @@ async def test_cancelled_waiting_segment_cannot_be_cleared_by_inflight_success(
 
 
 @pytest.mark.parametrize(
-    "payload,body", [(VALID_JPEG, ""), (VALID_PNG, None), (VALID_JPEG, "看图")]
+    "payload,body", [(VALID_JPEG, ""), (VALID_PNG, None), (VALID_PNG, "  "), (VALID_JPEG, "看图")]
 )
-async def test_private_direct_image_delivers_astrbot_image_and_default_prompt(
+async def test_private_direct_image_delivers_astrbot_image_with_only_user_caption(
     serve, tmp_path, payload, body
 ):
     from astrbot.api.message_components import Image, Plain
@@ -1564,11 +1564,12 @@ async def test_private_direct_image_delivers_astrbot_image_and_default_prompt(
     try:
         await adapter.process_native_event(native_event(msg))
         event = await asyncio.wait_for(queue.get(), 4)
-        expected_text = "看图" if body == "看图" else "请描述这张图片的内容。"
+        expected_text = "看图" if body == "看图" else ""
         assert event.message_str == expected_text
         components = event.get_messages()
-        assert [type(c) for c in components] == [Plain, Image]
-        assert components[0].text == expected_text
+        assert [type(c) for c in components] == ([Plain, Image] if expected_text else [Image])
+        if expected_text:
+            assert components[0].text == expected_text
         await adapter.process_native_event(native_event(msg, "2"))
         assert queue.empty()
     finally:
@@ -1760,7 +1761,7 @@ async def test_slow_media_download_does_not_block_concurrent_text_messages(serve
         assert first_event.message_str == "普通文本"
         release.set()
         second_event = await asyncio.wait_for(queue.get(), 1)
-        assert second_event.message_str == "请描述这张图片的内容。"
+        assert second_event.message_str == ""
     finally:
         release.set()
         await adapter.terminate()
