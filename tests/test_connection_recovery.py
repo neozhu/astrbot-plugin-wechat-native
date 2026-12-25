@@ -753,7 +753,7 @@ async def test_native_manage_account_contract(serve):
         assert await client.remove_account() is None
 
 
-async def account_panel(serve, tmp_path):
+async def account_panel(serve, tmp_path, *, ca_cert=""):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, Mock
 
@@ -878,6 +878,7 @@ async def account_panel(serve, tmp_path):
     reader = tmp_path / "reader"
     reader.write_text("synthetic-read-token")
     bot = robot(await serve(handler), admin_token_file=str(admin), token_file=str(reader))
+    bot["ca_cert"] = ca_cert
     instance, context = plugin([bot])
     instance.login_sessions.kv = MemoryKV()
     context._config = Config(platform=[bot], dashboard={"username": "admin"})
@@ -1349,3 +1350,26 @@ async def test_current_identity_only_reads_enabled_slot(serve, tmp_path):
     assert status == 200
     assert [(a["account_id"], a["label"]) for a in result["accounts"]] == [("a", "客服甲")]
     assert (await call("current", username="viewer"))[0] == 403
+
+
+async def test_account_panel_private_ca_profile_add_and_switch(serve, tmp_path):
+    import ssl
+    from pathlib import Path
+
+    tls = Path(__file__).parent / "fixtures" / "tls"
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.load_cert_chain(tls / "server.crt", tls / "server.key")
+
+    async def https(handler):
+        return await serve(handler, ssl_context=server)
+
+    ca = str(tls / "ca.pem")
+    call, ctx, *_ = await account_panel(https, tmp_path, ca_cert=ca)
+    status, current = await call("current")
+    assert status == 200 and current["accounts"][0]["nickname"] == "A1"
+    status, added = await call("add", label="客服B", confirm=True)
+    assert status == 200
+    child = ctx._config["platform"][1]
+    assert child["ca_cert"] == ca
+    status, result = await call("switch", account_id=added["created_account_id"], confirm=True)
+    assert status == 200 and result["bot_id"] == child["id"]

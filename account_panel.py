@@ -386,7 +386,7 @@ class AccountPanel:
             token = await asyncio.to_thread(cfg.load_token)
             async with (
                 asyncio.timeout(3),
-                NativeClient(cfg.api_url, cfg.account_id, token) as reader,
+                NativeClient.from_config(cfg, token) as reader,
             ):
                 account = await reader.account()
                 if account.get("id") != cfg.account_id:
@@ -502,7 +502,7 @@ class AccountPanel:
         async with await self.sessions._client(cfg) as client:
             await self._offline(target, client)
         token = await asyncio.to_thread(cfg.load_token)
-        async with NativeClient(cfg.api_url, cfg.account_id, token, request_timeout=5) as reader:
+        async with NativeClient.from_config(cfg, token, request_timeout=5) as reader:
             if (await reader.account()).get("id") != cfg.account_id:
                 raise LoginError("普通 Token 无法访问目标账号")
         logout_result = None
@@ -539,7 +539,9 @@ class AccountPanel:
     @staticmethod
     def _build_child_config(bot, name, account):
         child = deepcopy(DEFAULT_CONFIG)
-        for field in ("server_url", "token_file", "admin_token_file", "profile_management_mode"):
+        for field in (
+            "server_url", "ca_cert", "token_file", "admin_token_file", "profile_management_mode"
+        ):
             if field not in bot:
                 continue
             child[field] = bot.get(field, "")
