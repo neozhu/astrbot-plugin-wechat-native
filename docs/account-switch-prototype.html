@@ -94,22 +94,38 @@ input{display:block;width:100%;margin-top:6px;padding:11px}
 .face img{position:absolute;inset:0}
 .editor{gap:12px;grid-template-columns:minmax(0,1fr)}
 .editor input,.editor select{width:100%;border-radius:9px;border:1px solid var(--line);font:inherit;color:inherit;background:white;padding:8px 11px;margin-top:4px}
-.editor small:empty{display:none}
-.editor .cover{border-radius:12px;height:100px}
-.picture .row{padding:0 8px;gap:2px}
-.picture .face{width:64px;margin:-22px auto 0 0;position:relative}
-.editor .link{padding:4px 7px}
+.editor label{display:grid;align-items:center;grid-template-columns:78px minmax(0,1fr);font-size:12px;font-weight:600}
+.editor input,.editor select{margin:0;font-size:14px;font-weight:400}
+.editor small{overflow-wrap:anywhere;font-size:12px}
 .editor button:disabled{cursor:not-allowed}
-.bio .primary{margin-top:15px}
+.banner{position:relative}
+.banner button{position:absolute;top:14px;right:16px;color:white;background:#0d203982;border-color:#ffffff66}
 .bio .name{flex:1}
-.bio .name small{overflow-wrap:anywhere}
+.bio .portrait{margin-top:-36px;position:relative;border:none;padding:0;border-radius:50%}
+.bio .portrait .face{margin:0;border-radius:50%;width:102px}
+.bio .name .status{margin:0}
+.bio .name .row{flex-wrap:wrap}
+.editor label input{min-width:0}
+.bio .actions{margin-top:18px}
+.profile-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.profile-grid section{padding:12px 18px}
+.profile-grid h2{font-size:15px;margin-bottom:6px}
+.profile-grid .field{border-top:1px solid var(--line);grid-template-columns:68px minmax(0,1fr) auto;font-size:13px}
+.icon{font-size:18px;min-height:30px}
+.picture{display:grid;justify-items:center;gap:12px}
+.picture .cover{width:100%}
+.picture .face.big{width:150px;border-radius:50%}
+@media(max-width:960px){
+ .profile-grid{grid-template-columns:minmax(0,1fr)}
+ .bio{flex-wrap:wrap}
+ .bio .actions{width:100%;margin-top:0}
+ .bio .portrait .face{width:80px}
+}
 #reset{margin-left:auto;font-weight:400;font-size:12px;border:0}
 @media(max-width:550px){
  .bio{flex-wrap:wrap}
- .bio .primary{width:100%;margin-top:0}
  .bio .status{display:none}
- .picture .row{padding:0}
- .picture .face{width:50px}
+ .bio .portrait{margin-top:-18px}
  nav{gap:14px!important}
 }
 #toast{position:fixed;bottom:86px;left:50%;transform:translateX(-50%);padding:10px 18px;background:#18324a;color:white;border-radius:10px;max-width:90%;overflow-wrap:anywhere;z-index:5}
@@ -245,72 +261,76 @@ function coverFor(a) {
   cover.style.filter = ['none','hue-rotate(305deg)','hue-rotate(145deg)'][(a.id-1)%3]
   return cover
 }
+function editImage(a,key) {
+  const title = key==='avatar'?'头像':'封面'
+  const preview = el('div','picture')
+  const file = el('input')
+  file.type='file'
+  file.hidden=true
+  file.accept='image/jpeg,image/png,image/webp'
+  const error = el('small','danger')
+  const draft = {...a}
+  const draw = () => preview.replaceChildren(key==='avatar'?face(draft,'big'):coverFor(draft))
+  draw()
+  const group = controls('确认更换',()=>{
+    a[key]=draft[key]
+    modal.close()
+    toast(title+'已更新')
+  })
+  const save = group.lastChild
+  save.disabled=true
+  const choose = btn('选择图片',()=>file.click(),'link')
+  file.onchange=async()=>{
+    const image=file.files[0]
+    if (!image) return
+    choose.disabled=save.disabled=true
+    error.textContent=''
+    const src=URL.createObjectURL(image)
+    try {
+      const photo=localImage(src)
+      await photo.decode()
+      const canvas=el('canvas')
+      const ratio=Math.min(1,(key==='avatar'?512:1600)/Math.max(photo.naturalWidth,photo.naturalHeight))
+      canvas.width=Math.max(1,Math.round(photo.naturalWidth*ratio))
+      canvas.height=Math.max(1,Math.round(photo.naturalHeight*ratio))
+      canvas.getContext('2d').drawImage(photo,0,0,canvas.width,canvas.height)
+      draft[key]=canvas.toDataURL('image/webp',0.9)
+      draw()
+      save.disabled=false
+    } catch {
+      error.textContent='无法读取图片，请重新选择。'
+    } finally {
+      URL.revokeObjectURL(src)
+      choose.disabled=false
+    }
+  }
+  show('更换'+title,preview,file,choose,error,group)
+}
 function editProfile(a) {
   const draft = {...a}
   const form = el('form','stack editor')
-  const preview = el('div','picture')
-  const error = el('small','danger')
-  error.setAttribute('role','alert')
   const save = el('button','primary','保存修改')
   save.type = 'submit'
-  let loading = false
-
-  function chooseImage(key, label) {
-    const file = el('input')
-    file.type = 'file'
-    file.hidden = true
-    file.accept = 'image/jpeg,image/png,image/webp'
-    file.onchange = async () => {
-      const image = file.files[0]
-      if (!image || loading) return
-      loading = true
-      validate()
-      error.textContent = ''
-      const src = URL.createObjectURL(image)
-      try {
-        const photo = localImage(src)
-        await photo.decode()
-        const canvas = el('canvas')
-        const ratio = Math.min(1,(key==='avatar'?512:1600)/Math.max(photo.naturalWidth,photo.naturalHeight))
-        canvas.width = Math.max(1,Math.round(photo.naturalWidth*ratio))
-        canvas.height = Math.max(1,Math.round(photo.naturalHeight*ratio))
-        canvas.getContext('2d').drawImage(photo,0,0,canvas.width,canvas.height)
-        draft[key] = canvas.toDataURL('image/webp',0.9)
-        pictures()
-      } catch {
-        error.textContent = '无法读取图片，请重新选择。'
-      } finally {
-        URL.revokeObjectURL(src)
-        loading = false
-        validate()
-      }
-    }
-    return el('span','',file,btn(label,()=>file.click(),'link'))
-  }
-  function pictures() {
-    preview.replaceChildren(coverFor(draft),el('div','row',face(draft,'big'),
-      chooseImage('avatar','更换头像'),chooseImage('cover','更换封面')))
-  }
-  pictures()
-  form.append(preview,error)
+  const counts = el('small')
   const counters = {}
   function textField(key,title,limit) {
     const input = el('input')
     input.name = key
     input.value = a[key] || ''
     input.oninput = () => {draft[key]=input.value;validate()}
-    const count = el('small','push')
+    const count = el('span')
+    counts.append(count)
     counters[key] = () => {
       const n = key==='signature'
         ? Array.from(input.value).reduce((sum,ch)=>sum+(ch.codePointAt(0)<128?1:2),0)
         : new TextEncoder().encode(input.value).length
-      count.textContent = n+'/'+limit+(key==='signature'?'':' 字节')
+      count.textContent = title+' '+n+'/'+limit+(key==='signature'?'':' 字节')+(key==='pat'?'。':' · ')
       count.classList.toggle('danger',n>limit)
       return n<=limit
     }
-    form.append(el('label','',el('span','row',title,count),input))
+    form.append(el('label','',title,input))
   }
-  textField('nick','微信昵称',64)
+  textField('nick','昵称',64)
   const gender = el('select')
   gender.name = 'gender'
   if (!a.gender) gender.add(new Option('未设置',''))
@@ -319,14 +339,15 @@ function editProfile(a) {
   gender.onchange = () => {draft.gender=gender.value;validate()}
   form.append(el('label','','性别',gender))
   textField('signature','个性签名',60)
-  textField('pat','拍一拍后缀',16)
-  const pat = el('div','hint')
-  form.append(pat,el('div','actions',btn('取消',()=>modal.close()),save))
+  textField('pat','拍一拍',16)
+  const pat = el('span')
+  counts.append(pat)
+  form.append(counts,el('div','actions',btn('取消',()=>modal.close()),save))
   function validate() {
     const valid = Object.values(counters).map(check=>check()).every(Boolean)
     pat.textContent = '朋友拍了拍我'+(draft.pat||'')
     const changed = Object.keys(draft).some(key=>(draft[key]||'')!==(a[key]||''))
-    save.disabled = loading || !valid || !draft.nick.trim() || !changed
+    save.disabled = !valid || !draft.nick.trim() || !changed
   }
   form.onsubmit = event => {
     event.preventDefault()
@@ -340,21 +361,48 @@ function editProfile(a) {
   show('编辑个人资料',form)
   modal.scrollTop=0
 }
+function icon(label,symbol,handler) {
+  const control=btn(symbol,handler,'link icon')
+  control.title=label
+  control.setAttribute('aria-label',label)
+  return control
+}
+function onlineDetail(a) {
+  const avatar=btn(face(a,'big'),()=>editImage(a,'avatar'),'portrait')
+  avatar.setAttribute('aria-label','查看或更换头像')
+  const title=el('div','name',el('div','row',el('strong','',a.nick),el('span','status on','在线')),
+    el('small','','微信号：'+a.alias),el('span','',a.signature||''))
+  const qr=btn('我的二维码',()=>show('我的二维码',sampleCode(),el('p','center','个人名片演示码')))
+  const bio=el('div','row bio',avatar,title,el('div','actions',qr,action(a)))
+  const banner=el('div','banner',coverFor(a),btn('更换封面',()=>editImage(a,'cover')))
+  const profile=el('section','box',el('h2','row','个人资料',el('span','push'),
+    icon('编辑个人资料','✎',()=>editProfile(a))))
+  const sig=field('个性签名',a.signature||'未设置')
+  sig.append(icon('AI 生成并保存签名（模拟）','↻',()=>{
+    a.signature=a.signature==='向山而行，随风而往。'?'晴天适合出发。':'向山而行，随风而往。'
+    render()
+    toast('已更新演示签名')
+  }))
+  profile.append(field('昵称',a.nick),field('性别',a.gender||'未设置'),sig,field('拍一拍',a.pat||'未设置'))
+  const info=el('section','box',el('h2','row','账号信息',el('span','push'),
+    icon('从微信同步资料','↻',()=>toast('已同步演示资料'))))
+  info.append(field('微信号',a.alias),field('账号 ID','wx_demo_'+a.id),
+    field('机器人 ID','native-'+a.id),field('Native 版本','4.12.1'))
+  const note=field('账号备注',a.label||'未设置')
+  note.append(btn('修改备注',()=>rename(a),'link'))
+  const reply=field('自动回复',a.replies?'已开启':'已关闭')
+  reply.append(btn(a.replies?'关闭':'开启',()=>{a.replies=!a.replies;render()},'link'))
+  const panel=el('div','stack',el('section','box',banner,bio),
+    el('div','profile-grid',profile,info),el('div','box pad',note,reply))
+  panel.id='detail'
+  return panel
+}
 function detail(a) {
-  const title = a===active
-    ? el('div','name',el('strong','',a.nick),el('small','','微信号 · '+a.alias))
-    : identity(a)
-  const bio = el('div','row bio',face(a,'big'),title,el('div','push',status(a)))
-  if (a===active) bio.append(btn('编辑个人资料',()=>editProfile(a),'primary'))
+  if (a===active) return onlineDetail(a)
+  const bio = el('div','row bio',face(a,'big'),identity(a),el('div','push',status(a)))
   const card = el('section','box',coverFor(a),bio)
   card.id='detail'
-  const fields = el('div','fields')
-  if (a===active) {
-    fields.append(field('性别',a.gender||'未设置'),field('个性签名',a.signature||'未设置'),
-      field('拍一拍',a.pat?'朋友拍了拍我'+a.pat:'未设置'))
-  } else {
-    fields.append(field('微信昵称',a.nick || '扫码后获取'),field('微信号',a.alias || '尚未绑定'))
-  }
+  const fields = el('div','fields',field('微信昵称',a.nick || '扫码后获取'),field('微信号',a.alias || '尚未绑定'))
   const note = field('账号备注',a.label || '未设置')
   note.append(btn('修改',()=>rename(a),'link'))
   fields.append(note)
@@ -364,8 +412,7 @@ function detail(a) {
   if (active && active!==a) fields.append(el('p','hint','切换时将退出「'+name(active)+'」，再用手机扫码登录「'+name(a)+'」。'))
   if (!a.nick) fields.append(el('p','hint','扫码后会自动获取头像和昵称，默认关闭自动回复。'))
   const footer = el('div','row foot')
-  if (a===active) footer.append(el('span','status on','正在接收消息'))
-  else if (accounts.length>1) footer.append(btn('移除账号',()=>remove(a),'danger'))
+  if (accounts.length>1) footer.append(btn('移除账号',()=>remove(a),'danger'))
   footer.append(el('div','push',action(a)))
   card.append(fields,footer)
   return card
