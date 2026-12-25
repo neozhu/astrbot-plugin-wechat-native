@@ -2879,3 +2879,28 @@ def test_switch_from_other_login_to_enabled_bot_opens_qr(page):
         "source_account_id": "b",
     }
     assert page.evaluate("calls.filter(c=>c[0].endsWith('/start')).at(-1)[1].bot_id") == "native-1"
+
+
+def test_account_prototype_redraw_keeps_avatar_and_literal_nickname(page):
+    import io
+
+    from PIL import Image
+
+    page.goto((VIEW.parents[1] / "docs/account-switch-prototype.html").as_uri())
+    page.set_default_timeout(3000)
+    page.get_by_label("查看或更换头像").click()
+    image = io.BytesIO()
+    Image.new("RGB", (16, 16), "green").save(image, format="PNG")
+    page.locator('input[type=file]').set_input_files(
+        {"name": "photo.png", "mimeType": "image/png", "buffer": image.getvalue()}
+    )
+    page.get_by_text("确认更换", exact=True).click()
+    page.get_by_role("button", name="编辑个人资料").click()
+    nickname = '<img id="injected" src=x>'
+    page.locator('[name="nick"]').fill(nickname)
+    page.get_by_text("保存修改", exact=True).click()
+    expect(page.locator("#detail")).to_contain_text(nickname)
+    expect(page.locator(".portrait canvas")).to_be_visible(timeout=1500)
+    page.get_by_role("button", name="编辑个人资料").click()
+    expect(page.locator('[name="nick"]')).to_have_value(nickname)
+    expect(page.locator("#injected")).to_have_count(0)

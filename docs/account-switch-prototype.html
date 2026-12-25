@@ -87,11 +87,11 @@ input{display:block;width:100%;margin-top:6px;padding:11px}
 .qr span{position:absolute;background:white;border-radius:9px;padding:4px 8px;font-size:12px;font-weight:bold;color:var(--blue)}
 .steps{display:flex;justify-content:center;gap:12px;color:var(--dim);font-size:13px}
 .steps b{color:var(--blue)}
-.face img,.cover img{width:100%;height:100%;object-fit:cover;display:block}
-.face img{min-height:0;min-width:0}
+.face canvas,.cover canvas{width:100%;height:100%;object-fit:cover;display:block}
+.face canvas{min-height:0;min-width:0}
 .face{grid-template-rows:100%;grid-template-columns:100%}
-.face:has(img){height:auto;position:relative}
-.face img{position:absolute;inset:0}
+.face:has(canvas){height:auto;position:relative}
+.face canvas{position:absolute;inset:0}
 .editor{gap:12px;grid-template-columns:minmax(0,1fr)}
 .editor input,.editor select{width:100%;border-radius:9px;border:1px solid var(--line);font:inherit;color:inherit;background:white;padding:8px 11px;margin-top:4px}
 .editor label{display:grid;align-items:center;grid-template-columns:78px minmax(0,1fr);font-size:12px;font-weight:600}
@@ -250,11 +250,12 @@ function addButton() { return btn('＋ 添加微信',()=>start(null),'primary') 
 function field(title,value) {
   return el('div','field',el('span','dim',title),el('span','',value))
 }
-function localImage(src) {
-  const image = el('img')
-  image.alt = ''
-  image.src = src
-  return image
+function localImage(source) {
+  const canvas = el('canvas')
+  canvas.width = source.width
+  canvas.height = source.height
+  canvas.getContext('2d').drawImage(source,0,0)
+  return canvas
 }
 function coverFor(a) {
   if (a.cover) return el('div','cover',localImage(a.cover))
@@ -286,22 +287,21 @@ function editImage(a,key) {
     if (!image) return
     choose.disabled=save.disabled=true
     error.textContent=''
-    const src=URL.createObjectURL(image)
+    let photo
     try {
-      const photo=localImage(src)
-      await photo.decode()
+      photo=await createImageBitmap(image)
       const canvas=el('canvas')
-      const ratio=Math.min(1,(key==='avatar'?512:1600)/Math.max(photo.naturalWidth,photo.naturalHeight))
-      canvas.width=Math.max(1,Math.round(photo.naturalWidth*ratio))
-      canvas.height=Math.max(1,Math.round(photo.naturalHeight*ratio))
+      const ratio=Math.min(1,(key==='avatar'?512:1600)/Math.max(photo.width,photo.height))
+      canvas.width=Math.max(1,Math.round(photo.width*ratio))
+      canvas.height=Math.max(1,Math.round(photo.height*ratio))
       canvas.getContext('2d').drawImage(photo,0,0,canvas.width,canvas.height)
-      draft[key]=canvas.toDataURL('image/webp',0.9)
+      draft[key]=canvas
       draw()
       save.disabled=false
     } catch {
       error.textContent='无法读取图片，请重新选择。'
     } finally {
-      URL.revokeObjectURL(src)
+      photo?.close()
       choose.disabled=false
     }
   }
