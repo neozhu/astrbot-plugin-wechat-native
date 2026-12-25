@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.28 — 2026-12-25
+
+- Save quoted WeChat files directly to the attachment inbox when an AstrBot administrator gives a simple command such as “请保存这份 Excel”. The plugin retrieves the original without waiting for the model to call `wechat_save_attachment`. Group requests require a real @mention. Failed saves now distinguish incomplete quotes, missing originals, expired files, and insufficient read permissions.
+- Add Dashboard controls to add, rename, switch, sign out of, and remove WeChat accounts. Switching accounts prompts for confirmation before signing out and opening the target account’s login QR code. (#49)
+- Support private certificate authorities for Native HTTPS connections through `ca_cert`. New accounts inherit the setting, and account profile reads and switching use it too. (#48, #49)
+
 ## 0.4.27 — 2026-12-24
 
 - Stop asking the model to describe uncaptioned images, albums, and sticker previews. The adapter preserves user captions, mentions, and quotes so the model can respond in context. (#47)

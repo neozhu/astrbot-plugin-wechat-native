@@ -1171,6 +1171,12 @@ def test_profile_icons_copy_and_sync_toast(page):
     for width in (320, 1180):
         page.set_viewport_size({"width": width, "height": 800})
         expect(page.locator("#profile-avatar")).to_be_visible()
+        card = page.locator(".profile-card:has(#profile-fields):has(#profile-info)")
+        expect(card).to_have_count(1, timeout=1000)
+        fields = card.locator("#profile-fields").bounding_box()
+        info = card.locator("#profile-info").bounding_box()
+        assert fields["y"] + fields["height"] <= info["y"]
+        assert fields["x"] == info["x"] and fields["width"] == info["width"]
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     copy.click()
     assert page.evaluate("window.copied") == "orange"

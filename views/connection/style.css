@@ -1690,11 +1690,9 @@ article.profile-card { overflow: hidden; }
   .account-hero-actions .btn { flex: 1; }
   .account-pane { padding: 8px 15px 16px; }
 }
-.profile-grid { display: grid; grid-template-columns: minmax(0,1.4fr) minmax(0,1fr); gap: 14px; }
-.profile-grid section { padding: 14px 16px; }
-.profile-grid section { display: flex; flex-direction: column; }
-.profile-grid h2 { min-height: 34px; }
-#profile-fields { display: grid; flex: 1; grid-auto-rows: 1fr; }
+.profile-details section { padding: 14px 16px; }
+.profile-details section + section { border-top: 1px solid var(--border); }
+.profile-details h2 { min-height: 34px; }
 #account-view h2, .profile-identity, .profile-line {
   display: flex;
   gap: 12px;
@@ -1844,7 +1842,6 @@ article.profile-card { overflow: hidden; }
 .profile-online { margin-left: 10px; }
 .profile-line { min-height: 46px; border-top: 1px solid var(--border); padding: 8px 0; }
 .profile-line > :is(span,label):first-child { flex: none; width: 78px; color: var(--muted); }
-.profile-grid section > button { margin-top: 12px; width: 100%; }
 #profile-dialog img { display: block; max-width: 100%; max-height: 54vh; margin: 12px auto; object-fit: contain; }
 #profile-dialog input, #profile-dialog select { width: 100%; }
 #profile-dialog small { font-size: var(--text-caption); color: var(--muted); }
@@ -1892,14 +1889,12 @@ article.profile-card { overflow: hidden; }
   color: var(--ink-secondary);
 }
 @media (max-width: 980px) {
-  .profile-grid { grid-template-columns: minmax(0,1fr); }
   .profile-identity { flex-wrap: wrap; gap: 12px; }
   .profile-account-actions { width: 100%; }
   .profile-account-actions .btn { flex: 1; }
 }
 @media (max-width: 740px) {
-  .profile-identity, .profile-grid section { padding: 14px; }
-  #profile-fields { grid-auto-rows: auto; }
+  .profile-identity, .profile-details section { padding: 14px; }
   #account-view #profile-avatar { width: 80px; height: 80px; border-width: 4px; }
 }
 
