@@ -42,7 +42,7 @@ class AccountPanel:
     def _normalize_group(root, group):
         entries = group.get("entries") if isinstance(group, dict) else None
         if isinstance(entries, dict) and root in entries:
-            if entries[root].get("label") == "原账号":
+            if entries[root].get("label") == "原账号" and not entries[root].get("label_edited"):
                 entries[root]["label"] = ""
         return group
 
@@ -125,8 +125,10 @@ class AccountPanel:
         action = args.get("action")
         logout = False
         fields = {"bot_id", "action"}
-        if action == "add":
+        if action in ("add", "rename"):
             fields |= {"label", "confirm"}
+            if action == "rename":
+                fields.add("account_id")
         elif action in ("remove", "reconcile", "logout"):
             fields |= {"account_id", "confirm"}
         elif action == "switch":
@@ -141,12 +143,14 @@ class AccountPanel:
                     raise LoginError("请确认要退出的源账号", 400)
             elif "source_account_id" in args:
                 raise LoginError("账号请求参数无效", 400)
-        elif action != "list":
+        elif action not in ("list", "current"):
             raise LoginError("不支持的账号操作", 400)
         extra = {"logout", "source_account_id"} if action == "switch" else set()
-        if (set(args) - extra) != fields or (action != "list" and args["confirm"] is not True):
+        if (set(args) - extra) != fields or (
+            action not in ("list", "current") and args["confirm"] is not True
+        ):
             raise LoginError("请确认账号操作", 400)
-        if action in ("reconcile", "logout") and (
+        if action in ("reconcile", "logout", "rename") and (
             not isinstance(args.get("account_id"), str) or not args["account_id"].strip()
         ):
             raise LoginError("账号请求参数无效", 400)
@@ -196,9 +200,43 @@ class AccountPanel:
                 ):
                     raise LoginError("机器人配置发生变化，请检查账号绑定")
             active_bot_id = bot["id"]
+            if args["action"] == "current":
+                item = entries[active_bot_id]
+                if item["state"] != "ready":
+                    raise LoginError("当前账号尚未就绪")
+                return {"accounts": [{
+                    "account_id": cfg.account_id,
+                    "label": item["label"],
+                    "current": True,
+                    **await self._profile(bot),
+                }]}
             extra_payload = {}
-            if args["action"] == "add":
-                await self._add(bot, group_key, legacy_key, group, root, args["label"])
+            if args["action"] in ("add", "rename"):
+                label = args["label"]
+                if not isinstance(label, str) or len(label.strip()) > 32 or not label.isprintable():
+                    raise LoginError("账号备注最多 32 个可打印字符", 400)
+                label = label.strip()
+                if args["action"] == "add":
+                    extra_payload["created_account_id"] = await self._add(
+                        bot, group_key, legacy_key, group, root, label
+                    )
+                else:
+                    target = next(
+                        (
+                            row for row in entries.values()
+                            if row["account_id"] == args["account_id"] and row["state"] == "ready"
+                        ),
+                        None,
+                    )
+                    if target is None:
+                        raise LoginError("账号不可用，请刷新", 409)
+                    if label and any(
+                        row is not target and row["label"] == label for row in entries.values()
+                    ):
+                        raise LoginError("该备注已使用或有待核查的创建请求")
+                    target["label"] = label
+                    target["label_edited"] = True
+                    await self._save_group(group_key, legacy_key, group)
             elif args["action"] == "reconcile":
                 await self._reconcile(
                     robots, bot, cfg, group_key, legacy_key, group, args["account_id"].strip()
@@ -227,7 +265,10 @@ class AccountPanel:
                     (n for n in ready_names if entries[n]["account_id"] == args["account_id"]),
                     None,
                 )
-                if not name or name == bot["id"] or self.context.get_platform_inst(name):
+                if name == bot["id"]:
+                    if not logout or args["source_account_id"].strip() == args["account_id"]:
+                        raise LoginError("请选择其他已登录的源账号")
+                elif not name or self.context.get_platform_inst(name):
                     raise LoginError("请选择未启用的账号")
                 target = robots[name]
                 if self._shared_with_other(target):
@@ -473,6 +514,8 @@ class AccountPanel:
             )
         async with await self.sessions._client(NativeConfig.from_dict(current)) as client:
             await self._offline(current, client, cancel_qr=True)
+        if target is current:
+            return logout_result
         config = self.context.get_config()
         manager = self.context.platform_manager
         await manager.terminate_platform(current["id"])
@@ -635,15 +678,14 @@ class AccountPanel:
                 )
 
     async def _add(self, bot, group_key, legacy_key, group, root, label):
-        if (
-            not isinstance(label, str)
-            or not 1 <= len(label.strip()) <= 32
-            or not label.isprintable()
-        ):
-            raise LoginError("请输入 1 至 32 字的账号备注", 400)
-        label = label.strip()
         entries = group["entries"]
-        prior = next((row for row in entries.values() if row["label"] == label), None)
+        prior = next(
+            (
+                row for row in entries.values()
+                if row["label"] == label and (label or row["state"] != "ready")
+            ),
+            None,
+        )
         if prior and prior["state"] != "created":
             raise LoginError("该备注已使用或有待核查的创建请求")
         account = prior["account_id"] if prior else "wx_" + uuid4().hex[:12]
@@ -655,7 +697,7 @@ class AccountPanel:
                 raise LoginError("机器人 ID 冲突")
             prior["state"] = "ready"
             await self._save_group(group_key, legacy_key, group)
-            return
+            return account
         child = self._build_child_config(bot, name, account)
         item = prior or {"account_id": account, "label": label, "state": "creating"}
         if not prior:
@@ -672,3 +714,4 @@ class AccountPanel:
             item["state"] = "created"
             await self._save_group(group_key, legacy_key, group)
         await self._save_child_config(group_key, legacy_key, group, item, child)
+        return account

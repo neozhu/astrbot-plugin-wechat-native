@@ -1414,7 +1414,7 @@ table.chat-table tbody tr:last-child td { border-bottom: none; }
   .split-bar-group {
     background: Highlight;
   }
-  #account-manager .account-row.selected {
+  :is(#account-manager, #account-menu) .account-row.selected {
     outline: 2px solid Highlight;
   }
   .account-hero {
@@ -1517,7 +1517,7 @@ article.profile-card { overflow: hidden; }
   max-height: 55vh;
   overflow: auto;
 }
-#account-manager .account-row {
+:is(#account-manager, #account-menu) .account-row {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -1531,20 +1531,20 @@ article.profile-card { overflow: hidden; }
   font: inherit;
   cursor: pointer;
 }
-#account-manager .account-row:hover { background: var(--subtle); }
-#account-manager .account-row.selected {
+:is(#account-manager, #account-menu) .account-row:hover { background: var(--subtle); }
+:is(#account-manager, #account-menu) .account-row.selected {
   background: var(--accent-soft);
   color: var(--accent);
 }
-#account-manager .account-row > div { flex: 1; min-width: 0; }
-#account-manager .account-row strong {
+:is(#account-manager, #account-menu) .account-row > div { flex: 1; min-width: 0; }
+:is(#account-manager, #account-menu) .account-row strong {
   display: block;
   font-size: var(--text-subtitle);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-#account-manager .account-row small {
+:is(#account-manager, #account-menu) .account-row small {
   display: block;
   margin-top: 2px;
   color: var(--muted);
@@ -2133,3 +2133,41 @@ article.profile-card { overflow: hidden; }
     cursor: pointer;
   }
 }
+
+#quick-account { max-width: 13em; }
+#quick-account strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#quick-account .account-face { width: 24px; height: 24px; font-size: 12px; }
+.account-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 16px;
+  border-top: 1px solid var(--border);
+}
+.account-footer .btn-primary { margin-left: auto; order: 1; }
+#account-menu {
+  inset: auto;
+  margin: 0;
+  padding: 8px;
+  width: min(330px, 92vw);
+  max-height: 65vh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 12px 36px rgba(0,0,0,.16);
+}
+#account-menu > .btn { width: 100%; margin-top: 4px; }
+.account-transfer { display: flex; align-items: center; justify-content: space-around; gap: 12px; }
+.account-transfer > div { display: grid; justify-items: center; gap: 6px; overflow-wrap: anywhere; }
+
+#login-remark:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: var(--text-body);
+}
+#login-label { flex: 1 1 10em; min-width: 0; }
+.account-transfer small { color: var(--muted); text-align: center; }

@@ -928,7 +928,8 @@ async def test_account_panel_add_list_permissions(serve, tmp_path):
     assert new["label"] == "客服" and new["account_id"] in state and not new["current"]
     assert new["removable"] is True and new["authenticated"] is False
     assert "PRIVATE" not in str(data) and "token" not in str(data)
-    assert (await call("list"))[1] == data
+    assert data["created_account_id"] == new["account_id"]
+    assert (await call("list"))[1] == {"accounts": data["accounts"]}
     assert (await call("add", label="客服", confirm=True))[0] == 409
     assert calls == ["POST"]
     assert ctx._config["platform"][0]["enable"]
@@ -1297,3 +1298,54 @@ async def test_account_panel_remove_current_returns_fallback_bot_on_remove_error
     assert "已切换至其他账号" in result["reason"]
     assert child["enable"] is True
     assert ctx._config["platform"][0]["enable"] is False
+
+
+async def test_account_panel_optional_label_and_rename(serve, tmp_path):
+    call, *_ = await account_panel(serve, tmp_path)
+    status, data = await call("add", label="", confirm=True)
+    assert status == 200
+    target = data["accounts"][1]["account_id"]
+    assert data["created_account_id"] == target
+    for label in ('<img id="bad" src=x>', ""):
+        status, _ = await call("rename", account_id=target, label=label, confirm=True)
+        assert status == 200
+        _, data = await call("list")
+        assert data["accounts"][1]["label"] == label
+    for label in ("x" * 33, "x\ny"):
+        status, _ = await call("rename", account_id=target, label=label, confirm=True)
+        assert status == 400
+    assert (await call("rename", account_id="unknown", label="", confirm=True))[0] == 409
+
+    root = data["accounts"][0]["account_id"]
+    fields = {"account_id": root, "label": "原账号", "confirm": True}
+    assert (await call("rename", username="viewer", **fields))[0] == 403
+    assert (await call("rename", **fields))[0] == 200
+    _, refreshed = await call("list")
+    assert refreshed["accounts"][0]["label"] == "原账号"
+
+
+async def test_switch_back_to_enabled_slot_checks_source_without_restart(serve, tmp_path):
+    call, ctx, state, _, live = await account_panel(serve, tmp_path)
+    _, added = await call("add", label="客服B", confirm=True)
+    source = added["created_account_id"]
+    state["a"] = False
+    state[source] = True
+    original = live["native-1"]
+    args = {"account_id": "a", "confirm": True}
+    assert (await call("switch", **args))[0] == 409
+    assert (await call("switch", **args, logout=True, source_account_id="a"))[0] == 409
+    assert ctx.logout_posts == []
+    status, result = await call("switch", **args, logout=True, source_account_id=source)
+    assert status == 200 and result == {"bot_id": "native-1", "remote_confirmed": True}
+    assert ctx.logout_posts == [source]
+    assert live["native-1"] is original
+
+
+async def test_current_identity_only_reads_enabled_slot(serve, tmp_path):
+    call, *_ = await account_panel(serve, tmp_path)
+    await call("add", label="客服B", confirm=True)
+    await call("rename", account_id="a", label="客服甲", confirm=True)
+    status, result = await call("current")
+    assert status == 200
+    assert [(a["account_id"], a["label"]) for a in result["accounts"]] == [("a", "客服甲")]
+    assert (await call("current", username="viewer"))[0] == 403

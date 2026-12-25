@@ -30,6 +30,7 @@
           </div>
         </div>
         <div class="topbar-controls">
+          <button id="quick-account" type="button" class="btn refresh-btn" aria-expanded="false" popovertarget="account-menu" aria-controls="account-menu">选择微信 ⌄</button>
           <dl class="statuses" aria-label="连接状态">
             <div class="status-pill">
               <dt>Native</dt>
@@ -58,6 +59,7 @@
         <button id="groups-tab" aria-pressed="false">群聊管理</button>
         <button id="attachments-tab" aria-pressed="false">附件管理</button>
       </nav>
+      <div id="account-menu" popover aria-label="切换账号"></div>
       <section id="attachments-view" hidden aria-label="附件管理"></section>
       <div class="connection-notice" aria-label="连接提示">
         <div id="connection-reason" class="connection-reason" hidden>
@@ -118,6 +120,11 @@
                     <span>恢复上线</span>
                   </li>
                 </ol>
+                <form id="login-remark" hidden>
+                  <label for="login-label">账号备注</label>
+                  <input id="login-label" class="input" maxlength="32" placeholder="选填，留空使用微信昵称">
+                  <button type="submit" class="btn btn-sm">保存备注</button>
+                </form>
                 <button id="login-retry" class="btn" type="button" hidden>重新获取二维码</button>
               </div>
               <img id="login-qr" alt="请使用手机微信扫描此登录二维码" width="184" height="184" hidden />
@@ -203,6 +210,7 @@
       <div id="overview-view">
       <div class="overview-header">
         <h2>用量概览</h2>
+        <button id="overview-switch" class="btn btn-sm btn-primary" type="button" popovertarget="account-menu" aria-controls="account-menu" aria-expanded="false">切换账号</button>
         <div id="range-picker" class="segmented" role="group" aria-label="统计时间范围">
           <button type="button" data-period="today" aria-pressed="false">今日</button>
           <button type="button" data-period="month" aria-pressed="true" class="active">本月</button>

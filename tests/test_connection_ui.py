@@ -179,6 +179,7 @@ def test_four_states_single_automatic_check_and_manual_retry(page):
         ["connection/bots", {}],
         ["connection/panel", {"bot_id": "native-1", "period": "month"}],
         ["connection/check", {"bot_id": "native-1"}],
+        ["connection/login/accounts", {"bot_id": "native-1", "action": "current"}],
     ]
     page.get_by_role("button", name="刷新").click()
     page.wait_for_function("window.pendingChecks.length === 2")
@@ -269,7 +270,7 @@ def test_offline_account_identity_and_explicit_login(page):
     for text in ("wxdev", "test-alias", "离线", "重新登录", "移除"):
         expect(detail).to_contain_text(text)
     second.click()
-    for text in ("客服", "wx_other", "离线", "扫码登录", "移除"):
+    for text in ("客服", "wx_other", "未绑定", "扫码登录", "移除"):
         expect(detail).to_contain_text(text)
     expect(detail).not_to_contain_text("切换")
     row.click()
@@ -2430,12 +2431,13 @@ def test_account_hero_dark_mode_and_legend_parity(page):
 
 
 def test_manage_accounts_add_reopen_switch_qr_and_remove(page):
+    page.set_default_timeout(4000)
     open_view(page, [{"id": "native-1"}])
     page.set_viewport_size({"width": 1280, "height": 720})
     page.evaluate("""() => {
         const post = window.AstrBotPluginView.apiPost;
         const accounts = [
-            {account_id:'a', nickname:'A1', label:'', bound:true, current:true,
+            {account_id:'a', nickname:'A1', alias:'alice_wx', label:'', bound:true, current:true,
              authenticated:false, online:false, removable:false}
         ];
         const syncRemovable = () => {
@@ -2454,12 +2456,16 @@ def test_manage_accounts_add_reopen_switch_qr_and_remove(page):
             if (window.accountsError && p.action !== 'list') {
                 return {reason: window.accountsError};
             }
+            if (p.action === 'rename') {
+                accounts.find(a => a.account_id === p.account_id).label = p.label;
+            }
             if (p.action === 'add') {
                 accounts.push({
                     account_id:'wx_new', label:p.label, bound:false, current:false,
                     authenticated:false, online:false, removable:true
                 });
                 syncRemovable();
+                return {accounts: accounts.map(a => ({...a})), created_account_id:'wx_new'};
             }
             if (p.action === 'remove') {
                 const idx = accounts.findIndex(a => a.account_id === p.account_id);
@@ -2492,31 +2498,34 @@ def test_manage_accounts_add_reopen_switch_qr_and_remove(page):
     detail = page.locator("#account-detail")
     toast = page.locator("#panel-toast")
     expect(detail.get_by_text("移除", exact=True)).to_have_count(0)
+    expect(detail.locator(".account-pane")).to_contain_text("微信昵称")
+    expect(detail.locator(".account-pane")).to_contain_text("alice_wx")
+    expect(detail.locator(".account-footer")).to_contain_text("重新登录")
     page.locator("#add-account").click(timeout=2500)
-    page.get_by_text("确认添加", exact=True).click()
-    expect(toast).to_contain_text("请输入账号备注")
-    label = '<img id="bad" src=x>'
-    page.locator("#account-label").fill(label)
-    page.locator("#account-label").press("Enter")
-    expect(toast).to_contain_text("微信账号已添加")
-    page.locator("#overview-tab").click()
-    page.locator("#account-tab").click()
-    expect(rows).to_contain_text(label)
-    expect(page.locator("#bad")).to_have_count(0)
-    rows.locator(".account-row").first.click()
-    expect(detail.get_by_text("重新登录", exact=True)).to_be_visible()
-    expect(detail.get_by_text("移除", exact=True)).to_be_visible()
-    expect(detail.get_by_text("切换", exact=True)).to_have_count(0)
-
-    # All logged out: selecting the second account and clicking login switches directly & opens QR.
-    rows.locator(".account-row").nth(1).click()
-    expect(detail.get_by_text("移除", exact=True)).to_be_visible()
-    detail.get_by_text("扫码登录", exact=True).click()
+    expect(page.locator("#account-label")).to_have_value("")
+    page.get_by_text("开始扫码", exact=True).click()
     page.wait_for_function("pendingChecks.length > 1")
     complete(page, offline_result(), 1)
     expect(toast).to_contain_text("已切换账号，请扫码登录")
     expect(page.locator("#login-qr")).to_be_visible()
     assert page.evaluate("calls.filter(c=>c[0].endsWith('/start')).at(-1)[1].bot_id") == "new-bot"
+
+    expect(detail.locator(".account-hero")).to_contain_text("新微信 2")
+    expect(detail.locator(".account-hero")).to_contain_text("未绑定")
+    label = '<img id="bad" src=x>'
+    detail.get_by_text("修改备注", exact=True).click()
+    page.locator("#account-label").fill(label)
+    page.locator("#account-label").press("Enter")
+    expect(toast).to_contain_text("备注已更新")
+    page.locator("#overview-tab").click()
+    page.locator("#overview-switch").click()
+    expect(page.locator("#account-menu")).to_contain_text(label)
+    page.get_by_text("管理微信账号", exact=True).click()
+    detail.get_by_text("修改备注", exact=True).click()
+    expect(page.locator("#account-label")).to_have_value(label)
+    page.locator("#profile-dialog").get_by_text("取消", exact=True).click()
+    expect(rows).to_contain_text(label)
+    expect(page.locator("#bad")).to_have_count(0)
 
     # When new-bot logs in, selecting A1 in left list shows Switch + Remove in right detail pane.
     page.evaluate("window.setAccountAuth('wx_new', true)")
@@ -2556,10 +2565,12 @@ def test_manage_accounts_add_reopen_switch_qr_and_remove(page):
 
     # Switching while another account is logged in prompts with the logged-in account name,
     # logs it out on confirmation, switches, and automatically opens the target QR code.
-    detail.get_by_text("切换", exact=True).click()
+    page.locator("#quick-account").click()
+    page.locator("#account-menu .account-row").first.click()
     modal = page.locator("#profile-dialog")
     expect(modal).to_contain_text(label)
     expect(modal).to_contain_text("A1")
+    expect(modal.locator(".account-transfer")).to_contain_text("alice_wx")
     expect(page.locator("#bad")).to_have_count(0)
     modal.get_by_text("取消", exact=True).click()
     assert not page.evaluate("calls.some(c=>c[1]?.logout===true)")
@@ -2619,6 +2630,7 @@ def test_adding_account_hides_qr_and_blocks_late_qr_response(page):
                     account_id:'wx_b', label:p.label, bound:false, current:false,
                     state:'ready', authenticated:false, online:false, removable:true
                 });
+                return {accounts: accounts.map(a => ({...a})), created_account_id:'wx_b'};
             }
             return {accounts: accounts.map(a => ({...a}))};
         };
@@ -2729,3 +2741,141 @@ def test_pending_reconcile_and_multiple_logged_in_accounts_ui(page):
         "account_id": "wx_c",
         "confirm": True,
     }
+
+
+def test_quick_add_confirms_logged_in_source_before_switch(page):
+    page.set_default_timeout(4000)
+    open_view(page, [{"id": "native-1"}])
+    page.evaluate("""() => {
+        const post = window.AstrBotPluginView.apiPost;
+        const accounts = [{account_id:'a', nickname:'客服甲', current:true,
+                           state:'ready', authenticated:true, online:true}];
+        window.AstrBotPluginView.apiPost = async (endpoint, p) => {
+            if (endpoint !== 'connection/login/accounts') return post(endpoint, p);
+            window.calls.push([endpoint, p]);
+            if (p.action === 'add') {
+                accounts.push({account_id:'other', label:'并发添加', current:false, state:'ready'});
+                accounts.push({account_id:'wx_b', label:p.label, current:false, state:'ready'});
+                return {accounts: accounts.map(a => ({...a})), created_account_id:'wx_b'};
+            }
+            if (p.action === 'switch') {
+                for (const item of accounts) {
+                    item.current = item.account_id === p.account_id;
+                    item.online = item.authenticated = false;
+                }
+                return {bot_id:'new-bot', remote_confirmed:true};
+            }
+            return {accounts: accounts.map(a => ({...a}))};
+        };
+    }""")
+    start_check(page)
+    complete(page, dict(health="online", wechat_online=True, auth_state="authenticated"))
+    dialog = page.locator("#profile-dialog")
+    for cancel in (True, False):
+        page.locator("#quick-account").click()
+        page.locator("#account-menu").get_by_text("＋ 添加微信").click()
+        expect(dialog).to_contain_text("客服甲")
+        assert not page.evaluate("calls.some(c=>['add','switch'].includes(c[1]?.action))")
+        if cancel:
+            dialog.get_by_text("取消", exact=True).click()
+    dialog.locator("#account-label").fill("客服乙")
+    dialog.get_by_text("确认退出并扫码").click()
+    page.wait_for_function("pendingChecks.length > 1")
+    complete(page, offline_result(), 1)
+    expect(page.locator("#login-qr")).to_be_visible()
+    assert page.evaluate("calls.filter(c=>c[1]?.action==='switch').at(-1)[1]") == {
+        "bot_id": "native-1",
+        "action": "switch",
+        "account_id": "wx_b",
+        "logout": True,
+        "source_account_id": "a",
+        "confirm": True,
+    }
+
+
+def test_overview_shows_current_identity_and_toggles_menu(page):
+    open_view(page, [{"id": "native-1"}])
+    page.evaluate("""window.accountRows = [
+        {current:true, account_id:'a', nickname:'客服甲', authenticated:true, online:true}
+    ]""")
+    start_check(page)
+    complete(page, dict(health="online", wechat_online=True, auth_state="authenticated"))
+    quick = page.locator("#quick-account")
+    expect(quick).to_contain_text("客服甲", timeout=1500)
+    menu = page.locator("#account-menu")
+    for trigger in (quick, page.locator("#overview-switch")):
+        trigger.click()
+        expect(menu).to_be_visible()
+        trigger.click()
+        expect(menu).to_be_hidden(timeout=1500)
+
+
+def test_new_account_remark_survives_qr_retry_and_redraw(page):
+    open_view(page, [{"id": "native-1"}])
+    page.evaluate("""() => {
+        window.accountRows = [{account_id:'a', current:true, bound:false, label:''}];
+        window.loginStartResult = {state:'expired',qr_available:false};
+        const post = window.AstrBotPluginView.apiPost;
+        window.AstrBotPluginView.apiPost = (endpoint, params) => {
+            if (endpoint.endsWith('/accounts') && params.action === 'rename') {
+                const item = window.accountRows.find(a => a.account_id === params.account_id);
+                item.label = params.label;
+            }
+            return post(endpoint, params);
+        };
+    }""")
+    start_check(page)
+    complete(page, offline_result())
+    page.locator('#account-detail [aria-controls="login-panel"]').click(timeout=3000)
+    field = page.locator("#login-label")
+    expect(field).to_be_visible(timeout=1500)
+    label = '<img id="injected" src=x>'
+    field.fill(label)
+    page.evaluate("""window.loginStartResult = {
+        state:'awaiting_scan',qr_available:true,qr_generation:2
+    }""")
+    page.locator("#login-retry").click()
+    expect(page.locator("#login-qr")).to_be_visible()
+    expect(field).to_have_value(label)
+    expect(page.locator("#account-list")).to_contain_text(label)
+    page.locator("#overview-tab").click()
+    page.locator("#account-tab").click()
+    expect(field).to_have_value(label)
+    expect(page.locator("#injected")).to_have_count(0)
+
+
+def test_switch_from_other_login_to_enabled_bot_opens_qr(page):
+    open_view(page, [{"id": "native-1"}])
+    page.set_default_timeout(3500)
+    page.evaluate("""() => {
+        window.accountRows = [
+            {account_id:'a', current:true, bound:true, nickname:'客服甲', authenticated:false},
+            {account_id:'b', current:false, bound:true, nickname:'客服乙', authenticated:true}
+        ];
+        const post = window.AstrBotPluginView.apiPost;
+        window.AstrBotPluginView.apiPost = (endpoint, params) => {
+            if (endpoint.endsWith('/accounts') && params.action === 'switch') {
+                window.calls.push([endpoint, params]);
+                window.accountRows[1].authenticated = false;
+                return Promise.resolve({bot_id:'native-1', remote_confirmed:true});
+            }
+            return post(endpoint, params);
+        };
+    }""")
+    start_check(page)
+    complete(page, offline_result())
+    page.locator("#quick-account").click()
+    page.locator("#account-menu .account-row").first.click()
+    page.get_by_text("确认退出并切换", exact=True).click()
+    page.wait_for_function("pendingChecks.length === 2")
+    complete(page, offline_result(), 1)
+    expect(page.locator("#login-qr")).to_be_visible()
+    assert page.evaluate("calls.filter(c=>c[1]?.action==='switch').at(-1)[1]") == {
+        "bot_id": "native-1",
+        "account_id": "a",
+        "action": "switch",
+        "confirm": True,
+        "logout": True,
+        "source_account_id": "b",
+    }
+    assert page.evaluate("calls.filter(c=>c[0].endsWith('/start')).at(-1)[1].bot_id") == "native-1"
