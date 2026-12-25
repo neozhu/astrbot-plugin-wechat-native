@@ -7,6 +7,7 @@ from astrbot.api.star import StarTools
 from astrbot.api.web import json_response, request
 
 from . import attachment_panel
+from .account_panel import AccountPanel
 from .config import PLUGIN_ID, NativeConfig
 from .connection_probe import probe_connection, saved_robots
 from .group_panel import GroupPanel
@@ -39,9 +40,25 @@ class ConnectionView:
     def __init__(self, context, login_sessions=None):
         self.context = context
         self.login_sessions = login_sessions
+        self.account_panel = AccountPanel(context, login_sessions)
         self._name_cache = ThreadNameCache()
         self.profiles = ProfilePanel(login_sessions.kv) if login_sessions else None
         self.group_panel = GroupPanel(login_sessions.kv) if login_sessions else None
+
+    async def accounts(self):
+        try:
+            self._authorize_login()
+            if request.query:
+                raise LoginError("账号请求参数无效", 400)
+            return _json(await self.account_panel.handle(await request.json()))
+        except LoginError as error:
+            return json_response(
+                {"reason": error.reason},
+                status_code=error.status,
+                headers={"Cache-Control": "no-store"},
+            )
+        except Exception:
+            return _json({"reason": "账号操作未确认，请刷新核对配置和 Native 权限。"})
 
     async def attachments(self):
         return await attachment_panel.endpoint(self, "json")
@@ -58,14 +75,8 @@ class ConnectionView:
             values = await request.json()
             if not isinstance(values, dict) or request.query:
                 raise LoginError("群聊请求参数无效", 400)
-            bot = next(
-                (
-                    r
-                    for r in saved_robots(self.context, enabled_only=True)
-                    if r["id"] == values.get("bot_id")
-                ),
-                None,
-            )
+            bot = next((r for r in saved_robots(self.context, enabled_only=True)
+                        if r["id"] == values.get("bot_id")), None)
             if not bot:
                 raise LoginError("请选择已启用的机器人", 404)
             return _json(await self.group_panel.handle(bot, values))
@@ -111,7 +122,8 @@ class ConnectionView:
         return saved_robots(self.context)
 
     async def bots(self):
-        return _json({"bots": [{"id": robot["id"]} for robot in self._robots()]})
+        robots = await self.account_panel.visible(self._robots())
+        return _json({"bots": [{"id": robot["id"]} for robot in robots]})
 
     async def panel(self):
         bot_id = request.query.get("bot_id", "")
@@ -213,8 +225,11 @@ class ConnectionView:
     async def _login(self, action):
         try:
             self._authorize_login()
-            values = await request.json() if action == "start" else dict(request.query.items())
+            post = action in ("start", "logout")
+            values = await request.json() if post else dict(request.query.items())
             allowed = {"bot_id", "retry"} if action == "start" else {"bot_id", "generation"}
+            if action == "logout":
+                allowed = {"bot_id", "confirm"}
             if (not isinstance(values, dict) or set(values) - allowed
                     or not isinstance(values.get("bot_id"), str)
                     or not values["bot_id"]):
@@ -230,6 +245,10 @@ class ConnectionView:
                 if type(retry) is not bool:
                     raise LoginError("登录请求参数无效", 400)
                 result = await self.login_sessions.start(bot, retry=retry)
+            elif action == "logout":
+                if values.get("confirm") is not True or request.query:
+                    raise LoginError("请确认退出当前微信登录", 400)
+                result = await self.login_sessions.logout(bot)
             elif action == "status":
                 if "generation" in values:
                     raise LoginError("登录请求参数无效", 400)
@@ -249,6 +268,9 @@ class ConnectionView:
 
     async def login_start(self):
         return await self._login("start")
+
+    async def logout(self):
+        return await self._login("logout")
 
     async def login_status(self):
         return await self._login("status")

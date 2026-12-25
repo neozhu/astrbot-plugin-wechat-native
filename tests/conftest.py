@@ -26,15 +26,16 @@ def module(name):
 async def serve():
     runners = []
 
-    async def start(handler):
+    async def start(handler, *, ssl_context=None):
         app = web.Application(client_max_size=32 * 1024 * 1024)
         app.router.add_route("*", "/{path:.*}", handler)
         runner = web.AppRunner(app)
         await runner.setup()
-        site = web.TCPSite(runner, "127.0.0.1", 0)
+        site = web.TCPSite(runner, "127.0.0.1", 0, ssl_context=ssl_context)
         await site.start()
         runners.append(runner)
-        return f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
+        scheme = "https" if ssl_context else "http"
+        return f"{scheme}://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
 
     yield start
     for runner in runners:

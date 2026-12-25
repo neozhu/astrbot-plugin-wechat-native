@@ -588,6 +588,8 @@ class WeChatNativePlugin(Star):
             )
         for route, handler, method in (
             ("start", view.login_start, "POST"),
+            ("logout", view.logout, "POST"),
+            ("accounts", view.accounts, "POST"),
             ("status", view.login_status, "GET"),
             ("qr", view.login_qr, "GET"),
         ):

@@ -1170,6 +1170,24 @@ class NativeClient:
     async def account(self):
         return await self._request("GET", self.prefix)
 
+    async def create_account(self):
+        value = await self._request(
+            "POST", "/accounts", expected_status=201, json={"id": self.account_id}
+        )
+        if value.get("id") != self.account_id:
+            raise NativeAPIError(502)
+
+    async def remove_account(self):
+        value = await self._request(
+            "DELETE", self.prefix, expected_status=200, json={"confirmAccountId": self.account_id}
+        )
+        if (
+            value.get("accountId") != self.account_id
+            or value.get("removed") is not True
+            or value.get("filesRetained") is not True
+        ):
+            raise NativeAPIError(502)
+
     def _login_operation(self, value, operation_id=None):
         result = value.get("result")
         if (
@@ -1209,6 +1227,36 @@ class NativeClient:
             raise NativeAPIError(502)
         return value
 
+    async def start_logout(self, key):
+        value = await self._request(
+            "POST",
+            self.prefix + "/logout",
+            expected_status=202,
+            headers={"Idempotency-Key": key},
+        )
+        return self._logout_operation(value)
+
+    async def logout_status(self, operation_id):
+        value = await self._request(
+            "GET",
+            self.prefix + "/account-operations/" + quote(operation_id, safe=""),
+            expected_status=200,
+        )
+        return self._logout_operation(value, operation_id)
+
+    def _logout_operation(self, value, operation_id=None):
+        if (
+            not isinstance(value.get("id"), str)
+            or value["id"] in ("", ".", "..")
+            or (operation_id is not None and value["id"] != operation_id)
+            or value.get("accountId") != self.account_id
+            or value.get("kind") != "logout"
+            or value.get("state")
+            not in ("queued", "submitting", "succeeded", "failed", "needs_review")
+        ):
+            raise NativeAPIError(502)
+        return value
+
     async def start_login(self, key, *, force_qr=False):
         value = await self._request(
             "POST",
@@ -1224,6 +1272,14 @@ class NativeClient:
             },
         )
         return self._login_operation(value)
+
+    async def cancel_login(self, operation_id):
+        value = await self._request(
+            "DELETE",
+            self.prefix + "/account-operations/" + quote(operation_id, safe=""),
+            expected_status=200,
+        )
+        return self._login_operation(value, operation_id)
 
     async def login_status(self, operation_id):
         value = await self._request(

@@ -1,0 +1,592 @@
+<!doctype html>
+<!-- A 方案 · 账号切换和资料编辑原型，仅使用内存中的演示数据。 -->
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>微信账号切换 · WeChat Native 交互原型</title>
+<style>
+*{box-sizing:border-box}
+:root{--blue:#2563eb;--soft:#edf4ff;--line:#e2e8f0;--dim:#64748b;--green:#08785e}
+body{margin:0;background:#f6f8fc;color:#17253c;font:14px/1.6 "Segoe UI","Microsoft YaHei UI",system-ui,sans-serif}
+main{width:min(1100px,93%);margin:32px auto 110px}
+header,nav,.row,button,.actions,.status{display:flex;align-items:center;gap:10px}
+button,input{color:inherit;font:inherit;border:1px solid var(--line);border-radius:9px;padding:8px 15px;background:white;min-height:38px}
+button{cursor:pointer;justify-content:center;font-size:13px;font-weight:550;transition:background .15s,border-color .15s;flex-shrink:0}
+button:hover{background:#f5f8ff;border-color:#b9ceef}
+button:focus-visible,input:focus-visible{outline:3px solid #9ac4ff;outline-offset:2px}
+button:disabled{opacity:.55;cursor:wait}
+.primary,.mark{background:var(--blue);color:#fff;border-color:transparent}
+.primary:hover{background:#1d4ed8}
+.danger{color:#c63838}
+.link{border:0;color:var(--blue);background:transparent;padding:5px 8px}
+h1,h2,h3,p{margin:0}
+h1{font-size:20px;letter-spacing:-.5px}
+h2{font-size:17px}
+h3{font-size:15px}
+small,.dim{color:var(--dim);font-size:13px;font-weight:400}
+.push{margin-left:auto}
+.mark{border-radius:13px;width:44px;height:44px;display:grid;place-items:center}
+nav{gap:26px;margin:18px 0 24px;border-bottom:1px solid var(--line)}
+nav button{border:none;border-radius:0;padding:12px 2px;color:var(--dim);background:none;font-size:14px;border-bottom:3px solid transparent}
+nav .active{border-color:var(--blue);color:var(--blue)}
+.box,dialog,.menu{background:white;border:1px solid var(--line);border-radius:16px;box-shadow:0 3px 10px #17253c05;overflow:hidden;min-width:0}
+.split{display:grid;grid-template-columns:31% minmax(0,1fr);gap:20px;align-items:start}
+.pad{padding:22px}
+.stack{display:grid;gap:14px;min-width:0}
+.list{padding:10px}
+.list .row{padding:9px 10px 17px}
+.list .link{font-size:13px}
+.person{justify-content:start;width:100%;min-width:0;padding:14px 12px;text-align:left;border-color:transparent;gap:13px;border-radius:12px;margin:3px 0}
+.person.chosen{background:var(--soft);border-color:#c6dbff}
+.name{display:block;min-width:0;overflow-wrap:anywhere;text-align:left}
+.name strong,.name small{display:block}
+.name strong{font-size:15px}
+.name small{margin-top:3px;font-size:12px}
+.face{width:46px;aspect-ratio:1;display:grid;place-items:center;border-radius:28%;flex:none;overflow:hidden;background:#ffdfaa}
+.face svg{width:100%;height:100%}
+.face.big{width:88px;border:4px solid white;box-shadow:0 2px 8px #182c4b14}
+.face.mini{width:29px}
+.status{font-size:12px;gap:6px;white-space:nowrap;color:var(--dim);font-weight:500}
+.status:before{content:"";background:#b9c4d3;width:7px;height:7px;border-radius:50%}
+.status.on{color:var(--green)}
+.on:before{background:#12b886}
+.cover{height:154px;overflow:hidden;background:#dbedff}
+.cover svg{width:100%;height:100%;display:block}
+.bio{margin:0 26px;gap:16px;align-items:flex-start;padding-bottom:21px}
+.bio .face{margin-top:-32px;position:relative}
+.bio .name{margin-top:14px}
+.bio .name strong{font-size:19px}
+.bio .status{margin-top:20px;border-radius:22px;background:#f1f5f9;padding:3px 10px}
+.bio .on{background:#e3f8ef}
+.fields{margin:0 26px;border-top:1px solid var(--line);padding:10px 0}
+.field{display:grid;grid-template-columns:100px 1fr auto;align-items:center;gap:8px;min-height:44px;overflow-wrap:anywhere}
+.actions{flex-wrap:wrap;justify-content:flex-end}
+.foot{padding:18px 26px;border-top:1px solid var(--line)}
+.hint{background:#f5f8fd;color:#51647e;border-radius:9px;padding:12px 15px;font-size:13px;overflow-wrap:anywhere}
+.fields .hint{margin:7px 0 12px}
+.picker{position:relative;min-width:0}
+#quick{max-width:100%;padding:6px 12px;gap:9px}
+#quick strong{max-width:155px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.menu{position:absolute;right:0;top:calc(100% + 8px);width:min(320px,92vw);padding:8px;z-index:3;box-shadow:0 14px 45px #142e5220}
+[hidden]{display:none!important}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr));gap:18px}
+dialog{width:min(440px,94%);padding:25px;max-height:90dvh;overflow:auto;color:inherit;box-shadow:0 25px 75px #0f172a26}
+dialog::backdrop{background:#11244163;backdrop-filter:blur(3px)}
+dialog h2{font-size:19px}
+dialog p{overflow-wrap:anywhere;color:#52637b}
+dialog .actions{margin-top:7px}
+dialog .actions button{flex:1}
+input{display:block;width:100%;margin-top:6px;padding:11px}
+.transfer{display:grid;grid-template-columns:1fr 26px 1fr;align-items:center;text-align:center;background:#f5f8fd;padding:19px 6px;border-radius:12px}
+.transfer .face{margin:0 auto 8px;width:58px}
+.transfer .name{text-align:center;font-size:13px}
+.transfer .name strong{font-size:14px}
+.arrow{font-size:20px;color:var(--blue)}
+.center{text-align:center;overflow-wrap:anywhere}
+.qr{display:grid;place-items:center;position:relative;margin:auto;border:1px solid var(--line);padding:12px;border-radius:16px}
+.qr span{position:absolute;background:white;border-radius:9px;padding:4px 8px;font-size:12px;font-weight:bold;color:var(--blue)}
+.steps{display:flex;justify-content:center;gap:12px;color:var(--dim);font-size:13px}
+.steps b{color:var(--blue)}
+.face canvas,.cover canvas{width:100%;height:100%;object-fit:cover;display:block}
+.face canvas{min-height:0;min-width:0}
+.face{grid-template-rows:100%;grid-template-columns:100%}
+.face:has(canvas){height:auto;position:relative}
+.face canvas{position:absolute;inset:0}
+.editor{gap:12px;grid-template-columns:minmax(0,1fr)}
+.editor input,.editor select{width:100%;border-radius:9px;border:1px solid var(--line);font:inherit;color:inherit;background:white;padding:8px 11px;margin-top:4px}
+.editor label{display:grid;align-items:center;grid-template-columns:78px minmax(0,1fr);font-size:12px;font-weight:600}
+.editor input,.editor select{margin:0;font-size:14px;font-weight:400}
+.editor small{overflow-wrap:anywhere;font-size:12px}
+.editor button:disabled{cursor:not-allowed}
+.banner{position:relative}
+.banner button{position:absolute;top:14px;right:16px;color:white;background:#0d203982;border-color:#ffffff66}
+.bio .name{flex:1}
+.bio .portrait{margin-top:-36px;position:relative;border:none;padding:0;border-radius:50%}
+.bio .portrait .face{margin:0;border-radius:50%;width:102px}
+.bio .name .status{margin:0}
+.bio .name .row{flex-wrap:wrap}
+.editor label input{min-width:0}
+.bio .actions{margin-top:18px}
+.profile-grid section{padding:12px 20px 4px}
+.profile-grid section+section{border-top:1px solid var(--line)}
+.profile-grid h2{font-size:15px;margin-bottom:6px}
+.profile-grid .field{grid-template-columns:clamp(76px,12vw,120px) minmax(0,1fr) auto;font-size:13px;min-height:38px}
+.profile-grid section .field{border-top:1px solid var(--line)}
+.profile-settings{border-top:1px solid var(--line);padding:6px 20px;background:#f8fafc}
+.icon{font-size:18px;min-height:30px}
+.picture{display:grid;justify-items:center;gap:12px}
+.picture .cover{width:100%}
+.picture .face.big{width:150px;border-radius:50%}
+@media(max-width:960px){
+ .bio{flex-wrap:wrap}
+ .bio .actions{width:100%;margin-top:0}
+ .bio .portrait .face{width:80px}
+}
+#reset{margin-left:auto;font-weight:400;font-size:12px;border:0}
+@media(max-width:550px){
+ .bio{flex-wrap:wrap}
+ .bio .status{display:none}
+ .bio .portrait{margin-top:-18px}
+ nav{gap:14px!important}
+}
+#toast{position:fixed;bottom:86px;left:50%;transform:translateX(-50%);padding:10px 18px;background:#18324a;color:white;border-radius:10px;max-width:90%;overflow-wrap:anywhere;z-index:5}
+.metric{font-size:30px;font-weight:650;margin-top:10px}
+@media(max-width:760px){
+ main{margin-top:16px;width:94%}header{flex-wrap:wrap}h1{font-size:16px}.mark{width:36px;height:36px}
+ header>.status,header small{display:none}#quick strong{max-width:78px}#quick{padding:5px 8px}
+ .split{grid-template-columns:1fr;gap:12px}.cover{height:112px}.bio,.fields{margin:0 16px}.bio{gap:10px}
+ .bio .face{width:68px;margin-top:-18px}.foot,.pad{padding:16px}.field{grid-template-columns:76px 1fr auto}
+ .list{padding:8px}.person{padding:8px 10px}.list .row{padding:2px 8px 6px}.face{width:40px}
+ .person .name strong{font-size:14px}.person .name small{margin:0}
+ nav{margin:11px 0 14px}.bio .name strong{font-size:16px}.actions button{padding:8px 11px}
+ dialog{padding:18px}.menu{position:fixed;top:68px;right:4vw}
+}
+@media(max-width:390px){#quick .face{display:none}.bio .status{padding:3px 7px}.mark{display:none}}
+</style>
+<main>
+<header>
+ <div class="mark"><svg width="28" height="28" viewBox="0 0 32 32" fill="none" stroke="white" stroke-width="2.2"><path d="M6 22a12 12 0 1 1 5 4l-7 2z"/><path d="M11 15h3m4 0h3"/></svg></div>
+ <div><h1>WeChat Native 面板</h1><small>微信连接与账号管理</small></div>
+ <span class="status on push">Native 已连接</span>
+ <div class="picker" style="margin-left:auto"><button id="quick" aria-expanded="false"></button><div class="menu" id="menu" hidden></div></div>
+</header>
+<nav><button id="overview">数据概览</button><button id="accounts">账号管理</button><button id="reset">重置演示</button></nav>
+<div id="view"></div>
+</main>
+<dialog id="modal" aria-labelledby="heading"></dialog>
+<div id="toast" role="status" hidden></div>
+<template id="scene"><svg viewBox="0 0 1100 210" preserveAspectRatio="xMidYMid slice" aria-label="日出时的雪山与湖泊">
+<defs>
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#80bbeb"/><stop offset=".48" stop-color="#ffdfbd"/><stop offset="1" stop-color="#fff2c7"/></linearGradient>
+<linearGradient id="lake" x2="0" y2="1"><stop stop-color="#b0dcee"/><stop offset="1" stop-color="#468bb4"/></linearGradient>
+<linearGradient id="light"><stop stop-color="#fff0" /><stop offset=".5" stop-color="#ffe3ad"/><stop offset="1" stop-color="#fff0"/></linearGradient>
+<path id="tree" d="M0 0l-4 12h2l-5 11h3l-6 13h20L4 23h3L2 12h2Z"/>
+</defs>
+<path fill="url(#sky)" d="M0 0h1100v210H0z"/><circle cx="674" cy="81" r="34" fill="#fff7d5"/>
+<path fill="#ffefe0" opacity=".7" d="M81 46l127-5 32-6 76 6 69 3zm638 18 80-9 82 6zM450 28l59-6 94 4z"/>
+<path fill="#a7b7d1" d="M0 125L280 68l77 31 94-45 37 20 21-6 130 58 69-34 27 6 93-52 70 36 88-32 114 45v56H0"/>
+<path fill="#678eb9" d="M0 92l87-45 44 17 29-4 35 14 76-48 57 32 18-2 71 48 39-18 134 55H0"/>
+<path fill="#fff1df" d="M194 75l77-49 57 32 18-2 39 27-48-18-10 8-40-24 16 23-40-28-31 30 5-14zm201 6 56-27 37 20 21-6 45 21-42-10-28 9-32-25-21 17 3-10zm372 0 61-35 70 36-67-23 12 15-23-12z"/>
+<path fill="#4979a3" d="M0 68l113 23 92-8 130 32 43-6 163 28H0M1100 28L993 67l-58 1-108 30-40 2-125 40h438"/>
+<path fill="url(#lake)" d="M0 134h1100v76H0z"/><path fill="url(#light)" d="M480 134h350v76H480z"/>
+<path fill="#fff4d6" d="M603 138h127l-86 3 62 4-95 2 80 3-57 4 94 3-130 3 80 3-40 3 96 4-142 4 109 5-46 3 109 5-167 2 117 4-85 6 135 3-172 3z"/>
+<path fill="#24557a" d="M0 68l115 36 99 12 103 25 95 8H0M1100 77L975 98l-99 31-113 14h337"/>
+<path fill="#123c58" d="M0 109l171 39 140 24 83 38H0M1100 101l-115 45-84 15-65 30-80 19h344"/>
+<g id="forest" fill="#123c58"/><path stroke="#465e74" stroke-width="1.6" fill="none" d="M559 50q5-2 9 3 3-6 9-5m10-12q4-1 6 2 2-4 6-3m-74 7q3-1 5 2 2-4 5-3"/>
+</svg></template>
+<template id="fox"><svg viewBox="0 0 100 100"><path fill="#b34d28" d="M17 55L12 12Q30 16 41 30H60Q70 17 88 12L83 55Z"/><path fill="#5c3831" d="M20 22l6 25 10-12m44-13-6 25-10-12"/>
+<path fill="#f68a36" d="M9 65Q23 24 50 26T91 65Q52 113 9 65"/>
+<path fill="#fff6db" d="M9 64q20-9 41 7 21-16 41-7-41 53-82 0"/><g fill="#392f30"><circle cx="34" cy="54" r="3.4"/><circle cx="66" cy="54" r="3.4"/><path d="M44 68q6-4 12 0-6 11-12 0"/></g></svg></template>
+<template id="cat"><svg viewBox="0 0 100 100"><rect width="100" height="100" fill="#c2deff"/><path d="M14 62L17 16 40 32Q52 28 61 32L85 16 87 62Q86 85 51 85T14 62" fill="#fffaf2"/><path fill="#f29e81" d="M22 26l11 10-12 6m59-16L69 36l12 6"/><g fill="#253650"><ellipse cx="35" cy="55" rx="4" ry="6"/><ellipse cx="67" cy="55" rx="4" ry="6"/><path d="M46 64h10l-5 5z"/></g><path d="M42 71q4 4 9-2 5 6 9 2" fill="none" stroke="#253650" stroke-width="2"/></svg></template>
+<template id="bear"><svg viewBox="0 0 100 100"><rect width="100" height="100" fill="#c7efe3"/><g fill="#935e48"><circle cx="24" cy="30" r="14"/><circle cx="76" cy="30" r="14"/></g><ellipse cx="50" cy="56" rx="37" ry="33" fill="#b87c53"/><ellipse cx="50" cy="67" rx="18" ry="14" fill="#ffe5bb"/><g fill="#412f32"><circle cx="34" cy="51" r="4"/><circle cx="66" cy="51" r="4"/><ellipse cx="50" cy="62" rx="6" ry="4"/></g></svg></template>
+<script>
+const $ = id => document.getElementById(id)
+const modal = $('modal')
+let accounts, active, selected, serial, overview, messageTimer, expiry
+
+function el(tag, cls='', ...children) {
+  const node = document.createElement(tag)
+  node.className = cls
+  node.append(...children)
+  return node
+}
+function btn(label, fn, cls='') {
+  const button = el('button',cls,label)
+  button.type = 'button'
+  button.onclick = fn
+  return button
+}
+function face(a, size='') {
+  const node = el('span','face '+size)
+  if (a.avatar) node.append(localImage(a.avatar))
+  else if (a.icon) node.append($(a.icon).content.cloneNode(true))
+  else node.textContent = '＋'
+  return node
+}
+function name(a) { return a.label || a.nick || '新微信 '+a.id }
+function identity(a) {
+  return el('span','name',el('strong','',name(a)),el('small','',a.nick && a.label ? a.nick : a.alias || '等待扫码'))
+}
+function status(a) {
+  return el('span','status '+(a===active?'on':''),a===active?'使用中':a.nick?'离线':'未绑定')
+}
+function toast(text) {
+  clearTimeout(messageTimer)
+  $('toast').textContent = text
+  $('toast').hidden = false
+  messageTimer = setTimeout(()=>$('toast').hidden=true,2600)
+}
+function reset() {
+  accounts = [
+    {id:1,label:'工作微信',nick:'Neo',alias:'neo_studio',icon:'fox',replies:true,gender:'男',signature:'在山海之间，记录日常。',pat:'的肩膀'},
+    {id:2,label:'个人微信',nick:'小满',alias:'xiaoman_zi',icon:'cat'},
+    {id:3,label:'售后客服',nick:'小熊在线',alias:'bear_service',icon:'bear'}
+  ]
+  selected = active = accounts[0]
+  serial = 3
+  overview = false
+  render()
+}
+function choose(a) {
+  selected = a
+  overview = false
+  render()
+  if (matchMedia('(max-width:760px)').matches) $('detail')?.scrollIntoView({block:'nearest'})
+}
+function row(a, quick=false) {
+  const button = btn(face(a),()=> {
+    closeMenu()
+    if (quick && a!==active) start(a)
+    else choose(a)
+  },'person'+(!quick && selected===a?' chosen':''))
+  button.append(identity(a),el('span','push',status(a)))
+  return button
+}
+function action(a) {
+  if (a===active) return btn('退出登录',()=>logout(a),'danger')
+  return btn(active?'切换到此微信':a.nick?'重新登录':'扫码登录',()=>start(a),'primary')
+}
+function addButton() { return btn('＋ 添加微信',()=>start(null),'primary') }
+function field(title,value) {
+  return el('div','field',el('span','dim',title),el('span','',value))
+}
+function localImage(source) {
+  const canvas = el('canvas')
+  canvas.width = source.width
+  canvas.height = source.height
+  canvas.getContext('2d').drawImage(source,0,0)
+  return canvas
+}
+function coverFor(a) {
+  if (a.cover) return el('div','cover',localImage(a.cover))
+  const cover = el('div','cover',$('scene').content.cloneNode(true))
+  cover.style.filter = ['none','hue-rotate(305deg)','hue-rotate(145deg)'][(a.id-1)%3]
+  return cover
+}
+function editImage(a,key) {
+  const title = key==='avatar'?'头像':'封面'
+  const preview = el('div','picture')
+  const file = el('input')
+  file.type='file'
+  file.hidden=true
+  file.accept='image/jpeg,image/png,image/webp'
+  const error = el('small','danger')
+  const draft = {...a}
+  const draw = () => preview.replaceChildren(key==='avatar'?face(draft,'big'):coverFor(draft))
+  draw()
+  const group = controls('确认更换',()=>{
+    a[key]=draft[key]
+    modal.close()
+    toast(title+'已更新')
+  })
+  const save = group.lastChild
+  save.disabled=true
+  const choose = btn('选择图片',()=>file.click(),'link')
+  file.onchange=async()=>{
+    const image=file.files[0]
+    if (!image) return
+    choose.disabled=save.disabled=true
+    error.textContent=''
+    let photo
+    try {
+      photo=await createImageBitmap(image)
+      const canvas=el('canvas')
+      const ratio=Math.min(1,(key==='avatar'?512:1600)/Math.max(photo.width,photo.height))
+      canvas.width=Math.max(1,Math.round(photo.width*ratio))
+      canvas.height=Math.max(1,Math.round(photo.height*ratio))
+      canvas.getContext('2d').drawImage(photo,0,0,canvas.width,canvas.height)
+      draft[key]=canvas
+      draw()
+      save.disabled=false
+    } catch {
+      error.textContent='无法读取图片，请重新选择。'
+    } finally {
+      photo?.close()
+      choose.disabled=false
+    }
+  }
+  show('更换'+title,preview,file,choose,error,group)
+}
+function editProfile(a) {
+  const draft = {...a}
+  const form = el('form','stack editor')
+  const save = el('button','primary','保存修改')
+  save.type = 'submit'
+  const counts = el('small')
+  const counters = {}
+  function textField(key,title,limit) {
+    const input = el('input')
+    input.name = key
+    input.value = a[key] || ''
+    input.oninput = () => {draft[key]=input.value;validate()}
+    const count = el('span')
+    counts.append(count)
+    counters[key] = () => {
+      const n = key==='signature'
+        ? Array.from(input.value).reduce((sum,ch)=>sum+(ch.codePointAt(0)<128?1:2),0)
+        : new TextEncoder().encode(input.value).length
+      count.textContent = title+' '+n+'/'+limit+(key==='signature'?'':' 字节')+(key==='pat'?'。':' · ')
+      count.classList.toggle('danger',n>limit)
+      return n<=limit
+    }
+    form.append(el('label','',title,input))
+  }
+  textField('nick','昵称',64)
+  const gender = el('select')
+  gender.name = 'gender'
+  if (!a.gender) gender.add(new Option('未设置',''))
+  for (const value of ['男','女']) gender.add(new Option(value,value))
+  gender.value = a.gender || ''
+  gender.onchange = () => {draft.gender=gender.value;validate()}
+  form.append(el('label','','性别',gender))
+  textField('signature','个性签名',60)
+  textField('pat','拍一拍',16)
+  const pat = el('span')
+  counts.append(pat)
+  form.append(counts,el('div','actions',btn('取消',()=>modal.close()),save))
+  function validate() {
+    const valid = Object.values(counters).map(check=>check()).every(Boolean)
+    pat.textContent = '朋友拍了拍我'+(draft.pat||'')
+    const changed = Object.keys(draft).some(key=>(draft[key]||'')!==(a[key]||''))
+    save.disabled = !valid || !draft.nick.trim() || !changed
+  }
+  form.onsubmit = event => {
+    event.preventDefault()
+    if (save.disabled) return
+    Object.assign(a,draft)
+    modal.close()
+    render()
+    toast('个人资料已更新')
+  }
+  validate()
+  show('编辑个人资料',form)
+  modal.scrollTop=0
+}
+function icon(label,symbol,handler) {
+  const control=btn(symbol,handler,'link icon')
+  control.title=label
+  control.setAttribute('aria-label',label)
+  return control
+}
+function onlineDetail(a) {
+  const avatar=btn(face(a,'big'),()=>editImage(a,'avatar'),'portrait')
+  avatar.setAttribute('aria-label','查看或更换头像')
+  const title=el('div','name',el('div','row',el('strong','',a.nick),el('span','status on','在线')),
+    el('small','','微信号：'+a.alias),el('span','',a.signature||''))
+  const qr=btn('我的二维码',()=>show('我的二维码',sampleCode(),el('p','center','个人名片演示码')))
+  const bio=el('div','row bio',avatar,title,el('div','actions',qr,action(a)))
+  const banner=el('div','banner',coverFor(a),btn('更换封面',()=>editImage(a,'cover')))
+  const profile=el('section','',el('h2','row','个人资料',el('span','push'),
+    icon('编辑个人资料','✎',()=>editProfile(a))))
+  const sig=field('个性签名',a.signature||'未设置')
+  sig.append(icon('AI 生成并保存签名（模拟）','↻',()=>{
+    a.signature=a.signature==='向山而行，随风而往。'?'晴天适合出发。':'向山而行，随风而往。'
+    render()
+    toast('已更新演示签名')
+  }))
+  profile.append(field('昵称',a.nick),field('性别',a.gender||'未设置'),sig,field('拍一拍',a.pat||'未设置'))
+  const info=el('section','',el('h2','row','账号信息',el('span','push'),
+    icon('从微信同步资料','↻',()=>toast('已同步演示资料'))))
+  info.append(field('微信号',a.alias),field('账号 ID','wx_demo_'+a.id),
+    field('机器人 ID','native-'+a.id),field('Native 版本','4.12.1'))
+  const note=field('账号备注',a.label||'未设置')
+  note.append(btn('修改备注',()=>rename(a),'link'))
+  const reply=field('自动回复',a.replies?'已开启':'已关闭')
+  reply.append(btn(a.replies?'关闭':'开启',()=>{a.replies=!a.replies;render()},'link'))
+  const panel=el('div','stack',el('section','box',banner,bio),
+    el('div','box profile-grid',profile,info,el('div','profile-settings',note,reply)))
+  panel.id='detail'
+  return panel
+}
+function detail(a) {
+  if (a===active) return onlineDetail(a)
+  const bio = el('div','row bio',face(a,'big'),identity(a),el('div','push',status(a)))
+  const card = el('section','box',coverFor(a),bio)
+  card.id='detail'
+  const fields = el('div','fields',field('微信昵称',a.nick || '扫码后获取'),field('微信号',a.alias || '尚未绑定'))
+  const note = field('账号备注',a.label || '未设置')
+  note.append(btn('修改',()=>rename(a),'link'))
+  fields.append(note)
+  const reply = field('自动回复',a.replies?'已开启':'已关闭')
+  reply.append(btn(a.replies?'关闭':'开启',()=>{a.replies=!a.replies;render()},'link'))
+  fields.append(reply)
+  if (active && active!==a) fields.append(el('p','hint','切换时将退出「'+name(active)+'」，再用手机扫码登录「'+name(a)+'」。'))
+  if (!a.nick) fields.append(el('p','hint','扫码后会自动获取头像和昵称，默认关闭自动回复。'))
+  const footer = el('div','row foot')
+  if (accounts.length>1) footer.append(btn('移除账号',()=>remove(a),'danger'))
+  footer.append(el('div','push',action(a)))
+  card.append(fields,footer)
+  return card
+}
+function splitView() {
+  const list = el('aside','box list',el('div','row',el('h2','','微信账号'),el('div','push',addButton())))
+  for (const a of accounts) list.append(row(a))
+  return el('div','split',list,detail(selected))
+}
+function overviewView() {
+  const head = el('div','row box pad',face(active||selected),el('div','name',el('strong','',active?name(active):'微信未登录'),el('small','',active?'今日消息统计 · 模拟数据':'选择微信账号开始登录')),el('div','push',btn('切换账号',toggleMenu,'primary')))
+  const metrics = el('div','grid')
+  for (const [title,value] of [['收到消息',328],['活跃会话',26],['有效回复',106]]) {
+    metrics.append(el('div','box pad',el('small','',title),el('div','metric',active?String(Math.round(value/active.id)):'—')))
+  }
+  return el('div','stack',head,metrics)
+}
+function closeMenu() {
+  $('menu').hidden=true
+  $('quick').setAttribute('aria-expanded','false')
+}
+function toggleMenu() {
+  if (!$('menu').hidden) return closeMenu()
+  $('menu').replaceChildren(...accounts.map(a=>row(a,true)),btn('＋ 添加微信',()=>{closeMenu();start(null)},'link'),btn('管理微信账号',()=>{overview=false;render()},'link'))
+  $('menu').hidden=false
+  $('quick').setAttribute('aria-expanded','true')
+}
+function render() {
+  closeMenu()
+  $('quick').replaceChildren(face(active||selected,'mini'),el('strong','',active?name(active):'选择微信'),'⌄')
+  $('overview').className=overview?'active':''
+  $('accounts').className=overview?'':'active'
+  $('view').replaceChildren(overview?overviewView():splitView())
+}
+function show(title,...body) {
+  clearTimeout(expiry)
+  const heading=el('h2','',title)
+  heading.id='heading'
+  const cross=btn('✕',()=>modal.close(),'link push')
+  cross.setAttribute('aria-label','关闭')
+  modal.replaceChildren(el('div','stack',el('div','row',heading,cross),...body))
+  if(!modal.open) modal.showModal()
+}
+function controls(label,fn,cls='primary') {
+  return el('div','actions',btn('取消',()=>modal.close()),btn(label,fn,cls))
+}
+function remark(a) {
+  const input=el('input')
+  input.maxLength=32
+  input.placeholder='选填，留空使用微信昵称'
+  input.value=a?.label||''
+  return input
+}
+function rename(a) {
+  const input=remark(a)
+  function save() {
+    a.label=input.value.trim()
+    modal.close()
+    render()
+    toast('备注已更新')
+  }
+  input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)save()}
+  show('修改账号备注',el('label','','账号备注',input),controls('保存',save))
+  input.select()
+}
+function logout(a) {
+  show('退出微信登录？',el('p','','「'+name(a)+'」将停止收发消息，保留聊天记录和账号配置。'),controls('确认退出',()=>{
+    active=null
+    selected=a
+    modal.close()
+    render()
+    toast('已退出微信登录')
+  },'danger'))
+}
+function remove(a) {
+  show('移除微信账号？',el('p','','将从列表移除「'+name(a)+'」及其机器人配置，保留本地资料。'),controls('确认移除',()=>{
+    accounts=accounts.filter(item=>item!==a)
+    if(selected===a)selected=active||accounts[0]
+    modal.close()
+    render()
+    toast('已移除账号')
+  },'danger'))
+}
+function portrait(a) {
+  return el('div','',face(a),identity(a))
+}
+function start(target) {
+  const fresh=!target
+  const next=target||{id:serial+1,label:'',nick:'',alias:'',icon:''}
+  const input=remark(next)
+  function proceed() {
+    if (fresh) {
+      next.label=input.value.trim()
+      accounts.push(next)
+      serial++
+    }
+    active=null
+    selected=next
+    overview=false
+    render()
+    scan(next)
+  }
+  if (!active && !fresh) return proceed()
+  const parts=[]
+  if(active) {
+    parts.push(el('div','transfer',portrait(active),el('span','arrow','→'),fresh?el('div','',face(next),el('strong','','新微信')):portrait(next)))
+    parts.push(el('p','','将退出「'+name(active)+'」并打开扫码登录。原账号的聊天记录和配置会保留。'))
+  }
+  if(fresh) parts.push(el('label','','账号备注',input))
+  parts.push(controls(active?'确认退出并扫码':'开始扫码',proceed))
+  show(fresh?'添加微信账号':'切换微信账号',...parts)
+}
+function sampleCode() {
+  const canvas=el('canvas')
+  canvas.width=canvas.height=174
+  const ctx=canvas.getContext('2d')
+  ctx.fillStyle='#162844'
+  for(let y=0;y<29;y++)for(let x=0;x<29;x++) {
+    if(Math.random()>.49)ctx.fillRect(x*6,y*6,6,6)
+  }
+  for(const [x,y] of [[0,0],[132,0],[0,132]]) {
+    ctx.clearRect(x-6,y-6,54,54)
+    ctx.fillRect(x,y,42,42)
+    ctx.clearRect(x+6,y+6,30,30)
+    ctx.fillRect(x+12,y+12,18,18)
+  }
+  return el('div','qr',canvas,el('span','','演示码'))
+}
+function scan(a) {
+  const input=remark(a)
+  const confirmScan=()=>{
+    if(!a.nick) a.label=input.value.trim()
+    const profile={...a,nick:a.nick||'新朋友 '+a.id,icon:a.icon||['cat','fox','bear'][a.id%3]}
+    show('等待手机确认',el('div','steps','✓ 已扫码','→',el('b','','手机确认'),'→','完成'),
+      el('div','transfer',portrait(profile),el('span','arrow','→'),el('strong','','微信登录')),
+      el('p','center','请在手机微信上确认登录。'),
+      controls('模拟手机确认',()=>{
+        Object.assign(a,profile)
+        a.alias ||= 'wechat_demo_'+a.id
+        selected=active=a
+        modal.close()
+        render()
+        toast('已登录「'+name(a)+'」')
+      }))
+    render()
+  }
+  const parts=[el('div','steps',el('b','','扫码登录'),'→','手机确认','→','完成'),sampleCode(),
+    el('p','center','这是演示码，点击下方按钮模拟扫码。')]
+  if(!a.nick) {
+    input.oninput=()=>{a.label=input.value.trim()}
+    parts.push(el('label','','账号备注',input))
+  }
+  parts.push(controls('模拟扫码',confirmScan))
+  parts.push(btn('模拟二维码过期',expired,'link'))
+  function expired() {
+    if(!a.nick)a.label=input.value.trim()
+    render()
+    show('二维码已过期',el('p','center','重新获取后可继续登录「'+name(a)+'」。'),controls('重新获取二维码',()=>scan(a)))
+  }
+  show('扫码登录 · '+name(a),...parts)
+  expiry=setTimeout(expired,90000)
+}
+modal.onclose=()=>{clearTimeout(expiry);render()}
+$('quick').onclick=toggleMenu
+$('accounts').onclick=()=>{overview=false;render()}
+$('overview').onclick=()=>{overview=true;render()}
+document.addEventListener('click',e=>{
+  if(!e.target.closest('.picker') && !e.target.closest('#view button'))closeMenu()
+})
+$('reset').onclick=()=>{reset();toast('演示已重置')}
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape')closeMenu()
+})
+reset()
+</script>
+</html>
