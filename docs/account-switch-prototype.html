@@ -107,16 +107,22 @@ input{display:block;width:100%;margin-top:6px;padding:11px}
 .bio .name .row{flex-wrap:wrap}
 .editor label input{min-width:0}
 .bio .actions{margin-top:18px}
-.profile-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
-.profile-grid section{padding:12px 18px}
+.profile-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:16px 0 0}
+.profile-grid section{padding:0 20px}
+.profile-grid section+section{border-left:1px solid var(--line)}
 .profile-grid h2{font-size:15px;margin-bottom:6px}
-.profile-grid .field{border-top:1px solid var(--line);grid-template-columns:68px minmax(0,1fr) auto;font-size:13px}
+.profile-grid .field{grid-template-columns:68px minmax(0,1fr) auto;font-size:13px}
+.profile-grid section .field{border-top:1px solid var(--line)}
+.profile-settings{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-top:1px solid var(--line);margin-top:10px;padding:8px 0;background:#f8fafc}
+.profile-settings .field{padding:0 20px}
 .icon{font-size:18px;min-height:30px}
 .picture{display:grid;justify-items:center;gap:12px}
 .picture .cover{width:100%}
 .picture .face.big{width:150px;border-radius:50%}
 @media(max-width:960px){
  .profile-grid{grid-template-columns:minmax(0,1fr)}
+ .profile-grid section+section{border-left:0;border-top:1px solid var(--line);margin-top:8px;padding-top:12px}
+ .profile-settings{grid-template-columns:1fr}
  .bio{flex-wrap:wrap}
  .bio .actions{width:100%;margin-top:0}
  .bio .portrait .face{width:80px}
@@ -375,7 +381,7 @@ function onlineDetail(a) {
   const qr=btn('我的二维码',()=>show('我的二维码',sampleCode(),el('p','center','个人名片演示码')))
   const bio=el('div','row bio',avatar,title,el('div','actions',qr,action(a)))
   const banner=el('div','banner',coverFor(a),btn('更换封面',()=>editImage(a,'cover')))
-  const profile=el('section','box',el('h2','row','个人资料',el('span','push'),
+  const profile=el('section','',el('h2','row','个人资料',el('span','push'),
     icon('编辑个人资料','✎',()=>editProfile(a))))
   const sig=field('个性签名',a.signature||'未设置')
   sig.append(icon('AI 生成并保存签名（模拟）','↻',()=>{
@@ -384,7 +390,7 @@ function onlineDetail(a) {
     toast('已更新演示签名')
   }))
   profile.append(field('昵称',a.nick),field('性别',a.gender||'未设置'),sig,field('拍一拍',a.pat||'未设置'))
-  const info=el('section','box',el('h2','row','账号信息',el('span','push'),
+  const info=el('section','',el('h2','row','账号信息',el('span','push'),
     icon('从微信同步资料','↻',()=>toast('已同步演示资料'))))
   info.append(field('微信号',a.alias),field('账号 ID','wx_demo_'+a.id),
     field('机器人 ID','native-'+a.id),field('Native 版本','4.12.1'))
@@ -393,7 +399,7 @@ function onlineDetail(a) {
   const reply=field('自动回复',a.replies?'已开启':'已关闭')
   reply.append(btn(a.replies?'关闭':'开启',()=>{a.replies=!a.replies;render()},'link'))
   const panel=el('div','stack',el('section','box',banner,bio),
-    el('div','profile-grid',profile,info),el('div','box pad',note,reply))
+    el('div','box profile-grid',profile,info,el('div','profile-settings',note,reply)))
   panel.id='detail'
   return panel
 }
