@@ -2602,10 +2602,13 @@ class NativeClient:
         async with asyncio.timeout(timeout):
             asset = await self._ready_file(await load(), message_id, max_bytes, guard, None, load)
         path = self.prefix + "/media/" + quote(asset["id"], safe="") + "/content"
-        with dest_path.open("wb") as out:
-            await self._download_content(
-                path, max_bytes=max_bytes, sink=out, guard=guard, total_seconds=timeout
-            )
+        try:
+            with dest_path.open("wb") as out:
+                await self._download_content(
+                    path, max_bytes=max_bytes, sink=out, guard=guard, total_seconds=timeout
+                )
+        except NativeAPIError as error:
+            raise _map_media_code(error.code, status=error.status) from None
         _check_guard(guard)
         if asset.get("byteLength") not in (None, dest_path.stat().st_size):
             raise MediaError("unavailable")

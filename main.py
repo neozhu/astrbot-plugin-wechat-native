@@ -622,6 +622,7 @@ class WeChatNativePlugin(Star):
             and has_plugin_tool(req, "wechat_save_attachment", __name__)
         ):
             attachment_tools.prepare_image_save(event)
+            await attachment_tools.direct_file_save(self, event)
 
     async def scope_profile_tools(self, event: AstrMessageEvent, req: ProviderRequest):
         filter_request_tools(event, req, owner_module=__name__, scope=PROFILE_TOOLS)
@@ -720,7 +721,8 @@ class WeChatNativePlugin(Star):
         保存附件时直接调用，不预告进度。引用图片保存后插件会直接回复结果，无需再回复。
         私聊无引用时仅可保存本人 5 分钟内唯一的图片或文件。默认私有，仅明确授权时指定其他目录。
         保存视频必须在当前消息中引用原视频。追问或重试时若缺少引用，请用户重新引用，不调用工具。
-        引用中的 [视频]、[图片] 由工具读取原件，无需链接，不要把占位符或保存请求写入摘要。
+        引用中的 [文件]、[视频]、[图片] 由工具读取原件。引用只显示文件名时仍可调用，无需链接。
+        不要把占位符或保存请求写入摘要。
         同一条保存请求只调用一次，根据工具结果回复，不要重复提交。
 
         Args:

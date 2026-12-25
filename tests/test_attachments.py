@@ -1137,6 +1137,14 @@ async def test_attachment_directory_link(tmp_path):
         "ambiguous",
         "group",
         "file",
+        "private_excel",
+        "group_excel",
+        "missing_excel",
+        "incomplete_excel",
+        "remote_excel",
+        "forbidden_excel",
+        "download_excel",
+        "expired_excel",
         "recall",
         "wrong_chat",
         "video",
@@ -1175,12 +1183,14 @@ async def test_save_chat_image_or_group_file(serve, tmp_path, case):
 
     group = case not in (
         "private", "private_video", "private_image", "untitled_video", "recent", "ambiguous",
-        "private_standard", "private_auto", "named_auto", "failed_auto",
+        "private_standard", "private_auto", "named_auto", "failed_auto", "private_excel",
     )
     thread = "team@chatroom" if group else "peer"
     from test_send_video import MP4
 
-    file = case == "file"
+    excel = case.endswith("_excel")
+    file = case == "file" or excel
+    filename = "比赛排兵布阵20261225.xlsx" if excel else "report.txt"
     video = case.endswith("video") or case == "video_recall"
     history = case in ("history", "truncated")
     text = case in ("text", "changed")
@@ -1223,7 +1233,7 @@ async def test_save_chat_image_or_group_file(serve, tmp_path, case):
         ref.update(type=1, embeddedText="不可信内容")
     elif file:
         original["appMessageType"] = ref["appMessageType"] = 6
-        ref["embeddedText"] = "report.txt"
+        ref["embeddedText"] = filename
     else:
         ref["embeddedImage"] = True
     trigger = message(
@@ -1234,6 +1244,12 @@ async def test_save_chat_image_or_group_file(serve, tmp_path, case):
         mentions=dict(state="known", self=group),
         body="保存这份资料",
     )
+    if excel:
+        trigger["body"] = ("@机器人\u2005" if group else "") + "请保存这份excel"
+    if case == "incomplete_excel":
+        ref["senderId"] = ""
+    if case == "remote_excel":
+        trigger["body"] = "请保存这份 Excel 文件 @机器人"
     if case in ("recent", "ambiguous"):
         trigger = message(body="保存刚才的图片")
     requests = {
@@ -1269,6 +1285,17 @@ async def test_save_chat_image_or_group_file(serve, tmp_path, case):
     if case == "failed_auto":
         plugin.context.llm_generate.side_effect = TimeoutError
     data = b"report" if file else b"broken" if case == "bad_image" else VALID_PNG
+    if excel:
+        from io import BytesIO
+
+        from openpyxl import Workbook
+
+        book = Workbook()
+        book.active["A1"] = "第一场"
+        stream = BytesIO()
+        book.save(stream)
+        data = stream.getvalue()
+        mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     if video:
         data = MP4 if case != "bad_video" else b"broken"
     reads = 0
@@ -1296,7 +1323,7 @@ async def test_save_chat_image_or_group_file(serve, tmp_path, case):
         if req.path.endswith("/messages/m1"):
             return web.json_response(trigger)
         if req.path.endswith("/messages"):
-            items = [original]
+            items = [] if case == "missing_excel" else [original]
             if case == "ambiguous":
                 items.append(dict(original, id="doc", serverId="900", type=49, appMessageType=6))
             return web.json_response(dict(items=items))
@@ -1317,6 +1344,8 @@ async def test_save_chat_image_or_group_file(serve, tmp_path, case):
                     return web.json_response(
                         {"error": {"code": "media_variant_unavailable"}}, status=409
                     )
+            elif excel:
+                assert await req.json() == dict(messageId="pic", quality="original")
             else:
                 assert await req.json() == dict(
                     messageId="pic", assetId="asset", quality="original"
@@ -1326,6 +1355,10 @@ async def test_save_chat_image_or_group_file(serve, tmp_path, case):
                 dict(id="job", state="completed", accountId="a", assetId="asset", messageId="pic")
             )
         if req.path.endswith("/messages/pic/media"):
+            if case == "forbidden_excel":
+                return web.json_response({"error": {"code": "insufficient_scope"}}, status=403)
+            if case == "expired_excel":
+                return web.json_response({"error": {"code": "media_expired"}}, status=409)
             if case in ("private_standard", "thumbnail_only", "original_only"):
                 items = [media_asset("original", message_id="pic", accountId="a")]
                 if case != "original_only":
@@ -1356,9 +1389,9 @@ async def test_save_chat_image_or_group_file(serve, tmp_path, case):
                                 "standard" if kind == "image" else "original"
                             ),
                             state="remote"
-                            if case == "transfer_video" and not transferred
+                            if case in ("transfer_video", "remote_excel") and not transferred
                             else "available",
-                            filename="report.txt",
+                            filename=filename,
                             content_type=mime,
                         )
                     ]
@@ -1371,6 +1404,8 @@ async def test_save_chat_image_or_group_file(serve, tmp_path, case):
             assert case in ("private_standard", "thumbnail_only")
             return web.Response(body=VALID_JPEG, content_type="image/jpeg")
         assert req.path.endswith("/media/asset/content")
+        if case == "download_excel":
+            return web.json_response({"error": {"code": "insufficient_scope"}}, status=403)
         if case in ("recall", "video_recall"):
             original["recall"] = {"state": "recalled"}
         if case == "revoked":
@@ -1422,6 +1457,32 @@ async def test_save_chat_image_or_group_file(serve, tmp_path, case):
             assert not json.loads(
                 await plugin.wechat_save_attachment(event, "架构图", dir_id="public")
             )["ok"]
+        if excel:
+            from test_tool_policy import registered, request
+
+            await plugin.scope_wechat_tools(event, request(registered()))
+            assert event.is_stopped()
+            store = await module("attachment_store").library(kv, ad.native_config, ad.meta().id)
+            failure = {
+                "missing_excel": "原消息",
+                "incomplete_excel": "引用信息",
+                "forbidden_excel": "文件读取权限",
+                "download_excel": "文件读取权限",
+                "expired_excel": "过期",
+            }.get(case)
+            if failure:
+                assert len(replies) == 1 and failure in replies[0]
+                assert not store.rows() and store.stats()["reserved"] == 0
+                return
+            if case == "remote_excel":
+                assert transferred
+            [item] = store.rows()
+            assert item["filename"] == filename and item["dir_id"] == "inbox"
+            assert item["source_thread"] == thread and item["source_message_id"] == "pic"
+            assert store.verify(item).read_bytes() == data
+            assert len(replies) == 1 and "已保存" in replies[0]
+            plugin.context.llm_generate.assert_not_awaited()
+            return
         if case == "wrong_chat":
             original["threadId"] = "other@chatroom"
         if check_reply:
@@ -1905,5 +1966,60 @@ async def test_save_chat_voice(serve, tmp_path, case):
             dict(action="preview", id=item["id"], sha256=item["sha256"], offset=0),
         )
         assert base64.b64decode(preview["data"]) == WAV
+    finally:
+        await ad.terminate()
+
+
+@pytest.mark.parametrize("mode", ["private", "mention", "all", "probability", "disabled"])
+async def test_file_shortcut_requires_explicit_authorized_request(serve, tmp_path, mode):
+    from dataclasses import replace
+
+    from test_adapter import message
+    from test_history_tools import tool_event
+    from test_tool_policy import registered, request
+
+    group = mode != "private"
+    msg = message(
+        threadId="room@chatroom" if group else "peer",
+        mentions=dict(state="known", self=group),
+        type=49,
+        appMessageType=57,
+        body="请保存这份excel",
+        quote=dict(type=49, appMessageType=6, senderId="user", serverId="899",
+                   state="unsupported", embeddedText="请保存这份excel.xlsx"),
+    )
+    ad, event, _ = await tool_event(serve, tmp_path, msg=msg, enable_attachments=True)
+    plugin = object.__new__(module("main").WeChatNativePlugin)
+
+    async def skipped(tools):
+        await plugin.scope_wechat_tools(event, request(tools))
+        assert not event.is_stopped()
+
+    try:
+        tools = registered()
+        await skipped(tools)
+        event.role = "admin"
+        await skipped([t for t in tools if t.name != "wechat_save_attachment"])
+        await skipped(registered(owner=False))
+        cfg = ad.native_config
+        for flag in ("enable_media", "enable_attachments"):
+            ad.native_config = replace(cfg, **{flag: False})
+            await skipped(tools)
+        ad.native_config = cfg
+        raw = event.message_obj.raw_message
+        for text in ("不要保存这份excel", "这个文件是什么", "保存到公开目录", "能保存吗？"):
+            raw["body"] = text
+            await skipped(tools)
+        if group:
+            raw["body"] = "请保存这份excel"
+            ad.native_config = replace(cfg, group_reply_mode=mode)
+            if mode == "disabled":
+                await skipped(tools)
+            raw["mentions"]["self"] = False
+            raw["quote"]["senderId"] = "bot"
+            await skipped(tools)
+            raw["mentions"]["self"] = True
+            ad.native_config = replace(cfg, allowed_groups=frozenset(["other@chatroom"]))
+            await skipped(tools)
     finally:
         await ad.terminate()
