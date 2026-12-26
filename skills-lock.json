@@ -1,0 +1,19 @@
+{
+  "skills": {
+    "cinetic": {
+      "commit": "3f7836b6b7b49f09c4b9768d8930b1ca8004164b",
+      "computedHash": "9a7d0c5886ce218f15644e826217b7c851707576cf814ced9263c4b72c14c3e0",
+      "skillPath": "skills/cinetic/SKILL.md",
+      "source": "Leonxlnx/cinetic",
+      "sourceType": "github"
+    },
+    "cinetic-studio": {
+      "commit": "3f7836b6b7b49f09c4b9768d8930b1ca8004164b",
+      "computedHash": "52e6d5ce32dba2bdfd313d0614a6b43060df380b775b3df4fb3f0260ef863151",
+      "skillPath": "skills/cinetic-studio/SKILL.md",
+      "source": "Leonxlnx/cinetic",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

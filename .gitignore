@@ -233,3 +233,5 @@ data/
 htmlcov/
 .superpowers/
 .scratch/
+.agents/skills/cinetic/
+.agents/skills/cinetic-studio/
