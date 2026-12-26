@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.29 — 2026-12-26
+
+- Adapt to `agent-wechat-native` v4.15.0 and v4.16.0 (now the recommended version). Preserve specific safe error codes for expired or ineligible single-message recalls (`recall_window_expired`, `not_eligible`), blocked Official Account articles (`article_blocked`), and expired send-receipt lookups (`idempotency_key_expired`, keeping `needs_review` without resubmitting).
+- Add opt-in static location receiving and sending (`enable_location`, disabled by default) on Native v4.15.0+, including AstrBot `Location` component conversion, quoted location lookup, `wechat_send_location` (WGS-84 and GCJ-02), and Dashboard-managed per-account saved locations with `wechat_list_saved_locations` and `wechat_send_saved_location`. Locations and coordinates may enter model context and host logs when enabled. [Locations & voice transcription](docs/features.md#静态位置与语音转写native-v4150)
+- Extend [Group Management](docs/features.md#面板群聊管理) on Native v4.15.0+ with owner-only Dashboard controls for promoting/demoting group administrators and toggling join approval, plus group-wide message pin viewing and unpinning in the Dashboard alongside `wechat_list_group_pins` and `wechat_set_group_pin` in group chats (never replacing the earliest pin at the 5-pin limit).
+- Add `voice_transcription_provider` (`astrbot` default, `wechat`, `wechat_fallback`) on Native v4.15.0+ to optionally use WeChat native voice transcription with single-fallback support to AstrBot ASR and consistent recall/error handling during post-fetch verification.
+- Refine the Account Management remark edit button and quick account selector layout in the Dashboard.
+
 ## 0.4.28 — 2026-12-25
 
 - Save quoted WeChat files directly to the attachment inbox when an AstrBot administrator gives a simple command such as “请保存这份 Excel”. The plugin retrieves the original without waiting for the model to call `wechat_save_attachment`. Group requests require a real @mention. Failed saves now distinguish incomplete quotes, missing originals, expired files, and insufficient read permissions.

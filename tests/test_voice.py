@@ -108,6 +108,10 @@ class VoiceEnv:
                 await self.hooks["content"]()
             return web.Response(body=self.contents[path.split("/")[-2]], content_type="audio/wav")
         if req.method == "GET" and "/messages/" in path:
+            if "message" in self.hooks:
+                custom = await self.hooks["message"](path.rsplit("/", 1)[-1])
+                if custom is not None:
+                    return custom
             return web.json_response(self.messages[path.rsplit("/", 1)[-1]])
         if req.method == "POST" and path.endswith("/media-transfers"):
             msg_id = path.split("/")[-2]
@@ -1159,5 +1163,97 @@ async def test_location_after_recent_voice_rechecks_recall(serve, tmp_path):
         reply = json.loads(await plugin.wechat_send_location(event, "地点", 0, 0))
         assert not reply["ok"]
         assert not any(path.endswith("/sends") for _, path in result.requests)
+    finally:
+        await result.adapter.terminate()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "direct_recalled",
+        "direct_unavailable",
+        "quoted_original_recalled",
+        "quoted_trigger_recalled",
+        "quoted_original_unavailable",
+        "direct_missing_scope",
+    ],
+)
+async def test_voice_input_maps_native_api_errors_on_recheck(serve, tmp_path, case):
+    quoted = case.startswith("quoted_")
+    voice = message(type=34, body=None)
+    request = (
+        message(
+            id="q",
+            serverId="901",
+            type=49,
+            appMessageType=57,
+            body="他说什么",
+            quote=dict(type=34, serverId="900", senderId="user", state="unsupported"),
+        )
+        if quoted
+        else voice
+    )
+    result = await env(
+        serve,
+        tmp_path,
+        request,
+        voice_transcription_provider="wechat" if quoted else "astrbot",
+    )
+    result.adapter.client.native_version = (4, 16, 0)
+    result.add_voice(voice)
+    pending_error = False
+
+    async def arm_error():
+        nonlocal pending_error
+        pending_error = True
+
+    async def transcript():
+        nonlocal pending_error
+        pending_error = True
+        return web.json_response({"status": "done", "provider": "wechat", "text": "明天见"})
+
+    async def message_hook(msg_id):
+        nonlocal pending_error
+        if not pending_error:
+            return None
+        target = "q" if case == "quoted_trigger_recalled" else "m1"
+        if msg_id != target:
+            return None
+        pending_error = False
+        if case.endswith("_recalled"):
+            return web.json_response({"error": {"code": "message_recalled"}}, status=410)
+        if case == "direct_missing_scope":
+            return web.json_response({"error": {"code": "insufficient_scope"}}, status=403)
+        return web.Response(status=503)
+
+    result.hooks["message"] = message_hook
+    if quoted:
+        result.hooks["transcript"] = transcript
+    else:
+        result.hooks["content"] = arm_error
+    try:
+        if quoted:
+            result.adapter.state.accept("1", "m1", "peer", "900", "ignored")
+            await drain_voice(result, request, "2")
+        else:
+            await drain_voice(result, voice)
+        assert result.queue.empty()
+        trigger_id = request["id"]
+        if case == "direct_recalled":
+            assert not result.posts
+            assert result.adapter.state.message_status(trigger_id) == "recalled"
+        elif case == "quoted_original_recalled":
+            assert not result.posts
+            assert result.adapter.state.message_status(trigger_id) == "no_reply"
+        elif case == "quoted_trigger_recalled":
+            assert not result.posts
+            assert result.adapter.state.message_status(trigger_id) == "recalled"
+        elif case in {"direct_unavailable", "quoted_original_unavailable"}:
+            assert len(result.posts) == 1
+            assert "语音无法读取" in result.posts[0][1]["text"]
+            assert result.adapter.state.message_status(trigger_id) == "replied"
+        elif case == "direct_missing_scope":
+            assert len(result.posts) == 1
+            assert result.adapter.state.message_status(trigger_id) == "replied"
     finally:
         await result.adapter.terminate()

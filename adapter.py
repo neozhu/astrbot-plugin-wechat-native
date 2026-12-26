@@ -802,10 +802,23 @@ class WeChatNativeAdapter(Platform):
             raise MediaError("identity_changed", media_kind="voice")
 
     async def _voice_input(self, raw, wrapped, guard, deadline):
+        def map_api_error(error, *, quoted=False):
+            if error.status == 410 or error.code == "message_recalled":
+                if quoted:
+                    wrapped.set_extra("wechat_native_quote_invalidated", True)
+                return MediaError("recalled", media_kind="voice")
+            return MediaError(
+                "missing_scope" if error.status in {401, 403} else "unavailable",
+                media_kind="voice",
+            )
+
         direct = raw["type"] == 34
         if direct:
             audio = await self.client.fetch_voice(raw["id"], guard=guard)
-            original = await self.client.message(raw["id"])
+            try:
+                original = await self.client.message(raw["id"])
+            except NativeAPIError as error:
+                raise map_api_error(error) from None
             self._check_voice_trigger(raw, original)
         else:
             audio, original = await self._fetch_quote_original(raw, wrapped, guard, "voice")
@@ -826,8 +839,15 @@ class WeChatNativeAdapter(Platform):
             raise
         guard()
         if not direct:
-            await self._check_quote_original(raw, wrapped, original["id"])
-        self._check_voice_trigger(raw, await self.client.message(raw["id"]))
+            try:
+                await self._check_quote_original(raw, wrapped, original["id"])
+            except NativeAPIError as error:
+                raise map_api_error(error, quoted=True) from None
+        try:
+            latest = await self.client.message(raw["id"])
+        except NativeAPIError as error:
+            raise map_api_error(error) from None
+        self._check_voice_trigger(raw, latest)
         guard()
         if transcript:
             return None, transcript
