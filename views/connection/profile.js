@@ -1,5 +1,6 @@
 import {createAttachments} from "./attachments.js";
 import {createGroupView} from "./groups.js";
+import {createContacts} from "./contacts.js";
 import {createToast} from "./toast.js";
 
 const byId = id => document.getElementById(id);
@@ -65,6 +66,8 @@ function line(name, value, copy = false) {
 export function createProfileView(bridge, select, onLogout, onAccountSwitch, toggleLogin) {
   const attachments = createAttachments(bridge, select);
   const groups = createGroupView(bridge, select);
+  const contacts = createContacts(bridge, select);
+  byId("profile-content").querySelector(".profile-identity").prepend(buildHeroBackdrop());
   const overview = byId("overview-view");
   const account = byId("account-view");
   const content = byId("profile-content");
@@ -123,6 +126,7 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
   }
 
   function clear() {
+    contacts.reset();
     hideToast();
     epoch++;
     busy = false;
@@ -286,9 +290,10 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
     images.avatar.setAttribute("aria-label", images.avatar.title);
     for (const id of ["change-cover", "edit-profile"]) byId(id).disabled = !editable;
     byId("personal-qr").disabled = !info.editable;
-    byId("personal-qr").after(logout);
+    byId("sync-profile").after(logout);
     renderPlaces(info.locations);
     content.hidden = false;
+    contacts.bind(info.contactScope, p.nickname);
   }
 
   function renderPlaces(locations) {
@@ -568,6 +573,7 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
 
   function renderAccountDetail() {
     const selected = selectedAccount();
+    if (!selected?.current || isPendingAccount(selected) || !online) contacts.reset();
     loginRemark.hidden = !login || !selected?.current || selected.bound !== false || isPendingAccount(selected);
     if (!loginRemark.hidden && loginLabel.defaultValue !== cleanLabel(selected)) {
       loginLabel.value = loginLabel.defaultValue = cleanLabel(selected);

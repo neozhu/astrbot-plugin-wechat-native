@@ -10,6 +10,7 @@ from . import attachment_panel
 from .account_panel import AccountPanel
 from .config import PLUGIN_ID, NativeConfig
 from .connection_probe import probe_connection, saved_robots
+from .contact_panel import ContactPanel
 from .group_panel import GroupPanel
 from .login_session import LoginError
 from .own_profile import ProfilePanel, generate_signature
@@ -44,6 +45,7 @@ class ConnectionView:
         self._name_cache = ThreadNameCache()
         self.profiles = ProfilePanel(login_sessions.kv) if login_sessions else None
         self.group_panel = GroupPanel(login_sessions.kv) if login_sessions else None
+        self.contact_panel = ContactPanel(login_sessions.kv) if login_sessions else None
 
     async def accounts(self):
         try:
@@ -70,16 +72,31 @@ class ConnectionView:
         return await attachment_panel.endpoint(self, "download")
 
     async def groups(self):
+        return await self._directory(self.group_panel, "群聊")
+
+    async def contacts(self):
+        return await self._directory(self.contact_panel, "联系人")
+
+    async def _directory(self, panel, title):
         try:
             self._authorize_login()
             values = await request.json()
             if not isinstance(values, dict) or request.query:
-                raise LoginError("群聊请求参数无效", 400)
+                raise LoginError(f"{title}请求参数无效", 400)
             bot = next((r for r in saved_robots(self.context, enabled_only=True)
                         if r["id"] == values.get("bot_id")), None)
             if not bot:
                 raise LoginError("请选择已启用的机器人", 404)
-            return _json(await self.group_panel.handle(bot, values))
+            if panel is self.contact_panel:
+                adapter = (
+                    self.context.get_platform_inst(bot["id"])
+                    if getattr(self.context, "platform_manager", None)
+                    else None
+                )
+                return _json(
+                    await panel.handle(bot, values, actor=request.username, adapter=adapter)
+                )
+            return _json(await panel.handle(bot, values))
         except LoginError as error:
             return json_response(
                 {"reason": error.reason},
@@ -87,7 +104,7 @@ class ConnectionView:
                 headers={"Cache-Control": "no-store"},
             )
         except Exception:
-            return _json({"reason": "群聊请求未完成，请刷新核对。"})
+            return _json({"reason": f"{title}请求未完成，请刷新核对。"})
 
     async def profile(self):
         try:

@@ -13,6 +13,8 @@ from .friend_requests import (
     LABEL_ACTIONS,
     LABEL_KEYLESS,
     LABEL_METHODS,
+    catalog_applied,
+    catalog_edit_hash,
     contact_label_ids,
     contact_label_version,
     label_edit,
@@ -22,6 +24,7 @@ from .friend_requests import (
     label_set_target,
     legacy_label_target,
     read_contact_for_labels,
+    read_label_catalog,
 )
 from .moments import MOMENT_ACTIONS, recover_moment
 from .native_client import NativeAPIError, valid_message_page
@@ -78,6 +81,12 @@ class WeChatActions:
             if operation is None:
                 if row["operation_id"]:
                     operation = await client.operation(row["operation_id"])
+                elif action in LABEL_METHODS:
+                    labels = await read_label_catalog(self.adapter.client)
+                    if catalog_applied(row, labels):
+                        self.adapter.state.finish_action(row["key"], "success")
+                        return result(action, "success", message="已核对当前标签状态。")
+                    return result(action, "needs_review")
                 elif action in LEGACY_GROUP_ACTIONS:
                     # Native v4.1 removed this route. Older servers can still recover by key.
                     operation = await client.group_mutation_by_key(row["key"])
@@ -195,7 +204,11 @@ class WeChatActions:
                 item = await read_contact_for_labels(ctx, data["username"])
                 context(ctx.event, friends=True)
                 labels = contact_label_ids(item)
-                if labels is not None and set(labels) == set(data["label_ids"]):
+                if (
+                    labels is not None
+                    and not item.get("labelsTruncated")
+                    and set(labels) == set(data["label_ids"])
+                ):
                     store.finish_action(row["key"], "state_confirmed")
                     return label_set_result("state_confirmed"), False
                 can_retry = True
@@ -236,6 +249,9 @@ class WeChatActions:
             or ("labelIds" in payload and not label_set_matches(row, peer, payload["labelIds"]))
         ):
             raise ToolError("needs_review")
+        if state == "partial" or remote == "partial" or payload.get("partial") is True:
+            store.finish_action(row["key"], "needs_review", operation_id)
+            return label_set_result("partial", operation_id), False
         if state == "succeeded" and remote == "accepted":
             if peer is None or "labelIds" not in payload:
                 raise ToolError("needs_review")
@@ -263,7 +279,7 @@ class WeChatActions:
                 elif row["action"] in MOMENT_ACTIONS:
                     current = store.action_intent(row["account"], row["thread"], row["trigger"])
                     await recover_moment(self.adapter, current)
-                elif row["action"] == "set_labels":
+                elif row["action"] in LABEL_ACTIONS:
                     async with self.label_set_lock:
                         current = store.action_intent(row["account"], row["thread"], row["trigger"])
                         await self.inspect(current)
@@ -500,6 +516,8 @@ class WeChatActions:
                 return result(action, "not_available", message="企微联系人不支持普通微信标签。")
             async with self.label_set_lock:
                 return await self.set_contact_labels(ctx, target, data, retry_unconfirmed)
+        from .contact_actions import check_panel_edit
+
         store = self.adapter.state
         existing = store.action_intent(ctx.account, ctx.thread, ctx.message_id)
         if existing:
@@ -508,17 +526,24 @@ class WeChatActions:
             value = await self.inspect(existing)
             value["replayed"] = True
             return value
-        previous = store.recent_action(ctx.account, ctx.thread, action, target=target)
-        if previous and previous["status"] in {"pending", "needs_review"}:
+        param_hash = catalog_edit_hash(data)
+        for previous in store.pending_label_actions(ctx.account):
+            if previous["action"] != action or previous["target"] != target:
+                continue
             prior = await self.inspect(previous)
-            if prior["status"] not in FINAL:
+            if (
+                prior["status"] not in FINAL
+                or prior["status"] == "success"
+                and previous["param_hash"] == param_hash
+            ):
                 return prior
         client = self.adapter.admin_client
         if client is None:
             raise ToolError("configuration_error")
         await client.open()
         context(ctx.event, friends=True)
-        param_hash = hashlib.sha256(json.dumps(data).encode()).hexdigest()
+        await check_panel_edit(ctx, action, target)
+        context(ctx.event, friends=True)
         key, row, fresh = self.claim(ctx, action, target, param_hash)
         if not fresh:
             return await self.inspect(row)
@@ -528,7 +553,9 @@ class WeChatActions:
             return await self.mutation_error(row, error)
         return await self.settle(ctx, row, operation)
 
-    async def set_contact_labels(self, ctx, target, data, retry_unconfirmed):
+    async def set_contact_labels(self, ctx, target, data, retry_unconfirmed, *, item=None):
+        from .contact_actions import check_panel_edit
+
         context(ctx.event, friends=True)
         action, store = "set_labels", self.adapter.state
         existing = store.action_intent(ctx.account, ctx.thread, ctx.message_id)
@@ -539,6 +566,8 @@ class WeChatActions:
             }:
                 raise ToolError("invalid_request")
             value, _ = await self.inspect_label_set(existing, ctx=ctx, data=data)
+            if value["ok"] and not label_set_matches(existing, **data):
+                return label_change_not_submitted()
             value["replayed"] = True
             return value
         previous = store.recent_label_set(
@@ -546,6 +575,8 @@ class WeChatActions:
         )
         if previous and previous["status"] in {"pending", "needs_review"}:
             prior, can_retry = await self.inspect_label_set(previous, ctx=ctx, data=data)
+            if prior["ok"] and not label_set_matches(previous, **data):
+                return label_change_not_submitted()
             definite_failure = prior["status"] in {"failed", "permission_denied"} and can_retry
             if retry_unconfirmed:
                 if not (can_retry and label_set_matches(previous, **data)):
@@ -554,11 +585,15 @@ class WeChatActions:
                 return prior
         elif retry_unconfirmed:
             raise ToolError("invalid_request")
+        await check_panel_edit(ctx, "labelIds", data["username"])
         client = self.adapter.admin_client
         if client is None or client.account_id != ctx.account:
             raise ToolError("configuration_error")
         await client.open()
-        item = await read_contact_for_labels(ctx, data["username"])
+        if item is None:
+            item = await read_contact_for_labels(ctx, data["username"])
+        elif set(contact_label_ids(item)) == set(data["label_ids"]):
+            return label_set_result("state_confirmed")
         version = contact_label_version(item)
         context(ctx.event, friends=True)
         keyed = self.label_sets_use_key()
@@ -581,6 +616,12 @@ class WeChatActions:
             value, _ = await self.inspect_label_set(row, ctx=ctx, data=data)
             return value
         return await self.settle(ctx, row, operation)
+
+
+def label_change_not_submitted():
+    return result(
+        "set_labels", "needs_review", message="已核对上次操作，本次标签变更未提交，请同步后再确认。"
+    )
 
 
 def label_set_result(status, operation_id=None):
@@ -682,6 +723,9 @@ async def run_action(event, action, value=None, **params):
             if action == "recall_own_message":
                 return encode(await actions.recall(ctx, **params))
             if action in LABEL_ACTIONS:
+                if action in LABEL_METHODS:
+                    async with actions.label_set_lock:
+                        return encode(await actions.change_label(ctx, action, **params))
                 return encode(await actions.change_label(ctx, action, **params))
             return encode(await actions.change_group(ctx, action, value))
     except Exception as error:

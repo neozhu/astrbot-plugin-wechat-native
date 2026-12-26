@@ -91,6 +91,18 @@ def _contact_profile(row, username):
     return profile
 
 
+def refresh_status(payload):
+    if not isinstance(payload, dict) or payload.get("coverage") != "known_identity":
+        return "needs_review"
+    if (
+        payload.get("profileProjection") == "complete"
+        and payload.get("failedItems") == 0
+        and payload.get("recordCount") == 1
+    ):
+        return "success"
+    return "failed"
+
+
 class ContactDetails:
     def __init__(self, adapter):
         self.adapter = adapter
@@ -153,6 +165,15 @@ class ContactDetails:
         if isinstance(labels, list) and len(labels) > 20:
             contact["labelsTruncated"] = True
         if include_profile:
+            for flag in ("starred", "blocked"):
+                if type(row.get(flag)) is bool:
+                    contact[flag] = row[flag]
+            if isinstance(row.get("privacy"), dict):
+                contact["privacy"] = {
+                    key: row["privacy"][key]
+                    for key in ("chatsOnly", "hideMyPosts", "hideTheirPosts")
+                    if type(row["privacy"].get(key)) is bool
+                }
             profile = _contact_profile(row, username)
             contact["profile"] = profile
             if any(value is None for value in profile.values()):
@@ -224,18 +245,7 @@ class ContactDetails:
                     store.finish_friend_operation(key, status, op_id)
                     state = op.get("state")
                     if state == "succeeded":
-                        status = "needs_review"
-                        if (
-                            isinstance(payload, dict)
-                            and payload.get("coverage") == "known_identity"
-                        ):
-                            status = (
-                                "success"
-                                if payload.get("profileProjection") == "complete"
-                                and payload.get("failedItems") == 0
-                                and payload.get("recordCount") == 1
-                                else "failed"
-                            )
+                        status = refresh_status(payload)
                         break
                     if state in {"failed", "cancelled"}:
                         status = "failed"

@@ -71,6 +71,7 @@ MESSAGES = {
     "not_recallable": "这条消息目前无法撤回",
     "rate_limited": "操作太频繁，请稍后再试",
     "pending": "操作已受理，仍在处理中",
+    "partial": "修改仅部分生效，请先同步资料核对",
     "needs_review": "操作结果暂时无法确认，请勿重复提交",
     "failed": "操作未能完成",
 }

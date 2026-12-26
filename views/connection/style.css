@@ -1595,7 +1595,7 @@ article.profile-card { overflow: hidden; }
   margin: 8px 6px 0;
 }
 #account-summary { overflow: hidden; }
-.account-hero {
+.account-hero, .profile-identity {
   --hero-sun: light-dark(#fff9de, #fde68a4d);
   --hero-m1: light-dark(#abcdf7, #2c4a75);
   --hero-m2: light-dark(#82b4ee, #233c63);
@@ -1618,7 +1618,7 @@ article.profile-card { overflow: hidden; }
     linear-gradient(110deg, #1b2840, #1e3a5f)
   );
 }
-.account-hero > svg {
+.account-hero > svg, .profile-identity > svg {
   position: absolute;
   right: 0;
   top: 0;
@@ -1828,21 +1828,8 @@ form.place-editor { gap: 12px; }
 @media (prefers-reduced-motion: reduce) {
   #panel-toast[data-state="loading"]::before { animation: none; }
 }
-#profile-cover {
-  height: clamp(150px,18vw,225px);
-  position: relative;
-  background: linear-gradient(155deg,#32598e,#7eb2cc 66%,#f7deb4);
-}
 #account-view #view-cover { background: transparent; width: 100%; height: 100%; padding: 0; border: none; }
-#profile-cover img, #profile-avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
-#account-view #change-cover {
-  position: absolute;
-  right: 16px;
-  top: 14px;
-  color: white;
-  background: #0d203982;
-  border-color: #ffffff66;
-}
+#view-cover img, #profile-avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .profile-identity { padding: 18px 26px; gap: 20px; }
 .profile-account-actions { display: flex; gap: 10px; }
 #account-view #profile-avatar {

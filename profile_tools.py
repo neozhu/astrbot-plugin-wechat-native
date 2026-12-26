@@ -8,7 +8,15 @@ from astrbot.api.message_components import Image
 
 from .native_client import MediaError, NativeAPIError, SendError
 from .own_profile import FIELDS, MIN_VERSION, digest, matches, valid_patch
-from .tool_support import ToolError, context, encode, error_result, is_native_event, result
+from .tool_support import (
+    ToolError,
+    context,
+    encode,
+    error_result,
+    is_native_event,
+    is_tool_error,
+    result,
+)
 
 GET_PROFILE = "wechat_get_own_profile"
 UPDATE_PROFILE = "wechat_update_own_profile"
@@ -17,7 +25,13 @@ UPDATE_PROFILE = "wechat_update_own_profile"
 def _context(event, action):
     if not is_native_event(event):
         raise ToolError("permission_denied")
-    ctx = context(event, account_admin=True, send=True)
+    try:
+        ctx = context(event, account_admin=True, send=True)
+    except Exception as error:
+        # A retained profile tool may call into a newer tool_support generation.
+        if not is_tool_error(error):
+            raise
+        raise ToolError(error.status, error.reason) from None
     mode = getattr(ctx.adapter.native_config, "profile_management_mode", "disabled")
     version = ctx.adapter.client.native_version
     if ctx.thread.endswith("@im.chatroom") or mode not in ("read", "edit"):

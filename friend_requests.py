@@ -25,6 +25,10 @@ FRIEND_TOOLS = {
     "wechat_list_contact_labels",
     "wechat_manage_contact_label",
     "wechat_set_contact_labels",
+    "wechat_set_contact_remark",
+    "wechat_set_contact_starred",
+    "wechat_update_contact_labels",
+    "wechat_get_friend_request",
 }
 LABEL_METHODS = {"create_label": "POST", "rename_label": "PATCH", "delete_label": "DELETE"}
 LABEL_ACTIONS = {*LABEL_METHODS, "set_labels"}
@@ -166,6 +170,42 @@ def label_edit(action, *, username="", label_ids=None, label_id=None, name=""):
     }
 
 
+def catalog_edit_hash(fields):
+    # Keep the existing action_intents encoding, including the order of fields.
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
+async def read_label_catalog(client):
+    data = await client.contact_labels()
+    rows = data.get("items")
+    if (
+        data.get("accountId", client.account_id) != client.account_id
+        or not isinstance(rows, list)
+        or data.get("nextCursor")
+        or data.get("partial")
+        or not all(
+            _safe_label(t) and t.get("accountId", client.account_id) == client.account_id
+            for t in rows
+        )
+    ):
+        raise NativeAPIError(502)
+    # Match exact names before applying display whitespace and length limits.
+    return [{"id": t["id"], "name": t["name"]} for t in rows]
+
+
+def catalog_applied(row, labels):
+    action, target = row["action"], row["target"]
+    if action == "delete_label":
+        return all(_hash(t["id"]) != target for t in labels)
+    if action == "create_label":
+        return any(_hash(t["name"]) == target for t in labels)
+    return any(
+        _hash(t["id"]) == target
+        and catalog_edit_hash({"label_id": t["id"], "name": t["name"]}) == row["param_hash"]
+        for t in labels
+    )
+
+
 def label_receipt(row, payload):
     action = row["action"]
     if action == "delete_label":
@@ -173,11 +213,10 @@ def label_receipt(row, payload):
     label = _safe_label(payload.get("label"))
     if label is None:
         return False, {}
-    identifier = payload["label"]["name"] if action == "create_label" else label["id"]
     fields = {"items": [label]}
     if action == "create_label":
         fields["reused"] = payload.get("reused") is True
-    return _hash(identifier) == row["target"], fields
+    return catalog_applied(row, [payload["label"]]), fields
 
 
 async def read_contact_for_labels(ctx, username):
@@ -284,7 +323,7 @@ class FriendRequests:
         self.adapter = adapter
         self.contact_details = ContactDetails(adapter)
         self._references = {}
-        self._mutation_lock = asyncio.Lock()
+        self.mutation_lock = asyncio.Lock()
 
     @property
     def account(self):
@@ -293,30 +332,30 @@ class FriendRequests:
     def reference_owner(self, ctx):
         return ctx.account, ctx.sender, self.adapter.contact_cards.generation
 
-    async def check_wecom_source(self, ctx, group_id, peer_id):
-        adapter = self.adapter
-        allowed = adapter.native_config.allowed_groups
+    @staticmethod
+    async def check_wecom_source(client, allowed, group_id, peer_id, ctx=None):
         if allowed and group_id not in allowed:
             raise ToolError("permission_denied", "wecom_group_not_allowed")
-        group = await adapter.client.group(group_id)
+        group = await client.group(group_id)
         if (
-            group.get("accountId", ctx.account) != ctx.account
+            group.get("accountId", client.account_id) != client.account_id
             or group.get("id") != group_id
             or group.get("roomId") != group_id
             or group.get("deleted") is True
             or group.get("isInGroup") is not True
         ):
             raise ToolError("permission_denied", "wecom_group_not_verified")
-        context(ctx.event, friends=True)
-        lookup = await adapter.client.group_member(group_id, peer_id)
+        if ctx is not None:
+            context(ctx.event, friends=True)
+        lookup = await client.group_member(group_id, peer_id)
         member = lookup.get("member")
         if (
-            lookup.get("accountId", ctx.account) != ctx.account
+            lookup.get("accountId", client.account_id) != client.account_id
             or lookup.get("groupId") != group_id
             or lookup.get("username") != peer_id
             or lookup.get("state") != "present"
             or not isinstance(member, dict)
-            or member.get("accountId", ctx.account) != ctx.account
+            or member.get("accountId", client.account_id) != client.account_id
             or member.get("groupId", group_id) != group_id
             or member.get("threadId", group_id) != group_id
             or member.get("id") != peer_id
@@ -353,7 +392,9 @@ class FriendRequests:
                 return result(
                     action, "not_available", message="无法确认 Native 支持企微群来源查询。"
                 )
-            await self.check_wecom_source(ctx, group_id, query)
+            await self.check_wecom_source(
+                client, self.adapter.native_config.allowed_groups, group_id, query, ctx
+            )
             context(ctx.event, friends=True)
             if owner != self.reference_owner(ctx):
                 raise ToolError("permission_denied", "login_generation_changed")
@@ -422,10 +463,15 @@ class FriendRequests:
             message = "找到微信用户，当前无法发送好友申请。"
         return result("search_contact", "success", message=message, **fields)
 
-    async def list_contacts(self, search, relation, cursor):
+    async def list_contacts(self, search, relation, cursor, category=""):
         limit = 12
         page_args(limit, cursor)
         if relation not in (*CONTACT_RELATIONS, "all"):
+            raise ToolError("invalid_request")
+        if not isinstance(category, str) or (
+            category not in ("", "starred", "blocked", "untagged")
+            and not (category.isdecimal() and len(category) <= 10 and _label_id(int(category)))
+        ):
             raise ToolError("invalid_request")
         if not isinstance(search, str) or len(search.encode()) > 256:
             raise ToolError("invalid_request")
@@ -455,6 +501,15 @@ class FriendRequests:
             ):
                 raise NativeAPIError(502)
             item = {"username": username, "relation": actual}
+            if category in ("starred", "blocked") and row.get(category) is not True:
+                continue
+            if category == "untagged" and (row.get("labelsTruncated") or row.get("labels") != []):
+                continue
+            if category.isdecimal() and int(category) not in (contact_label_ids(row) or []):
+                continue
+            for flag in ("starred", "blocked"):
+                if type(row.get(flag)) is bool:
+                    item[flag] = row[flag]
             for key in ("displayName", "alias", "remark"):
                 if value := _text(row.get(key), 80):
                     item[key] = value
@@ -515,10 +570,15 @@ class FriendRequests:
             dataOnly=True,
         )
 
-    async def pages(self, search=""):
+    async def pages(self, search="", direction="incoming"):
+        if direction not in ("incoming", "outgoing"):
+            raise ToolError("invalid_request")
+        incoming = direction == "incoming"
         cursor, seen = "", set()
         while True:
-            page = await self.adapter.client.contact_requests(cursor=cursor, search=search)
+            page = await self.adapter.client.contact_requests(
+                cursor=cursor, search=search, direction=direction, actionable=incoming
+            )
             if not isinstance(page.get("items"), list):
                 raise NativeAPIError(502)
             items = [
@@ -527,7 +587,7 @@ class FriendRequests:
                 if isinstance(item, dict)
                 and item.get("accountId", self.account) == self.account
                 and _opaque(item.get("id"))
-                and _incoming(item)
+                and (_incoming(item) if incoming else item.get("direction") == "outgoing")
             ]
             yield page.get("asOfEventCursor"), items
             cursor = page.get("nextCursor")
@@ -537,18 +597,21 @@ class FriendRequests:
                 raise NativeAPIError(502)
             seen.add(cursor)
 
-    async def list(self, search):
+    async def list(self, search, direction="incoming"):
         if not isinstance(search, str) or len(search) > 128:
             raise ToolError("invalid_request")
         search = search.strip()
         items, count = [], 0
-        async for _, page in self.pages(search):
+        async for _, page in self.pages(search, direction):
             for item in page:
                 if search.casefold() not in _text(item.get("displayName"), 512).casefold():
                     continue
                 count += 1
                 if len(items) < 12:
-                    items.append(_preview(item))
+                    preview = _preview(item)
+                    if direction == "outgoing":
+                        preview["isContact"] = item.get("isContact") is True
+                    items.append(preview)
         return result(
             "list_requests",
             "success",
@@ -560,7 +623,7 @@ class FriendRequests:
             if count > len(items)
             else "查询已完成。"
             if count
-            else "没有匹配的待处理好友申请。",
+            else "没有匹配的好友申请。",
         )
 
     async def detail(self, request_id):
@@ -577,7 +640,7 @@ class FriendRequests:
         admin = adapter.admin_client
         if admin is None or admin.account_id != ctx.account:
             return _outcome(action, "configuration_error")
-        async with track_send_task(adapter), self._mutation_lock:
+        async with track_send_task(adapter), self.mutation_lock:
             context(ctx.event, friends=True)
             await admin.open()
             return await self._mutate(ctx, action, admin, recipient_ref, message, request_id)
@@ -591,7 +654,7 @@ class FriendRequests:
         adapter = self.adapter
         cards = adapter.contact_cards
         admin = adapter.admin_client
-        async with track_send_task(adapter), self._mutation_lock:
+        async with track_send_task(adapter), self.mutation_lock:
             card_context(ctx.event, add=True)
             source = cards.locate(ctx, message_id)
             generation = cards.generation
@@ -761,6 +824,14 @@ class FriendRequests:
                 peer_hash = _hash("wecom-contact", peer_id)
         if existing and existing["revision_hash"] == revision:
             return _outcome(action, existing["status"], existing["operation_id"])
+        from .contact_actions import check_panel_edit
+
+        await check_panel_edit(
+            ctx,
+            action,
+            target if sending else request_id,
+            request_version=None if sending else version,
+        )
         context(ctx.event, friends=True)
         key = "astrbot-friend-" + _hash(
             ctx.account, self.adapter.meta().id, action, target, revision
@@ -970,7 +1041,32 @@ async def run_friend(event, action, **params):
         elif action == "list_contact_labels":
             output = await service.list_labels(params["refresh"])
         elif action == "list_requests":
-            output = await service.list(params["search"])
+            output = await service.list(**params)
+        elif action == "get_request":
+            if not _opaque(params["request_id"]):
+                raise ToolError("invalid_request")
+            item = await service.detail(params["request_id"])
+            context(event, friends=True)
+            output = result(
+                action,
+                "success",
+                items=[_preview(item)],
+                actionable=_incoming(item),
+                isContact=item.get("isContact") is True,
+                direction=_text(item.get("direction"), 16),
+                dataOnly=True,
+            )
+        elif action in ("remark", "starred", "update_contact_labels"):
+            from .contact_actions import edit_friend
+
+            edit = action
+            if action == "update_contact_labels":
+                mode = params.pop("mode")
+                if mode not in ("add", "remove") or not params["value"]:
+                    raise ToolError("invalid_request")
+                edit = mode + "_labels"
+            output = await edit_friend(ctx, edit, **params)
+            output["action"] = action
         else:
             output = await service.mutate(ctx, action, **params)
     except Exception as error:

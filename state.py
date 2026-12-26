@@ -637,6 +637,17 @@ class StateStore:
                 (key,),
             )
 
+    def pending_label_actions(self, account):
+        return [
+            dict(row)
+            for row in self.db.execute(
+                "SELECT * FROM action_intents WHERE account=? "
+                "AND action IN ('create_label','rename_label','delete_label') "
+                "AND status IN ('needs_review','pending','partial') ORDER BY created",
+                (account,),
+            )
+        ]
+
     def recent_label_set(self, account, target, legacy_target):
         row = self.db.execute(
             "SELECT * FROM action_intents WHERE account=? AND action='set_labels' "

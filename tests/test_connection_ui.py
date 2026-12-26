@@ -1094,7 +1094,7 @@ def test_saved_location_card(page):
           return {ok:true};
         }
         return {profile:{nickname:"昵称",gender:"male",region:{},cover:{}},
-                locations,revision:"profile",editable:false};
+                locations,revision:"profile",editable:false,contactScope:"first"};
       };
     }""")
     start_check(page)
@@ -1123,9 +1123,16 @@ def test_saved_location_card(page):
     dialog.get_by_label("位置名称", exact=True).fill("新门店")
     dialog.get_by_role("button", name="保存位置").click()
     expect(card).to_contain_text("新门店")
+    page.click('[data-account-tab="contacts"]')
+    expect(card).not_to_be_visible()
+    page.click('[data-account-tab="profile"]')
+    expect(card).to_contain_text("新门店")
     page.set_viewport_size({"width": 375, "height": 780})
     card.get_by_role("button", name="删除").click()
     expect(dialog).to_contain_text("新门店")
+    dialog.get_by_role("button", name="取消").click()
+    expect(card).to_contain_text("新门店")
+    card.get_by_role("button", name="删除").click()
     dialog.get_by_role("button", name="确认删除").click()
     expect(card).to_contain_text("暂无常用位置")
 
@@ -1240,7 +1247,7 @@ def test_profile_icons_copy_and_sync_toast(page):
     page.get_by_role("button", name="复制机器人 ID").click()
     assert page.evaluate("window.copied") == "native-1"
     expect(toast).to_contain_text("已复制")
-    sync = page.get_by_role("heading", name="账号信息").get_by_role("button", name="从微信同步资料")
+    sync = page.locator(".profile-account-actions").get_by_role("button", name="从微信同步资料")
     expect(sync.locator("svg")).to_be_visible(timeout=1000)
     expect(sync).to_have_text("")
     sync.click()
@@ -3050,3 +3057,378 @@ def test_group_permission_review_after_lost_response(page):
     expect(approval).to_be_enabled()
     expect(approval).to_be_checked()
     assert page.evaluate("window.permissionWrites") == 1
+
+
+def test_contact_tabs_round_trip(page):
+    page.set_viewport_size({"width": 1280, "height": 800})
+    open_view(page, [{"id": "native-1"}])
+    page.evaluate("""() => {
+      const original = window.AstrBotPluginView.apiPost;
+      const contact = {username:"wxid_alice",displayName:"小林",relation:"friend",labels:[],
+                       revision:"v",versioned:true,remark:"",starred:false,blocked:false};
+      const labels = [];
+      window.AstrBotPluginView.apiPost = async (endpoint,args)=>{
+        if(endpoint==="connection/profile" && args.action==="cover"){
+          const canvas = document.createElement("canvas");
+          canvas.width = 1000;
+          return {image:canvas.toDataURL()};
+        }
+        if(endpoint==="connection/profile")return {profile:{nickname:"小北",cover:{available:true}},
+            editable:true,contactScope:"scope",locations:{items:[],enabled:true}};
+        if(endpoint!=="connection/contacts") return original(endpoint,args);
+        if(args.scope!=="scope")throw Error();
+        if(args.action==="avatars")return {images:args.targets.map(id=>
+          id==="wxid_alice"?document.createElement("canvas").toDataURL():null)};
+        if(args.action==="list"){
+          const hidden = args.search && contact.remark && contact.remark!==args.search;
+          return {items:hidden?[]:[contact],editable:true};
+        }
+        if(args.action==="detail")return {contact,editable:true};
+        if(args.action==="remark")contact.remark=args.value;
+        if(args.action==="labels")return {items:labels,editable:true,revision:"rev"};
+        if(args.action==="create_label")labels.push({id:1,name:args.value});
+        if(args.action==="search")return {displayName:args.value,handle:"h"};
+        if(args.action==="send_request")window.greeting=args.value;
+        if(args.action==="request_detail")return {request:{displayName:"小林",
+          history:[{direction:"outgoing", message:window.greeting}]}};
+        if(args.action==="requests")return {editable:true,items:window.greeting?[{
+          displayName:"小林",
+          message:window.greeting,requestId:"id"}]:[]};
+        return {status:"accepted"};
+      };
+    }""")
+    start_check(page)
+    complete(page, dict(health="online", state="connected", wechat_online=True))
+    page.click("#account-tab")
+    literal = '<b id="x">"明"</b>'
+    page.locator('[data-account-tab="contacts"]').click(timeout=2000)
+    cover = page.locator("#view-cover")
+    expect(cover.locator("img")).to_be_visible()
+    assert cover.locator("img").bounding_box()["width"] <= cover.bounding_box()["width"]
+    cover.click(position={"x": 30, "y": 10}, timeout=2000)
+    expect(page.locator("#profile-dialog img")).to_be_visible()
+    page.keyboard.press("Escape")
+    pane = page.locator("#contacts-pane")
+    expect(pane.locator(".contact-avatar img")).to_be_visible()
+    pane.get_by_placeholder("搜索昵称、备注、微信号或标签").fill(literal)
+    pane.get_by_text("小林", exact=True).click()
+    expect(pane.locator("input[type=search]")).to_have_value(literal)
+    expect(page.locator("#x")).to_have_count(0)
+    drawer = page.locator("#contact-drawer")
+    expect(drawer).to_be_visible()
+    for width, height in ((1280, 800), (320, 640)):
+        page.set_viewport_size({"width": width, "height": height})
+        box = drawer.bounding_box()
+        assert box["x"] + box["width"] == width and box["height"] == height
+        assert drawer.evaluate(
+            "el => parseFloat(getComputedStyle(el).padding) > 0 && el.scrollWidth <= el.clientWidth"
+        )
+        assert drawer.locator("[role=status]").bounding_box()["height"] == 0
+        if width == 320:
+            assert box["x"] == 0
+            expect(drawer).to_have_css("border-radius", "0px")
+    drawer.get_by_role("button", name="修改备注").click()
+    dialog = page.locator("#contact-editor")
+    expect(dialog).to_have_css("display", "block")
+    expect(dialog).to_have_css("padding", "20px")
+    dialog.locator("input").fill(literal)
+    dialog.get_by_text("保存").click()
+    expect(drawer).to_contain_text(literal)
+    expect(page.locator("#x")).to_have_count(0)
+    drawer.get_by_role("button", name="修改备注").click()
+    expect(dialog.locator("input")).to_have_value(literal)
+    dialog.locator("input").fill("新备注")
+    dialog.get_by_text("保存").click()
+    expect(drawer).to_contain_text("新备注")
+    page.keyboard.press("Escape")
+    expect(pane.locator(".contact-entry")).to_have_count(0, timeout=1200)
+    page.click('[data-account-tab="labels"]')
+    pane.get_by_text("新建标签").click()
+    dialog.locator("input").fill("标签；二")
+    dialog.get_by_text("保存").click()
+    expect(dialog).to_contain_text("分隔符")
+    dialog.locator("input").fill(literal)
+    dialog.get_by_text("保存").click()
+    expect(pane).to_contain_text(literal)
+    expect(page.locator("#x")).to_have_count(0)
+    pane.get_by_text("重命名").click()
+    expect(dialog.locator("input")).to_have_value(literal)
+    dialog.get_by_text("保存").click()
+    expect(dialog).to_contain_text("已存在")
+    page.keyboard.press("Escape")
+    page.click('[data-account-tab="requests"]')
+    pane.get_by_text("添加好友").click()
+    dialog.get_by_placeholder("确切微信号或企微 ID").fill(literal)
+    dialog.get_by_text("搜索").click()
+    expect(dialog).to_contain_text(literal)
+    expect(page.locator("#x")).to_have_count(0)
+    dialog.locator("textarea").fill(literal)
+    dialog.get_by_text("发送申请").click()
+    expect(pane).to_contain_text(literal)
+    expect(page.locator("#x")).to_have_count(0)
+    pane.get_by_text("详情").click()
+    expect(dialog).to_contain_text(literal)
+    expect(page.locator("#x")).to_have_count(0)
+    page.keyboard.press("Escape")
+    page.click('[data-account-tab="profile"]')
+    expect(page.locator("#add-location")).to_be_visible()
+    expect(page.locator(".signature-generate")).to_be_visible()
+
+
+def test_contact_avatar_cache_is_scoped_and_refreshable(page):
+    page.set_viewport_size({"width": 1280, "height": 850})
+    open_view(page, [{"id": "native-1"}, {"id": "native-2"}])
+    page.evaluate("""() => {
+      const post = window.AstrBotPluginView.apiPost;
+      window.avatarScopes = [];
+      const contact = {username:"same", nickname:"小林", relation:"friend", starred:true,
+        versioned:true, labels:[], revision:"v"};
+      window.AstrBotPluginView.apiPost = async (path,args) => {
+        if (path==="connection/profile") return {profile:{nickname:args.bot_id,cover:{}},
+          contactScope:args.bot_id,editable:true};
+        if (path!=="connection/contacts") return post(path,args);
+        if (args.action==="list") return {items:[contact],editable:true};
+        if (args.action==="labels") return {items:[]};
+        if (args.action==="detail") return {contact};
+        if (args.action==="avatars") {
+          window.avatarScopes.push(args.scope);
+          const canvas = document.createElement("canvas");
+          canvas.width = window.avatarScopes.length;
+          return {images:args.targets.map(()=>canvas.toDataURL())};
+        }
+        return {};
+      };
+    }""")
+    start_check(page)
+    online = dict(health="online", state="connected", wechat_online=True)
+    complete(page, online)
+    page.click("#account-tab")
+    page.click('[data-account-tab="contacts"]')
+    pane = page.locator("#contacts-pane")
+    avatar = pane.locator(".contact-avatar img")
+    expect(avatar).to_be_visible()
+    first = avatar.get_attribute("src")
+    pane.get_by_label("分类").select_option("starred")
+    pane.get_by_text("批量管理").click()
+    pane.get_by_text("全选本页").click()
+    pane.get_by_text("退出批量").click()
+    pane.locator(".contact-person").click()
+    expect(page.locator("#contact-drawer .contact-avatar img")).to_be_visible()
+    assert page.evaluate("window.avatarScopes") == ["native-1"]
+    page.keyboard.press("Escape")
+    pane.get_by_text("刷新列表").click()
+    expect(avatar).to_be_visible()
+    expect(avatar).not_to_have_attribute("src", first)
+    page.select_option("#robot-select", "native-2")
+    page.wait_for_function("window.pendingChecks.length === 2", timeout=2500)
+    complete(page, online, 1)
+    expect(avatar).to_be_visible()
+    assert page.evaluate("window.avatarScopes") == ["native-1", "native-1", "native-2"]
+
+
+def test_contacts_batch_and_late_account_response(page):
+    page.set_viewport_size({"width": 1280, "height": 850})
+    open_view(page, [{"id": "native-1"}, {"id": "native-2"}])
+    page.evaluate("""() => {
+      const post=window.AstrBotPluginView.apiPost;
+      window.changes=[];
+      window.AstrBotPluginView.apiPost=async(path,args)=>{
+        if(path==='connection/profile')return {profile:{nickname:args.bot_id,cover:{}},
+          contactScope:args.bot_id,editable:true};
+        if(path!=='connection/contacts')return post(path,args);
+        if(args.action==='labels')return {items:[{id:5,name:"客户"}],editable:true};
+        if(args.action==='requests')return new Promise(resolve=>{window.late=resolve;});
+        if(args.action==='pending_count')return {pending:3};
+        const user=username=>({username,relation:'friend',labels:[],
+          versioned:true,revision:'r'+username});
+        if(args.action==='list')return {editable:true,cursor:args.cursor?"":"page2",
+          items:(args.cursor?["C"]:["A","B"]).map(user)};
+        if(args.action==='detail')return {contact:{
+          ...user(args.target),revision:"new-"+args.target}};
+        if(args.action==='add_labels'){
+          window.changes.push([args.target,args.revision,args.value]);
+          if(args.target==="C")return {status:"needs_review"};
+          return args.target==='A'||args.revision==="new-B"?{status:'accepted'}:
+            {status:"failed",reason:'版本变化'};
+        }
+        return {};
+      };
+    }""")
+    start_check(page)
+    complete(page, dict(health="online", state="connected", wechat_online=True))
+    page.click("#account-tab")
+    page.click('[data-account-tab="contacts"]')
+    pane = page.locator("#contacts-pane")
+    expect(page.locator("#account-tabs small")).to_have_text("3", timeout=1600)
+    pane.get_by_text("加载更多").click()
+    pane.get_by_text("批量管理").click()
+    pane.get_by_text("全选本页").click()
+    pane.get_by_text("添加标签").click()
+    dialog = page.locator("#contact-editor")
+    dialog.get_by_label("客户").check()
+    dialog.get_by_text("保存").click()
+    expect(dialog).to_contain_text("3 人")
+    expect(dialog).to_contain_text("客户")
+    assert not page.evaluate("window.changes")
+    dialog.get_by_text("确认添加标签").click()
+    expect(dialog).to_contain_text("版本变化")
+    expect(dialog).to_contain_text("待核对")
+    assert page.evaluate("window.changes") == [["A", "rA", [5]], ["B", "rB", [5]], ["C", "rC", [5]]]
+    dialog.get_by_text("重试失败项").click()
+    dialog.get_by_text("确认添加标签").click()
+    expect(dialog).to_contain_text("B · 已受理")
+    assert page.evaluate("window.changes.slice(3)") == [["B", "new-B", [5]]]
+    page.keyboard.press("Escape")
+    expect(pane.locator(".contact-entry")).to_have_count(3)
+    page.click('[data-account-tab="requests"]')
+    page.wait_for_function("!!window.late")
+    page.select_option("#robot-select", "native-2")
+    page.evaluate("""() => window.late({items:[{displayName:"old-account"}]})""")
+    expect(pane).to_be_empty()
+    expect(page.locator("#contact-editor")).to_be_empty()
+    expect(page.locator("#contact-drawer")).to_be_empty()
+    expect(page.locator('[data-account-tab="requests"]')).to_have_attribute("aria-pressed", "true")
+
+
+def test_contacts_filters_ime_and_focus(page):
+    page.set_default_timeout(2500)
+    page.set_viewport_size({"width": 320, "height": 640})
+    page.emulate_media(color_scheme="dark")
+    open_view(page, [{"id": "native-1"}])
+    page.evaluate("""() => {
+      const post=window.AstrBotPluginView.apiPost;
+      const tag={id:5,name:"客户".repeat(18)};
+      window.people=Array.from({length:20},(_,i)=>({username:"user"+i,nickname:"小林".repeat(100),starred:true,
+        relation:"friend",revision:"rev",versioned:true,privacy:{chatsOnly:false},labels:[tag]}));
+      window.searches=[];
+      window.AstrBotPluginView.apiPost=async(path,args)=>{
+        if(path==="connection/profile")return {profile:{nickname:"小北",cover:{}},
+          contactScope:"account",editable:true};
+        if(path!=="connection/contacts")return post(path,args);
+        if(args.action==="labels")return {items:[tag],editable:true};
+        if(args.action==="list"){window.searches.push(args.search);
+          return {items:window.people,editable:true};}
+        const p=window.people.find(r=>r.username===args.target);
+        if(args.action==="detail")return {contact:p,editable:true};
+        if(args.action==="starred"){p.starred=false;return {status:"accepted"};}
+        return {};
+      };
+    }""")
+    start_check(page)
+    complete(page, dict(health="online", state="connected", wechat_online=True))
+    page.click("#account-tab")
+    page.click('[data-account-tab="labels"]')
+    pane = page.locator("#contacts-pane")
+    pane.get_by_text("查看成员").click()
+    query = pane.locator('input[type="search"]')
+    expect(query).to_be_visible()
+    assert page.evaluate("window.searches[0]") == "客户" * 18
+    query.fill("abcde")
+    query.evaluate("el=>{window.originalQuery=el;el.setSelectionRange(1,4)}")
+    page.wait_for_function("window.searches.includes('abcde')")
+    assert query.evaluate(
+        "el=>el===window.originalQuery && el.selectionStart===1 && el.selectionEnd===4"
+    )
+    query.dispatch_event("compositionstart")
+    query.fill("新")
+    page.wait_for_timeout(350)
+    assert page.evaluate("window.searches.at(-1)") == "abcde"
+    query.dispatch_event("compositionend")
+    page.wait_for_function("window.searches.at(-1)==='新'")
+    pane.get_by_label("分类").select_option("starred")
+    entry = pane.locator(".contact-person").nth(12)
+    entry.scroll_into_view_if_needed()
+    assert page.evaluate("document.documentElement.scrollWidth<=320")
+    entry.click()
+    drawer = page.locator("#contact-drawer")
+    expect(drawer.get_by_role("button", name="朋友权限")).to_have_count(0)
+    page.keyboard.press("Escape")
+    expect(entry).to_be_focused()
+    assert entry.evaluate(
+        "el=>el.getBoundingClientRect().top < innerHeight && el.getBoundingClientRect().bottom > 0"
+    )
+    entry.click()
+    drawer.get_by_text("取消星标").click()
+    expect(drawer.get_by_text("设为星标")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(query).to_be_focused()
+
+
+def test_contact_after_acceptance_waits_for_sync_and_does_not_accept_twice(page):
+    page.set_default_timeout(2000)
+    open_view(page, [{"id": "native-1"}])
+    page.evaluate("""() => {
+      const post=window.AstrBotPluginView.apiPost;
+      window.accepted=0;
+      window.synced=false;
+      window.AstrBotPluginView.apiPost=async(path,args)=>{
+        if(path==="connection/profile")return {profile:{nickname:"小北",cover:{}},contactScope:"s"};
+        if(path!=="connection/contacts")return post(path,args);
+        const r={requestId:"id",displayName:"小林",revision:"v",actionable:true};
+        if(args.action==="pending_count")return {pending:1};
+        if(args.action==="requests")return {items:[r],editable:true,cursor:args.cursor?"":"next"};
+        if(args.action==="request_detail")return {editable:true,request:window.synced?
+          {...r,friend:true,username:"wxid_a"}:r};
+        if(args.action==="accept_request"){window.accepted++;return {status:"accepted"};}
+        if(args.action==="detail")return {editable:true,contact:{username:args.target,
+          versioned:true,
+          revision:"v",labels:[],nickname:"小林",relation:"friend"}};
+        if(args.action==="remark")return {status:"failed",reason:"版本已变化"};
+        return {};
+      };
+    }""")
+    start_check(page)
+    complete(page, dict(health="online", state="connected", wechat_online=True))
+    page.click("#account-tab")
+    expect(page.locator("#account-tabs small")).to_have_text("1")
+    page.click('[data-account-tab="requests"]')
+    pane = page.locator("#contacts-pane")
+    pane.get_by_text("加载更多").click()
+    expect(pane.locator(".contact-entry")).to_have_count(1)
+    pane.get_by_text("接受", exact=True).click()
+    editor = page.locator("#contact-editor")
+    editor.get_by_text("确认接受").click()
+    expect(editor).to_contain_text("设置备注和标签", timeout=1500)
+    editor.get_by_text("设置备注和标签", exact=True).click()
+    expect(editor).to_contain_text("尚未同步")
+    page.evaluate("window.synced=true")
+    editor.get_by_text("设置备注和标签", exact=True).click()
+    drawer = page.locator("#contact-drawer")
+    expect(drawer).to_contain_text("wxid_a")
+    expect(drawer.get_by_text("编辑标签")).to_be_visible()
+    drawer.get_by_text("修改备注").click()
+    editor.locator("input").fill("客户")
+    editor.get_by_text("保存").click()
+    expect(editor).to_contain_text("版本已变化")
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")
+    expect(pane.get_by_text("接受", exact=True)).to_have_count(0)
+    pane.get_by_text("详情", exact=True).click()
+    setup = editor.get_by_role("button", name="设置备注和标签")
+    expect(setup).to_be_visible()
+    page.evaluate("""() => {
+      const post = window.AstrBotPluginView.apiPost;
+      window.attempts = 0;
+      window.AstrBotPluginView.apiPost = (path, args) => {
+        if (args.action !== "request_detail") return post(path, args);
+        window.attempts++;
+        return new Promise((_, reject) => {
+          window.failSetup = () => {
+            window.AstrBotPluginView.apiPost = post;
+            reject(Error("offline"));
+          };
+        });
+      };
+    }""")
+    setup.evaluate("el=>{el.click();el.click()}")
+    assert page.evaluate("window.attempts") == 1
+    expect(setup).to_be_disabled()
+    page.evaluate("window.failSetup()")
+    expect(editor.get_by_role("status")).to_contain_text("请求未完成")
+    expect(setup).to_be_enabled()
+    setup.click()
+    expect(drawer).to_contain_text("wxid_a")
+    page.keyboard.press("Escape")
+    pane.get_by_label("申请方向").select_option("outgoing")
+    expect(page.locator("#account-tabs small")).to_have_text("1")
+    assert page.evaluate("window.accepted") == 1

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.30 — 2026-12-27
+
+- Add [Contacts, Friend Requests and Labels](docs/features.md#面板联系人管理) alongside the existing Profile tab in Dashboard Account Management. Search contacts, edit remarks, stars and privacy settings, handle incoming and outgoing requests, and manage labels individually or in batches. Writes require a matching live account and its Admin Token.
+- Add four administrator-only private chat tools under `enable_friend_requests`: `wechat_set_contact_remark`, `wechat_set_contact_starred`, `wechat_update_contact_labels` and `wechat_get_friend_request`. The new label tool adds or removes selected labels while preserving the rest.
+- Check pending changes across the Dashboard and private chats before submitting again. Batch edits can retry confirmed failures separately. If a deletion receipt is lost, Plugin KV temporarily retains the contact or request ID for verification after restart.
+- Preserve Chinese input and keyboard focus while filtering contacts. Load visible avatars in batches and cache them in memory for the current account.
+
 ## 0.4.29 — 2026-12-26
 
 - Adapt to `agent-wechat-native` v4.15.0 and v4.16.0 (now the recommended version). Preserve specific safe error codes for expired or ineligible single-message recalls (`recall_window_expired`, `not_eligible`), blocked Official Account articles (`article_blocked`), and expired send-receipt lookups (`idempotency_key_expired`, keeping `needs_review` without resubmitting).

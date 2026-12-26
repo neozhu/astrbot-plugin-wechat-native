@@ -161,7 +161,8 @@ class ProfilePanel:
                 if locations is None:
                     raise LoginError("无法确认微信账号，请重新连接。", 409)
                 return locations
-        key = "profile:" + digest([args["bot_id"], identity_hash(cfg), server, profile["username"]])
+        scope = digest([args["bot_id"], identity_hash(cfg), server, profile["username"]])
+        key = "profile:" + scope
         record = await self.kv.get_kv_data(key, {})
         # Older panels used one account-wide flag. Keep uncertain resets protected
         # without blocking unrelated edits or asking the user to clear a flag.
@@ -174,6 +175,7 @@ class ProfilePanel:
         if action in ("read", "sync"):
             return dict(
                 profile=profile,
+                contactScope=scope if server and profile["username"] else None,
                 locations=locations,
                 editable=bool(admin and server and profile["username"]),
                 revision=revision,

@@ -77,10 +77,12 @@ _SAFE_CODES = {
     "wecom_context_required",
     "wecom_contact_required",
     "contact_request_not_found",
+    "contact_not_found",
     "contact_request_not_actionable",
     "invalid_recipient_reference",
     "stale_recipient_reference",
     "stale_contact_request",
+    "stale_contact_version",
     "timeout",
     "account_not_found",
     "insufficient_scope",
@@ -1142,9 +1144,16 @@ class NativeClient:
     async def profile_image(self, kind, *, reset=False):
         if kind not in ("avatar", "cover", "qr-code") or (reset and kind != "qr-code"):
             raise ValueError
+        url = self.api_url + self.prefix + "/profile/" + kind + ("/reset" if reset else "")
+        return await self._account_image(url, reset)
+
+    async def contact_avatar(self, username):
+        url = self.api_url + self.prefix + "/avatars/" + quote(username, safe="")
+        return await self._account_image(url, False)
+
+    async def _account_image(self, url, reset):
         if self.closed:
             raise NativeAPIError(0)
-        url = self.api_url + self.prefix + "/profile/" + kind + ("/reset" if reset else "")
         try:
             async with self._session.request(
                 "POST" if reset else "GET", url, allow_redirects=False
@@ -1649,15 +1658,25 @@ class NativeClient:
     async def set_contact_labels(
         self, username: str, label_ids: list[int], version: str, key: str | None
     ):
+        return await self.patch_contact(username, {"labelIds": label_ids}, version, key)
+
+    async def patch_contact(self, username, changes, version, key=None):
         return await self._request(
             "PATCH",
             self.prefix + "/contacts/" + quote(username, safe=""),
-            json={"labelIds": label_ids, "expectedVersion": version},
+            json={**changes, "expectedVersion": version},
             **({"headers": {"Idempotency-Key": key}} if key is not None else {}),
         )
 
-    async def contact_requests(self, *, cursor="", search=""):
-        params = {"direction": "incoming", "actionable": "true", "limit": "100"}
+    async def delete_contact(self, username):
+        return await self._request("DELETE", self.prefix + "/contacts/" + quote(username, safe=""))
+
+    async def contact_requests(
+        self, *, cursor="", search="", direction="incoming", actionable=True, limit=100
+    ):
+        params = {"direction": direction, "limit": str(limit)}
+        if actionable:
+            params["actionable"] = "true"
         if cursor:
             params["cursor"] = cursor
         if search:
@@ -1669,19 +1688,30 @@ class NativeClient:
             "GET", self.prefix + "/contact-requests/" + quote(request_id, safe="")
         )
 
-    async def send_contact_request(self, recipient_ref: str, message: str, key: str):
+    async def delete_contact_request(self, request_id, version):
+        return await self._request(
+            "DELETE",
+            self.prefix + "/contact-requests/" + quote(request_id, safe=""),
+            json={"expectedVersion": version},
+        )
+
+    async def send_contact_request(self, recipient_ref: str, message: str, key: str, privacy=None):
         return await self._request(
             "POST",
             self.prefix + "/contact-requests",
-            json={"recipientRef": recipient_ref, "message": message},
+            json={
+                "recipientRef": recipient_ref,
+                "message": message,
+                **({"privacy": privacy} if privacy else {}),
+            },
             headers={"Idempotency-Key": key},
         )
 
-    async def accept_contact_request(self, request_id: str, version: str, key: str):
+    async def accept_contact_request(self, request_id: str, version: str, key: str, privacy=None):
         return await self._request(
             "POST",
             self.prefix + "/contact-requests/" + quote(request_id, safe="") + "/accept",
-            json={"expectedVersion": version},
+            json={"expectedVersion": version, **({"privacy": privacy} if privacy else {})},
             headers={"Idempotency-Key": key},
         )
 
