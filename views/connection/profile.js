@@ -103,7 +103,8 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
   function call(action, fields = {}) {
     const params = {bot_id: select.value, action, ...fields};
     if (!["read", "sync"].includes(action)) {
-      params.revision = action === "patch" ? editRevision(info) : info.revision;
+      params.revision = action.endsWith("_location") ? info.locations.revision :
+        action === "patch" ? editRevision(info) : info.revision;
     }
     return bridge.apiPost("connection/profile", params);
   }
@@ -127,6 +128,8 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
     busy = false;
     byId("sync-profile").disabled = false;
     info = null;
+    byId("place-list").replaceChildren();
+    byId("saved-locations").hidden = true;
     signal = undefined;
     modal.close();
     content.hidden = true;
@@ -189,7 +192,9 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
       }
       if (sync) toast("微信资料同步成功");
       if (modal.open) {
-        const changed = body.querySelector("form")
+        const changed = body.querySelector(".place-editor")
+          ? next.locations?.revision !== info.locations?.revision
+          : body.querySelector("form")
           ? editRevision(next) !== editRevision(info)
           : next.revision !== info.revision;
         if (changed && !stale) {
@@ -254,7 +259,7 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
     accountSummary.hidden = true;
     accountSummary.replaceChildren();
     logout.hidden = false;
-    notice.textContent = editable ? "" : "只读模式，请检查 Admin Token 和 Native 服务身份。";
+    notice.textContent = editable ? "" : "微信个人资料只读，请检查 Admin Token 和 Native 服务身份。";
     byId("profile-name").textContent = p.nickname;
     byId("profile-alias").textContent = "微信号：" + (p.alias || "未设置");
     byId("profile-signature").textContent = p.signature;
@@ -282,7 +287,102 @@ export function createProfileView(bridge, select, onLogout, onAccountSwitch, tog
     for (const id of ["change-cover", "edit-profile"]) byId(id).disabled = !editable;
     byId("personal-qr").disabled = !info.editable;
     byId("personal-qr").after(logout);
+    renderPlaces(info.locations);
     content.hidden = false;
+  }
+
+  function renderPlaces(locations) {
+    const list = byId("place-list");
+    list.replaceChildren();
+    byId("saved-locations").hidden = !locations;
+    if (!locations) return;
+    byId("place-hint").textContent = locations.enabled
+      ? "仅保存在插件中。允许 AI 发送的位置可用于当前账号的聊天。"
+      : "位置收发已关闭。可先维护位置，再在机器人配置中开启位置收发。";
+    if (!locations.items.length) list.append(element("p", "暂无常用位置", "place-empty"));
+    for (const item of locations.items) {
+      const row = element("div", "", "place-row");
+      const details = element("div", "", "place-details");
+      const title = element("div", "", "place-tags");
+      title.append(element("strong", item.name));
+      if (item.default) title.append(element("span", "默认", "tag tag-blue"));
+      title.append(element("small", item.enabled ? "允许 AI 发送" : "仅保存"));
+      details.append(title, element("span", item.address || [item.latitude, item.longitude].join(", ")));
+      const tags = element("div", "", "place-tags");
+      for (const tag of item.tags) tags.append(element("span", tag, "tag tag-muted"));
+      if (item.tags.length) details.append(tags);
+      const remove = () => dialog("删除位置", element("p", "确认删除“" + item.name + "”？", "place-editor"),
+        actions(button("取消", () => modal.close()), button("确认删除",
+          () => submit("delete_location", {id: item.id}), "btn btn-danger-outline profile-write")));
+      row.append(details, button("编辑", () => editPlace(item), "btn btn-sm"),
+        button("删除", remove, "btn btn-sm btn-ghost"));
+      list.append(row);
+    }
+  }
+
+  byId("add-location").onclick = () => editPlace({});
+
+  function editPlace(item) {
+    const form = element("form", "", "place-editor");
+    const fields = {};
+    function field(key, title, type = "text") {
+      const label = element("label", title);
+      const input = element(type === "select" ? "select" : "input", "", "input");
+      input.id = "place-" + key;
+      label.htmlFor = input.id;
+      if (type === "select") {
+        input.add(new Option("GCJ-02 · 高德 / 腾讯地图", "gcj02"));
+        input.add(new Option("WGS-84 · GPS", "wgs84"));
+      } else input.type = type;
+      input.value = key === "tags" ? (item.tags || []).join(", ") :
+        item[key] ?? (type === "select" ? "gcj02" : "");
+      if (type === "number") {
+        input.required = true;
+        input.step = "any";
+        input.max = key === "latitude" ? 90 : 180;
+        input.min = -Number(input.max);
+      }
+      const row = element("div");
+      row.append(label, input);
+      form.append(row);
+      fields[key] = input;
+    }
+    field("name", "位置名称");
+    fields.name.required = true;
+    field("address", "详细地址");
+    field("tags", "位置标签");
+    fields.tags.placeholder = "如 公司，办公室，前台（逗号分隔）";
+    field("coordinateSystem", "坐标系", "select");
+    const coords = element("div", "", "place-coords");
+    for (const [key, title] of [["latitude", "纬度"], ["longitude", "经度"]]) {
+      field(key, title, "number");
+      coords.append(form.lastElementChild);
+    }
+    form.append(coords);
+    const options = element("div", "", "place-options");
+    for (const [key, title] of [["default", "设为默认"], ["enabled", "允许 AI 发送"]]) {
+      const label = element("label");
+      const input = element("input");
+      input.type = "checkbox";
+      input.checked = item[key] === true;
+      label.append(input, title);
+      options.append(label);
+      fields[key] = input;
+    }
+    const save = button("保存位置", () => form.requestSubmit(), "btn btn-primary profile-write");
+    form.append(options, element("small", "默认位置仅在允许 AI 发送时参与匹配。请核对坐标系，避免定位偏差。"),
+      actions(button("取消", () => modal.close()), save));
+    form.onsubmit = e => {
+      e.preventDefault();
+      const tags = fields.tags.value.split(/[,，]/).map(t => t.trim()).filter(Boolean);
+      submit("save_location", {item: {
+        id: item.id || "", name: fields.name.value, address: fields.address.value, tags,
+        latitude: fields.latitude.valueAsNumber, longitude: fields.longitude.valueAsNumber,
+        coordinateSystem: fields.coordinateSystem.value, default: fields.default.checked,
+        enabled: fields.enabled.checked,
+      }});
+    };
+    dialog(item.id ? "编辑位置" : "添加位置", form);
   }
 
   function dialog(title, ...items) {

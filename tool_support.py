@@ -8,7 +8,13 @@ from astrbot.api.event import AstrMessageEvent
 from astrbot.api.platform import Platform
 from astrbot.core.agent.tool import ToolSet
 
-from .event import WeChatNativeEvent, is_group_addressed, session_id, session_target
+from .event import (
+    WeChatNativeEvent,
+    has_real_mention,
+    is_group_addressed,
+    session_id,
+    session_target,
+)
 from .native_client import NativeAPIError, SendError, valid_message_page
 
 try:
@@ -41,6 +47,9 @@ MESSAGES = {
     "card_not_found": "找不到有效名片，请重新发送名片或引用原消息。",
     "article_response_too_large": "公众号正文超过读取上限。",
     "article_unsupported_version": "读取公众号正文需要 Native v4.2.0 或更高版本。",
+    "article_blocked": "微信已拦截此文章。",
+    "recall_window_expired": "已超过撤回时限。",
+    "not_eligible": "此消息不支持撤回。",
     "article_upstream_rejected": "微信未授权读取这篇公众号文章。",
     "article_unavailable": "暂时无法读取公众号正文，或文章没有可用正文。",
     "article_link_required": "这条消息没有可读取的微信公众号文章链接。",
@@ -313,6 +322,7 @@ def context(
     sticker_recovery=False,
     friends=False,
     account_admin=False,
+    require_real_mention=False,
 ):
     adapter = getattr(event, "adapter", None)
     if not is_native_event(event):
@@ -398,8 +408,10 @@ def context(
             cfg.allowed_groups and thread not in cfg.allowed_groups
         ):
             raise ToolError("permission_denied")
-        if cfg.group_reply_mode == "mention" and not is_group_addressed(
-            raw, adapter.bot_self_id
+        if cfg.group_reply_mode == "mention" and not (
+            has_real_mention(raw)
+            if require_real_mention
+            else is_group_addressed(raw, adapter.bot_self_id)
         ):
             raise ToolError("permission_denied")
     elif not cfg.enable_private_reply or (cfg.allowed_users and sender not in cfg.allowed_users):
@@ -491,3 +503,64 @@ def page_args(limit, cursor):
         raise ToolError("invalid_request")
     if not isinstance(cursor, str) or len(cursor) > 8192:
         raise ToolError("invalid_cursor")
+
+
+def live_context(event, **options):
+    ctx = context(event, require_real_mention=True, **options)
+    adapter = ctx.adapter
+    if adapter._events.get(ctx.message_id) is not event or adapter.client.account_id != ctx.account:
+        raise ToolError("permission_denied")
+    return ctx
+
+
+async def verify_source(ctx):
+    """Verify a live tool trigger and its quoted target immediately before a mutation."""
+    raw = ctx.event.message_obj.raw_message
+    quote = raw.get("quote")
+    original = None
+    original_id = ctx.event.get_extra("wechat_native_quote_original_id")
+    if original_id and ctx.event.get_extra("wechat_native_recent_image"):
+        await ctx.adapter._check_quote_original(raw, ctx.event, original_id)
+    if quote is not None:
+        if (
+            not isinstance(quote, dict)
+            or quote.get("state") == "recalled"
+            or not all(isinstance(quote.get(k), str) and quote[k] for k in ("senderId", "serverId"))
+            or type(quote.get("type")) is not int
+        ):
+            raise ToolError("permission_denied")
+        original = await find_quoted_message(ctx, quote, limit=20)
+        if not original or (original_id and original.get("id") != original_id):
+            raise ToolError("not_available")
+    latest = await ctx.adapter.client.message(ctx.message_id)
+    if (
+        any(
+            latest.get(k) != raw.get(k)
+            for k in (
+                "id",
+                "accountId",
+                "threadId",
+                "serverId",
+                "senderId",
+                "type",
+                "appMessageType",
+                "direction",
+            )
+        )
+        or latest.get("recall") is not None
+        or latest.get("deleted")
+    ):
+        raise ToolError("permission_denied")
+    current = latest.get("quote")
+    if quote is None and current is None:
+        return None
+    if (
+        quote is None
+        or not isinstance(current, dict)
+        or current.get("state") == "recalled"
+        or any(current.get(k) != quote.get(k) for k in ("senderId", "serverId", "type"))
+    ):
+        raise ToolError("permission_denied")
+    if ctx.adapter._state_closed or ctx.adapter.state.is_recalled(ctx.thread, quote["serverId"]):
+        raise ToolError("not_available")
+    return original

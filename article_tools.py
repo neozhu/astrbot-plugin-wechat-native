@@ -17,6 +17,7 @@ _WEB_ADDRESS = re.compile(
     re.IGNORECASE,
 )
 _ARTICLE_FAILURES = {
+    "article_blocked",
     "article_link_required",
     "article_response_too_large",
     "article_unavailable",

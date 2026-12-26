@@ -1082,6 +1082,54 @@ def test_profile_media_and_reset_confirmation(page):
     expect(page.locator("#profile-dialog img")).to_have_count(0)
 
 
+def test_saved_location_card(page):
+    open_view(page, [{"id": "native-1"}])
+    page.evaluate("""() => {
+      const locations = {revision:"places1",items:[],enabled:true};
+      window.AstrBotPluginView.apiPost=async (_,args)=>{
+        if (args.action==="save_location" || args.action==="delete_location") {
+          if (args.revision!==locations.revision) return {reason:"stale"};
+          locations.items=args.item?[{...args.item,id:"p1"}]:[];
+          locations.revision+="x";
+          return {ok:true};
+        }
+        return {profile:{nickname:"昵称",gender:"male",region:{},cover:{}},
+                locations,revision:"profile",editable:false};
+      };
+    }""")
+    start_check(page)
+    complete(page, dict(health="online", state="connected", wechat_online=True))
+    page.click("#account-tab")
+    page.get_by_role("button", name="添加位置").click(timeout=2500)
+    dialog = page.locator("#profile-dialog")
+    values = {"位置名称": '<b id="injected">门店</b>', "详细地址": '新街 1 号 "A"',
+              "位置标签": "公司, <i>店铺</i>", "纬度": "0", "经度": "120.5"}
+    for label, value in values.items():
+        dialog.get_by_label(label, exact=True).fill(value)
+    assert not dialog.get_by_label("允许 AI 发送").is_checked()
+    dialog.get_by_label("允许 AI 发送").check()
+    dialog.get_by_label("设为默认").check()
+    dialog.get_by_label("坐标系", exact=True).select_option("wgs84")
+    dialog.get_by_role("button", name="保存位置").click()
+    card = page.locator("#saved-locations")
+    expect(card).to_contain_text(values["位置名称"])
+    expect(card).to_contain_text("<i>店铺</i>")
+    assert not card.locator("#injected,i").count()
+    card.get_by_role("button", name="编辑").click()
+    for label, value in values.items():
+        expect(dialog.get_by_label(label, exact=True)).to_have_value(value)
+    expect(dialog.get_by_label("坐标系", exact=True)).to_have_value("wgs84")
+    expect(dialog.get_by_label("设为默认")).to_be_checked()
+    dialog.get_by_label("位置名称", exact=True).fill("新门店")
+    dialog.get_by_role("button", name="保存位置").click()
+    expect(card).to_contain_text("新门店")
+    page.set_viewport_size({"width": 375, "height": 780})
+    card.get_by_role("button", name="删除").click()
+    expect(dialog).to_contain_text("新门店")
+    dialog.get_by_role("button", name="确认删除").click()
+    expect(card).to_contain_text("暂无常用位置")
+
+
 def test_remote_profile_signal_preserves_draft(page):
     page.clock.install()
     open_view(page, [{"id": "native-1"}])
@@ -2919,3 +2967,86 @@ def test_account_prototype_redraw_keeps_avatar_and_literal_nickname(page):
     page.get_by_role("button", name="编辑个人资料").click()
     expect(page.locator('[name="nick"]')).to_have_value(nickname)
     expect(page.locator("#injected")).to_have_count(0)
+
+
+def test_group_permissions_and_pins_escaped(page):
+    open_view(page, [{"id": "native-1"}])
+    page.evaluate("""() => {
+      const group={room:"r@chatroom",name:"<b>群</b>",role:"群主",
+                   joined:true,advanced:true,approval:false};
+      window.AstrBotPluginView.apiPost=async (_,a)=>{
+        if(a.action==="list")return {scope:"s",items:[group]};
+        if(a.action==="detail")return {group,revision:"v",editable:true};
+        if(a.action==="members")return {items:[{uid:"u",name:"<b>成员</b>",role:"普通成员"}]};
+        if(a.action==="pins")return {items:[{selection:"s",summary:"<b>通知</b>"}]};
+        if(a.action==="approval")group.approval=a.value;
+        return {status:"accepted"};
+      };
+    }""")
+    start_check(page)
+    complete(page, dict(health="online", state="connected", wechat_online=True))
+    page.set_default_timeout(2000)
+    page.click("#groups-tab")
+    page.locator("#groups-view .item").click()
+    page.get_by_text("群设置", exact=True).click()
+    page.get_by_role("switch", name="入群需审批").click()
+    page.click("#group-confirm")
+    expect(page.get_by_role("switch", name="入群需审批")).to_be_checked()
+    for tab, label, text in [
+        ("群成员", "设为管理员", "<b>成员</b>"),
+        ("群消息置顶", "取消置顶", "<b>通知</b>"),
+    ]:
+        for _ in range(2):
+            page.get_by_text(tab, exact=True).click()
+            page.get_by_role("button", name=label, exact=True).click()
+            expect(page.locator("#groups-view dialog")).to_contain_text(text)
+            assert not page.locator("#groups-view dialog b").count()
+            page.keyboard.press("Escape")
+
+
+def test_group_permission_review_after_lost_response(page):
+    open_view(page, [{"id": "native-1"}])
+    page.evaluate("""() => {
+      const group={room:"r@chatroom",name:"<b>群</b>",role:"群主",
+                   joined:true,advanced:true,approval:false,administratorPending:true};
+      window.permissionWrites=0;
+      window.AstrBotPluginView.apiPost=async (_,a)=>{
+        if(a.action==="list")return {scope:"s",items:[group]};
+        if(a.action==="detail")return {group,revision:"v",editable:true};
+        if(a.action==="members")return {items:[{uid:"u",name:"<b>成员</b>",
+          role:group.administratorPending?"普通成员":"管理员",pending:group.administratorPending}]};
+        if(a.action==="approval"){
+          window.permissionWrites++;
+          group.approvalPending=true;
+          return {status:"needs_review",reason:"操作结果待核对"};
+        }
+        if(a.action==="sync"){
+          Object.assign(group,{approval:true,approvalPending:false,administratorPending:false});
+          return {group,verified:true};
+        }
+        return {};
+      };
+    }""")
+    start_check(page)
+    complete(page, dict(health="online", state="connected", wechat_online=True))
+    page.set_default_timeout(2500)
+    page.click("#groups-tab")
+    page.locator("#groups-view .item").click()
+    page.get_by_text("群设置", exact=True).click()
+    approval = page.get_by_role("switch", name="入群需审批")
+    approval.click()
+    page.click("#group-confirm")
+    expect(approval).to_be_disabled()
+    expect(approval).not_to_be_checked()
+    expect(page.locator("#group-pane")).to_contain_text("待核对")
+    page.get_by_text("群成员", exact=True).click()
+    expect(page.locator("#members-list")).to_contain_text("待核对")
+    assert not page.locator("#members-list [data-admin]").count()
+    page.get_by_role("button", name="同步群资料").click()
+    expect(page.locator("#members-list")).to_contain_text("移除管理员")
+    expect(page.locator("#members-list")).to_contain_text("<b>成员</b>")
+    assert not page.locator("#members-list b").count()
+    page.get_by_text("群设置", exact=True).click()
+    expect(approval).to_be_enabled()
+    expect(approval).to_be_checked()
+    assert page.evaluate("window.permissionWrites") == 1

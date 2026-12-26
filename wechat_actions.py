@@ -34,6 +34,8 @@ FINAL = {
     "failed",
     "not_available",
     "already_recalled",
+    "recall_window_expired",
+    "not_eligible",
     "not_recallable",
 }
 SEND_PAT = "wechat_send_pat"
@@ -138,16 +140,15 @@ class WeChatActions:
             elif state in PENDING:
                 status = "pending"
             elif state == "failed" and remote in {"not_attempted", "rejected"}:
-                status = (
-                    "not_recallable"
-                    if recall
-                    and payload.get("status") in {"not_self", "unavailable", "not_eligible"}
-                    else (
-                        "permission_denied"
-                        if payload.get("code") == "permission_denied"
-                        else "failed"
-                    )
-                )
+                code = payload.get("code")
+                if recall and code == "recall_window_expired":
+                    status = "recall_window_expired"
+                elif recall and (code == "not_eligible" or payload.get("status") == "not_eligible"):
+                    status = "not_eligible"
+                elif recall and payload.get("status") in {"not_self", "unavailable"}:
+                    status = "not_recallable"
+                else:
+                    status = "permission_denied" if code == "permission_denied" else "failed"
             else:
                 status = "needs_review"
             self.adapter.state.finish_action(row["key"], status, operation["id"])
@@ -255,7 +256,11 @@ class WeChatActions:
             if self.adapter.stopped:
                 return
             async with self.adapter.loop_guard.gate(row["thread"]):
-                if row["action"] in MOMENT_ACTIONS:
+                if row["action"] in {"pin_message", "unpin_message"}:
+                    from .group_pins import review
+
+                    await review(self.adapter, row)
+                elif row["action"] in MOMENT_ACTIONS:
                     current = store.action_intent(row["account"], row["thread"], row["trigger"])
                     await recover_moment(self.adapter, current)
                 elif row["action"] == "set_labels":
@@ -382,6 +387,8 @@ class WeChatActions:
                 status = "needs_review"
             elif error.code == "message_recalled":
                 status = "already_recalled"
+            elif error.code in {"recall_window_expired", "not_eligible"}:
+                status = error.code
             elif error.code == "recall_target_unavailable":
                 status = "not_recallable"
             elif 400 <= error.status < 500 and error.status not in {408, 429}:

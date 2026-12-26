@@ -10,7 +10,17 @@ from datetime import UTC, datetime
 from urllib.parse import quote, unquote, urlsplit
 
 from astrbot.api.event import AstrMessageEvent, MessageChain
-from astrbot.api.message_components import At, AtAll, Image, Music, Plain, Record, Reply, Video
+from astrbot.api.message_components import (
+    At,
+    AtAll,
+    Image,
+    Location,
+    Music,
+    Plain,
+    Record,
+    Reply,
+    Video,
+)
 from astrbot.api.platform import AstrBotMessage, Group, MessageMember, MessageType
 
 from .config import DEFAULT_PDF_PROMPT
@@ -290,6 +300,8 @@ def convert_message(
     image_bytes: bytes | None = None,
     pdf_name: str | None = None,
     voice_bytes: bytes | None = None,
+    transcript: str | None = None,
+    location_quote: tuple[str, str] | None = None,
     sticker: bool = False,
 ) -> AstrBotMessage:
     result = AstrBotMessage()
@@ -306,6 +318,12 @@ def convert_message(
     result.sender = MessageMember(user_id=sender, nickname=sender)
     result.group = Group(group_id=thread) if group else None
     text = link_card_text(raw) or (raw["body"] if isinstance(raw.get("body"), str) else "")
+    location = None
+    if raw.get("type") == 48 and config.enable_location:
+        from .location import describe, incoming
+
+        location = incoming(raw)
+        text = describe(location) if location else ""
     if pat_sender is not None:
         text = "[微信事件] 当前用户拍了拍你。"
     if voice_bytes is not None and raw.get("type") == 34:
@@ -320,6 +338,10 @@ def convert_message(
         text = ""
     if pdf_name is not None and not text.strip():
         text = DEFAULT_PDF_PROMPT
+    if transcript and raw.get("type") == 34:
+        text = transcript
+    elif transcript and raw.get("type") == 1:
+        text += f"\n[最近语音转写] {transcript}"
     result.message_str = text
     result.message = []
     # "all" adds a wake marker to every group message. In "probability",
@@ -333,7 +355,10 @@ def convert_message(
     if raw.get("type") == 49 and raw.get("appMessageType") == 57 and isinstance(quote, dict):
         state = quote.get("state")
         quoted_text = "引用消息内容不可用"
-        if sticker and image_bytes is not None:
+        if quote.get("type") == 48:
+            if location_quote:
+                quoted_text = location_quote[1]
+        elif sticker and image_bytes is not None:
             quoted_text = "[表情预览，仅代表静态帧，不代表完整动画]"
         elif image_bytes is not None and quote.get("type") == 3:
             if (
@@ -346,6 +371,8 @@ def convert_message(
                 quoted_text = "[图片]"
         elif pdf_name is not None and quote.get("type") == 49 and state != "recalled":
             quoted_text = f"[PDF 文件] {pdf_name}"
+        elif transcript and quote.get("type") == 34 and state != "recalled":
+            quoted_text = f"[语音转写] {transcript}"
         elif voice_bytes is not None and quote.get("type") == 34 and state != "recalled":
             quoted_text = "[语音]"
         elif state == "recalled":
@@ -412,6 +439,8 @@ def convert_message(
                 chain=[Plain(quoted_text)],
             )
         )
+    if location is not None:
+        result.message.append(location)
     if text or (image_bytes is None and voice_bytes is None):
         result.message.append(Plain(text))
     if image_bytes is not None:
@@ -425,7 +454,7 @@ def convert_message(
 
 def serialize_chain(
     chain: MessageChain, *, group: bool
-) -> tuple[list[str | Image | Record | Video | Music], dict | None, str | None]:
+) -> tuple[list[str | Image | Record | Video | Music | Location], dict | None, str | None]:
     """Keep media between contiguous text runs; metadata belongs to the first text run."""
     parts, text, users, all_members = [], [], [], False
     reply_id = None
@@ -439,7 +468,7 @@ def serialize_chain(
     for component in chain.chain:
         if isinstance(component, Plain):
             text.append(component.text)
-        elif isinstance(component, (Image, Record, Video, Music)):
+        elif isinstance(component, (Image, Record, Video, Music, Location)):
             flush_text()
             parts.append(component)
         elif isinstance(component, At):
@@ -456,7 +485,9 @@ def serialize_chain(
                 raise ValueError("Native 引用回复需要且只能指定一条原消息")
             reply_id = target
         else:
-            raise ValueError("WeChat Native 仅支持发送文本、图片、语音、视频、音乐卡片、引用和群 @")
+            raise ValueError(
+                "WeChat Native 仅支持发送文本、图片、语音、视频、位置、音乐卡片、引用和群 @"
+            )
     flush_text()
     if (users or all_members) and not group:
         users, all_members = [], False

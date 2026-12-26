@@ -13,7 +13,7 @@ from pathlib import Path
 
 from astrbot.api import logger
 from astrbot.api.event import MessageChain
-from astrbot.api.message_components import Image, Music, Plain, Record, Video
+from astrbot.api.message_components import Image, Location, Music, Plain, Record, Video
 from astrbot.api.platform import (
     AstrBotMessage,
     Platform,
@@ -24,6 +24,7 @@ from astrbot.api.star import StarTools
 from astrbot.core.star.filter.command import CommandFilter
 from astrbot.core.star.star_handler import star_handlers_registry
 
+from . import location
 from .albums import collect_photo
 from .config import (
     ADAPTER_ID,
@@ -357,7 +358,16 @@ class WeChatNativeAdapter(Platform):
         has_text_body = isinstance(body, str) and bool(body.strip())
         is_link_card = bool(link_card_text(raw))
         link_kind = "link_card" if cfg.enable_media else "text"
-        if is_direct_image or is_direct_voice:
+        if raw["threadId"].endswith("@im.chatroom") and (
+            msg_type == 48 or (is_quote and isinstance(quote, dict) and quote.get("type") == 48)
+        ):
+            return ignored("location_unavailable")
+        if msg_type == 48:
+            if raw.get("deleted") or not location.available(self) or location.incoming(raw) is None:
+                return ignored("location_unavailable")
+        elif is_direct_image or is_direct_voice:
+            if is_direct_voice and raw.get("deleted"):
+                return ignored("voice_unavailable")
             if not cfg.enable_media:
                 return ignored("media_disabled")
             if body is not None and not isinstance(body, str):
@@ -389,6 +399,8 @@ class WeChatNativeAdapter(Platform):
                 or is_quoted_sticker
             ):
                 return "media"
+            if msg_type == 48:
+                return "text"
             if is_link_card:
                 return link_kind
             return "text" if has_text_body else ignored("empty_text_body")
@@ -405,6 +417,17 @@ class WeChatNativeAdapter(Platform):
             return ignored("direct_group_file")
         mentioned = has_real_mention(raw)
         addressed = is_group_addressed(raw, self.bot_self_id)
+        if msg_type == 48 or (
+            is_quote
+            and isinstance(quote, dict)
+            and quote.get("type") == 48
+            and location.available(self)
+        ):
+            return (
+                "text"
+                if admit_without_mention or mentioned
+                else ignored("location_without_mention")
+            )
         if addressed and not is_link_card and isinstance(body, str):
             stripped = re.sub(r"^(?:@[^\u2005\r\n]+\u2005[ \t]*)+", "", body) if mentioned else body
             if is_summary_command(stripped):
@@ -574,7 +597,9 @@ class WeChatNativeAdapter(Platform):
         media_kind = wrapped.get_extra("wechat_native_media_kind") or "image"
         quote = wrapped.get_extra("wechat_native_recent_image") or raw["quote"]
         original = await self.client.message(original_id)
-        expected_type = 49 if forwarded else {"pdf": 49, "image": 3, "voice": 34}[media_kind]
+        expected_type = (
+            49 if forwarded else {"pdf": 49, "image": 3, "voice": 34, "location": 48}[media_kind]
+        )
         subtype = original.get("appMessageType")
         if (
             self._state_closed
@@ -584,6 +609,7 @@ class WeChatNativeAdapter(Platform):
             or original.get("serverId") != quote["serverId"]
             or original.get("senderId") != quote["senderId"]
             or original.get("type") != expected_type
+            or original.get("deleted") is True
             or (not forwarded and media_kind == "pdf" and subtype != 6)
             or (
                 forwarded
@@ -593,6 +619,8 @@ class WeChatNativeAdapter(Platform):
                 )
             )
         ):
+            if media_kind == "voice":
+                raise MediaError("identity_changed", media_kind="voice")
             raise MediaError("unavailable", media_kind=media_kind)
         if (
             original.get("recall") is not None
@@ -680,7 +708,7 @@ class WeChatNativeAdapter(Platform):
             raise fail("unavailable" if recent or media_kind == "image" else "expired")
         try:
             guard()
-            await self._check_quote_original(raw, wrapped, original_id)
+            original = await self._check_quote_original(raw, wrapped, original_id)
             guard()
             if not recent and media_kind == "image":
                 logger.warning(
@@ -707,7 +735,7 @@ class WeChatNativeAdapter(Platform):
             else:
                 payload = await self.client.fetch_image(original_id, guard=guard)
             guard()
-            await self._check_quote_original(raw, wrapped, original_id)
+            original = await self._check_quote_original(raw, wrapped, original_id)
             current = await self.client.message(raw["id"])
             guard()
         except MediaError as error:
@@ -719,6 +747,8 @@ class WeChatNativeAdapter(Platform):
                 wrapped.set_extra("wechat_native_quote_invalidated", True)
                 raise fail("recalled") from None
             raise fail("missing_scope" if error.status in {401, 403} else "unavailable") from None
+        if media_kind == "voice":
+            self._check_voice_trigger(raw, current)
         if any(
             current.get(key) != raw.get(key) for key in ("id", "accountId", "threadId", "serverId")
         ):
@@ -749,7 +779,61 @@ class WeChatNativeAdapter(Platform):
             wrapped.set_extra("wechat_native_quote_invalidated", True)
             raise fail("recalled")
         wrapped.set_extra("wechat_native_quote_original_id", original_id)
+        if media_kind == "voice":
+            return payload, original
         return payload
+
+    @staticmethod
+    def _check_voice_trigger(raw, latest):
+        if latest.get("recall") is not None:
+            raise MediaError("recalled", media_kind="voice")
+        fields = (
+            "id",
+            "accountId",
+            "threadId",
+            "serverId",
+            "senderId",
+            "direction",
+            "type",
+            "appMessageType",
+            "quote",
+        )
+        if latest.get("deleted") or any(latest.get(k) != raw.get(k) for k in fields):
+            raise MediaError("identity_changed", media_kind="voice")
+
+    async def _voice_input(self, raw, wrapped, guard, deadline):
+        direct = raw["type"] == 34
+        if direct:
+            audio = await self.client.fetch_voice(raw["id"], guard=guard)
+            original = await self.client.message(raw["id"])
+            self._check_voice_trigger(raw, original)
+        else:
+            audio, original = await self._fetch_quote_original(raw, wrapped, guard, "voice")
+        guard()
+        provider = self.native_config.voice_transcription_provider
+        if provider == "astrbot":
+            return audio, None
+        # Reserve part of the existing media budget for the final identity checks.
+        remaining = deadline - asyncio.get_running_loop().time()
+        try:
+            async with asyncio.timeout(remaining * 0.75 if provider == "wechat_fallback" else None):
+                transcript = await self.client.voice_transcript(original)
+        except TimeoutError:
+            transcript = None
+        except MediaError as error:
+            if not direct and error.reason == "recalled":
+                wrapped.set_extra("wechat_native_quote_invalidated", True)
+            raise
+        guard()
+        if not direct:
+            await self._check_quote_original(raw, wrapped, original["id"])
+        self._check_voice_trigger(raw, await self.client.message(raw["id"]))
+        guard()
+        if transcript:
+            return None, transcript
+        if provider == "wechat_fallback":
+            return audio, None
+        raise MediaError("transcription_failed", media_kind="voice")
 
     async def _can_deliver_quote_comment(self, raw: dict, guard, *, require_mention=False) -> bool:
         quote = raw["quote"]
@@ -835,7 +919,11 @@ class WeChatNativeAdapter(Platform):
         passive_group_media = (
             thread.endswith("@chatroom")
             and self.native_config.group_reply_mode in {"all", "probability"}
-            and (is_quote or raw.get("type") == 3)
+            and (
+                is_quote
+                or raw.get("type") == 3
+                or (is_voice and self.native_config.group_reply_mode == "probability")
+            )
             and not is_group_addressed(raw, self.bot_self_id)
         )
 
@@ -906,14 +994,14 @@ class WeChatNativeAdapter(Platform):
                         state != "embedded" or quote.get("embeddedImage") is not True
                     ):
                         raise MediaError("expired")
-                image_bytes = pdf_data = pdf_name = pdf_text = voice_bytes = None
+                image_bytes = pdf_data = pdf_name = pdf_text = voice_bytes = transcript = None
                 try:
                     timeout = (
                         min(5, self.client.media_timeout)
                         if is_link_card
                         else self.client.media_timeout
                     )
-                    async with asyncio.timeout(timeout):
+                    async with asyncio.timeout(timeout) as budget:
                         if forwarded:
                             original = await self._check_forwarded_media_reference(
                                 raw, wrapped, guard
@@ -944,21 +1032,9 @@ class WeChatNativeAdapter(Platform):
                                 data, _ = await self.stickers.read_quote(raw, guard=guard)
                             image_bytes = await asyncio.to_thread(sticker_preview, data)
                         elif is_voice:
-                            if is_quote or recent_request:
-                                voice_bytes = await self._fetch_quote_original(
-                                    raw, wrapped, guard, "voice"
-                                )
-                            else:
-                                voice_bytes = await self.client.fetch_voice(message_id, guard=guard)
-                            latest = await self.client.message(message_id)
-                            guard()
-                            if any(
-                                latest.get(key) != raw.get(key)
-                                for key in ("id", "accountId", "threadId", "serverId")
-                            ):
-                                raise MediaError("unavailable", media_kind="voice")
-                            if latest.get("recall") is not None:
-                                raise MediaError("recalled", media_kind="voice")
+                            voice_bytes, transcript = await self._voice_input(
+                                raw, wrapped, guard, budget.when()
+                            )
                         elif is_pdf:
                             if is_quote or recent_request:
                                 pdf_data, pdf_name = await self._fetch_quote_original(
@@ -1032,6 +1108,7 @@ class WeChatNativeAdapter(Platform):
                         image_bytes=image_bytes,
                         pdf_name=pdf_name,
                         voice_bytes=voice_bytes,
+                        transcript=transcript,
                         sticker=is_sticker,
                     )
                     enriched.sender = wrapped.message_obj.sender
@@ -1095,6 +1172,11 @@ class WeChatNativeAdapter(Platform):
                     return
                 if not self._state_closed and self.state.message_status(message_id) == "queued":
                     self.state.mark_message(message_id, "no_reply")
+                return
+            if error.reason == "identity_changed":
+                if not self._state_closed and self.state.message_status(message_id) == "queued":
+                    self.state.mark_message(message_id, "no_reply")
+                wrapped.stop_event()
                 return
             if error.reason == "recalled":
                 if not self._state_closed and self.state.message_status(message_id) == "queued":
@@ -1358,6 +1440,11 @@ class WeChatNativeAdapter(Platform):
             raw.get("id") != message_id
             or raw.get("accountId") != self.native_config.account_id
             or raw.get("threadId") != thread
+            or (
+                raw.get("type") == 48
+                and data.get("serverId") is not None
+                and raw.get("serverId") != data["serverId"]
+            )
         ):
             raise ValueError("message_identity_mismatch")
         msg_type, app_type = raw.get("type"), raw.get("appMessageType")
@@ -1417,8 +1504,21 @@ class WeChatNativeAdapter(Platform):
         cacheable = self.native_config.enable_group_summary and self._eligible(
             raw, origin, summary=True
         )
+        location_quote = None
+        if (
+            kind == "text"
+            and raw.get("appMessageType") == 57
+            and isinstance(raw.get("quote"), dict)
+            and raw["quote"].get("type") == 48
+            and location.available(self)
+        ):
+            location_quote = await location.quoted_location(self, raw)
+            if self._state_closed:
+                return
         converted = (
-            convert_message(raw, self.native_config, self.bot_self_id)
+            convert_message(
+                raw, self.native_config, self.bot_self_id, location_quote=location_quote
+            )
             if eligible or cacheable
             else None
         )
@@ -1471,6 +1571,12 @@ class WeChatNativeAdapter(Platform):
                 return
         if fresh and kind == "text":
             wrapped = WeChatNativeEvent(converted, self)
+            if location_quote:
+                if self.state.is_recalled(thread, raw["quote"]["serverId"]):
+                    self.state.mark_message(message_id, "no_reply")
+                    return
+                wrapped.set_extra("wechat_native_quote_original_id", location_quote[0])
+                wrapped.set_extra("wechat_native_media_kind", "location")
             await self._expand_group_forwarded_quote(raw, wrapped)
             if self.stopped or self._state_closed:
                 return
@@ -1676,13 +1782,23 @@ class WeChatNativeAdapter(Platform):
                         parts.append(FavoriteNoteAttachment(*favorite_attachment))
                 if not parts:
                     return False
-                music_cards = {}
+                location_ctx = None
+                if any(isinstance(part, Location) for part in parts):
+                    if loop_context and self._session_trigger(*loop_context, thread):
+                        event = loop_context[0]
+                    location_ctx = location.check_reply(self, event, thread)
+                    source = event.message_obj.raw_message
+                outbound_cards = {}
                 for index, part in enumerate(parts):
                     # Reject the whole chain before any part is sent.
-                    if isinstance(part, Music):
+                    if isinstance(part, Location):
+                        outbound_cards[index] = location.card(
+                            part.title, part.lat, part.lon, part.content or ""
+                        )
+                    elif isinstance(part, Music):
                         if not self.native_config.enable_music_cards:
                             raise ValueError("未启用微信音乐卡片发送")
-                        music_cards[index] = music_component_card(
+                        outbound_cards[index] = music_component_card(
                             part, native_version=self.client.native_version
                         )
                 has_text = any(isinstance(part, str) for part in parts)
@@ -1756,6 +1872,7 @@ class WeChatNativeAdapter(Platform):
                         or current.get("accountId") != self.native_config.account_id
                         or current.get("threadId") != thread
                         or current.get("serverId") != source.get("serverId")
+                        or (location_ctx and not location.same_source(source, current))
                     ):
                         raise ValueError("reply_source_identity_mismatch")
                     if self.state.message_status(message_id) in {
@@ -1838,6 +1955,21 @@ class WeChatNativeAdapter(Platform):
                     event.stop_event()
                     return False
 
+                # Plain text quotes have no resolved media ID. Check the original as
+                # well as the trigger, whose embedded snapshot can outlive a recall.
+                check_location_quote = (
+                    location_ctx
+                    and source.get("quote") is not None
+                    and not event.get_extra("wechat_native_quote_original_id")
+                )
+                if check_location_quote:
+                    try:
+                        await location.check_quote(location_ctx)
+                    except ValueError:
+                        if self.state.message_status(message_id) == "queued":
+                            self.state.mark_message(message_id, "no_reply")
+                        return False
+
                 album = event.get_extra("wechat_native_album") if event else None
                 text_quote = quote
 
@@ -1846,6 +1978,10 @@ class WeChatNativeAdapter(Platform):
                         raise ValueError("自动回复已静默停止")
                     if self.stopped:
                         raise RuntimeError("WeChat Native 已停止")
+                    if location_ctx:
+                        location.check_reply(self, event, thread)
+                        if loop_context and not loop_trigger():
+                            raise ValueError("位置发送的会话已失效")
                     if source and self.state.message_status(message_id) in {
                         "needs_review",
                         "failed",
@@ -1860,13 +1996,16 @@ class WeChatNativeAdapter(Platform):
 
                 async def check_current_source():
                     check_local_source()
-                    if source:
+                    if check_location_quote:
+                        await location.check_quote(location_ctx)
+                    elif source:
                         latest = await self.client.message(message_id)
                         if (
                             latest.get("id") != message_id
                             or latest.get("accountId") != self.native_config.account_id
                             or latest.get("threadId") != thread
                             or latest.get("serverId") != source.get("serverId")
+                            or (location_ctx and not location.same_source(source, latest))
                         ):
                             raise ValueError("reply_source_identity_mismatch")
                         if library_file and (
@@ -1931,8 +2070,8 @@ class WeChatNativeAdapter(Platform):
                     # Resolve each media part with bounded memory before recording an intent.
                     # No later component is attempted after a failure or unknown outcome.
                     if not isinstance(part, str) and sticker is None and not library_file:
-                        if isinstance(part, Music):
-                            card = music_cards[index]
+                        if isinstance(part, (Music, Location)):
+                            card = outbound_cards[index]
                         elif isinstance(part, FavoriteNoteAttachment):
                             data, content_type = part.data, part.content_type
                         elif isinstance(part, Video):
@@ -2021,6 +2160,8 @@ class WeChatNativeAdapter(Platform):
                                 before_send=check_current_source,
                                 record_chunks=record_voice_progress,
                             )
+                        elif isinstance(part, Location):
+                            receipt = await self.client.send_location(thread, card, key)
                         elif isinstance(part, Music):
                             receipt = await self.client.send_music_card(thread, card, key)
                         elif library_file:

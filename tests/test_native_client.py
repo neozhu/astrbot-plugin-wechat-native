@@ -928,3 +928,15 @@ async def test_ca_cert_unreadable_or_invalid_rejected(tmp_path, content):
     with pytest.raises(ValueError, match="ca_cert"):
         await c.open()
     assert c.closed
+
+
+async def test_expired_send_key_is_distinct_from_not_found(serve, caplog):
+    async def handler(request):
+        return web.json_response({"error": {"code": "idempotency_key_expired"}}, status=410)
+
+    async with client(await serve(handler)) as api:
+        with pytest.raises(module("native_client").NativeAPIError) as error:
+            await api.send_by_key("original")
+        assert error.value.code == "idempotency_key_expired"
+        assert "idempotency_key_expired" in caplog.text
+        assert not any("original" in r.message for r in caplog.records if r.name == "astrbot")

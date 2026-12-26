@@ -93,7 +93,7 @@ def group_options(**options):
 
 def test_every_registered_tool_is_classified():
     registered_names = {tool.name for tool in registered()}
-    assert len(registered_names) == 43
+    assert len(registered_names) == 48
     assert registered_names == policy().ALL_WECHAT_TOOLS
 
 
@@ -150,7 +150,7 @@ async def test_filtering_is_scoped_to_the_request_and_idempotent(serve, tmp_path
         hidden.func_tool = ToolSet(list(shared.tools))
         policy().filter_request_tools(object(), hidden, owner_module=module("main").__name__)
         assert hidden.func_tool is None
-        assert len(shared.tools) == 43
+        assert len(shared.tools) == 48
 
         first = apply(event, shared.tools)
         second = apply(event, first.func_tool.tools)
@@ -392,7 +392,7 @@ def test_command_and_tool_permission_registration_contract():
     # AstrBot has no LLM tool permission registration: tools carry no permission filter
     # and never register as message handlers.
     tools = [h for h in handlers if h.event_type == EventType.OnCallingFuncToolEvent]
-    assert len(tools) == 43
+    assert len(tools) == 48
     assert not any(is_admin(h) or h.event_filters for h in tools)
     assert not [
         h
@@ -694,3 +694,31 @@ async def test_group_direct_quote_of_bot_tool_visibility(
     finally:
         await adapter.terminate()
 
+
+async def test_native_415_tools_require_capabilities_and_current_group(serve, tmp_path):
+    token = tmp_path / "admin"
+    token.write_text("admin")
+    adapter, event, _ = await tool_event(
+        serve,
+        tmp_path,
+        **group_options(**ALL_OPTIONS),
+        admin_token_file=str(token),
+        enable_location=True,
+    )
+    new = {
+        "wechat_list_group_pins",
+        "wechat_set_group_pin",
+        "wechat_send_location",
+        "wechat_list_saved_locations",
+        "wechat_send_saved_location",
+    }
+    try:
+        for version in (None, (4, 14, 0)):
+            adapter.client.native_version = version
+            assert not new.intersection(names(apply(event)))
+        adapter.client.native_version = (4, 15, 0)
+        assert new.issubset(names(apply(event)))
+        adapter._events.clear()
+        assert not new.intersection(names(apply(event)))
+    finally:
+        await adapter.terminate()

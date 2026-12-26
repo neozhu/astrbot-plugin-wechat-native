@@ -95,6 +95,8 @@ class VoiceEnv:
     async def handle(self, req, fallback):
         self.requests.append((req.method, req.path))
         path = req.path
+        if req.method == "POST" and path.endswith("/transcript"):
+            return await self.hooks["transcript"]()
         if req.method == "GET" and path.endswith("/media"):
             if self.media_status:
                 return web.json_response(
@@ -1004,3 +1006,158 @@ def test_riff_garbage_without_audio_format_is_rejected():
     native = module("native_client")
     with pytest.raises(native.MediaError):
         native.validate_voice_bytes(b"RIFF" + struct.pack("<I", 16) + b"WAVEdata" + b"\0" * 8)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "recall",
+        "quoted_recall",
+        "request_recall",
+        "deleted",
+        "media_source_changed",
+        "media_identity_unavailable",
+        "slow",
+        "probability",
+    ],
+)
+async def test_voice_transcription_guards(serve, tmp_path, case):
+    voice = message(type=34, body=None)
+    if case == "probability":
+        voice["threadId"] = "room@chatroom"
+    quoted = case in {"quoted_recall", "request_recall"}
+    request = (
+        message(
+            id="q",
+            serverId="901",
+            type=49,
+            appMessageType=57,
+            quote=dict(type=34, serverId="900", senderId="user", state="unsupported"),
+        )
+        if quoted
+        else voice
+    )
+    result = await env(
+        serve,
+        tmp_path,
+        request,
+        group_reply_mode="probability",
+        voice_transcription_provider="wechat" if case == "probability" else "wechat_fallback",
+    )
+    result.adapter.client.native_version = (4, 16, 0)
+    result.add_voice(voice)
+    if case == "slow":
+        result.adapter.client.media_timeout = 0.5
+
+    async def content():
+        if case in {"recall", "quoted_recall"}:
+            voice["recall"] = {}
+        elif case == "request_recall":
+            request["recall"] = {}
+        elif case == "deleted":
+            voice["deleted"] = True
+
+    async def transcript():
+        if case.startswith("media_"):
+            return web.json_response({"error": {"code": case}}, status=409)
+        if case == "slow":
+            await asyncio.sleep(0.8)
+        return web.json_response(dict(status="failed", text="", provider="wechat"))
+
+    result.hooks.update(content=content, transcript=transcript)
+    try:
+        if quoted:
+            result.adapter.state.accept("1", "m1", "peer", "900", "ignored")
+        await drain_voice(result, request, "2")
+        count = sum(path.endswith("/transcript") for _, path in result.requests)
+        assert count == int(case.startswith("media_") or case in {"slow", "probability"})
+        if case == "slow":
+            assert any(isinstance(c, Record) for c in result.queue.get_nowait().get_messages())
+        assert result.queue.empty() and not result.posts
+    finally:
+        await result.adapter.terminate()
+
+
+@pytest.mark.parametrize("mode", ["cached", "done", "failed", "fallback", "old", "recall", "quote"])
+async def test_native_transcript(serve, tmp_path, mode):
+    voice = message(type=34, body=None)
+    answer = {"status": "done", "provider": "wechat", "text": "明天见"}
+    if mode == "cached":
+        voice["transcript"] = answer
+    cfg = "wechat_fallback" if mode in {"fallback", "old", "recall"} else "wechat"
+    request = message(
+        id="q",
+        serverId="999",
+        type=49,
+        appMessageType=57,
+        body="他说什么",
+        quote=dict(type=34, serverId="900", senderId="user", state="unsupported"),
+    )
+    result = await env(
+        serve, tmp_path, request if mode == "quote" else voice, voice_transcription_provider=cfg
+    )
+    result.adapter.client.native_version = (4, 14, 0) if mode == "old" else (4, 16, 0)
+    result.add_voice(voice)
+
+    async def transcript():
+        if mode == "recall":
+            voice["recall"] = {"id": "r"}
+        if mode in {"failed", "fallback"}:
+            return web.json_response(dict(answer, status="failed", text=""))
+        return web.json_response(answer)
+
+    result.hooks["transcript"] = transcript
+    try:
+        if mode == "quote":
+            result.adapter.state.accept("1", "m1", "peer", "900", "ignored")
+            await drain_voice(result, request, "2")
+        else:
+            await drain_voice(result, voice)
+        assert sum(path.endswith("/m1/transcript") for _, path in result.requests) == (
+            mode not in {"cached", "old"}
+        )
+        if mode in {"failed", "recall"}:
+            assert result.queue.empty()
+            assert len(result.posts) == (mode == "failed")
+            return
+        event = result.queue.get_nowait()
+        assert result.queue.empty()
+        assert any(isinstance(c, Record) for c in event.get_messages()) == (
+            mode in {"old", "fallback"}
+        )
+        if mode == "quote":
+            assert event.message_str == "他说什么"
+            assert "明天见" in next(
+                c.message_str for c in event.get_messages() if isinstance(c, Reply)
+            )
+        elif mode in {"cached", "done"}:
+            assert event.message_str == "明天见"
+    finally:
+        await result.adapter.terminate()
+
+
+async def test_location_after_recent_voice_rechecks_recall(serve, tmp_path):
+    import json
+
+    room = "room@chatroom"
+    voice = message(id="voice-original", serverId="800", type=34, body=None, threadId=room)
+    request = message(
+        id="request",
+        threadId=room,
+        body="@机器人\u2005读取语音",
+        mentions={"state": "known", "self": True},
+    )
+    result = await env(serve, tmp_path, request, enable_location=True)
+    result.adapter.client.native_version = (4, 16, 0)
+    result.add_voice(voice)
+    try:
+        await drain_voice(result, voice)
+        await drain_voice(result, request, "2")
+        event = result.queue.get_nowait()
+        voice["recall"] = {}
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        reply = json.loads(await plugin.wechat_send_location(event, "地点", 0, 0))
+        assert not reply["ok"]
+        assert not any(path.endswith("/sends") for _, path in result.requests)
+    finally:
+        await result.adapter.terminate()

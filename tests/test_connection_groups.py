@@ -509,3 +509,135 @@ async def test_group_list_hydrates_missing_membership_from_detail(serve, monkeyp
     search_status["code"] = 400
     no_enum = await panel.handle(bot, {"bot_id": "native-1", "action": "list"})
     assert no_enum["can_enumerate"] is False and no_enum["items"] == []
+
+
+async def test_group_permissions_and_pin_receipts(serve, tmp_path, monkeypatch):
+    from test_connection_recovery import MemoryKV
+    from test_native_client import member_lookup
+
+    kv = MemoryKV()
+    group = dict(GROUP, joinApproval=False)
+    member = member_lookup("u")
+    writes = []
+    pin = dict(
+        id=7,
+        messageId="m",
+        serverId="902",
+        messageType=1,
+        summary="通知",
+        senderId="u",
+        pinnedById="me",
+    )
+    pins = [pin]
+    unavailable = False
+    lose_role_receipt = False
+    sync_ok = True
+    syncs = []
+
+    async def native(req):
+        nonlocal unavailable
+        if req.path.endswith("/status"):
+            return web.json_response(dict(serverId="server", version="4.16.0"))
+        if req.path.endswith("/a"):
+            return web.json_response(dict(id="a", ownUsername="me", authenticated=True))
+        if req.path.endswith("/groups"):
+            return web.json_response(dict(items=[group]))
+        if req.path.endswith("/members/u"):
+            return web.json_response(member)
+        if req.path.endswith("/members"):
+            return web.json_response(dict(items=[dict(id="u", username="u")]))
+        if req.path.endswith("/refresh"):
+            syncs.append(req.path)
+            if not sync_ok:
+                return web.Response(status=503)
+            return web.json_response(
+                dict(id="sync", accountId="a", kind="metadata", state="succeeded")
+            )
+        if req.method == "GET":
+            if req.path.endswith("/pins"):
+                if unavailable:
+                    unavailable = False
+                    return web.Response(status=503)
+                return web.json_response(dict(items=pins))
+            return web.json_response(group)
+        assert req.headers["Authorization"] == "Bearer synthetic-admin"
+        assert "Idempotency-Key" not in req.headers
+        writes.append((req.method, req.path.split(ROOM)[1]))
+        if req.path.endswith("/join-approval"):
+            assert await req.json() == {"required": True}
+            return web.Response(status=503)
+        if req.path.endswith("/pins/8"):
+            pins.pop()
+            unavailable = True
+            return web.Response(status=503)
+        if req.path.endswith("/pins/7"):
+            pins.pop()
+            return web.Response(status=503)
+        if lose_role_receipt:
+            return web.Response(status=503)
+        group["administratorIds"] = ["u"] if req.method == "PUT" else []
+        return web.json_response(dict(administratorIds=group["administratorIds"]))
+
+    token = tmp_path / "admin"
+    token.write_text("synthetic-admin")
+    instance, ctx = plugin([robot(await serve(native), admin_token_file=str(token))])
+    monkeypatch.setattr(instance, "get_kv_data", kv.get_kv_data)
+    monkeypatch.setattr(instance, "put_kv_data", kv.put_kv_data)
+    ctx._config["dashboard"] = {"username": "admin"}
+    call = profile_api(ctx, "groups")
+    params = dict(scope=(await call("list"))[1]["scope"], room=ROOM)
+
+    async def edit(action, value):
+        data = (await call("detail", **params))[1]
+        return await call(action, **params, revision=data["revision"], value=value)
+
+    assert (await edit("promote", "u"))[0] == 403
+    group.update(ownerId="me", administratorIds=[])
+    member = member_lookup("u", "unconfirmed", id="u")
+    assert (await edit("promote", "u"))[0] == 409
+    member = member_lookup("u", member={"username": "other"})
+    assert (await edit("promote", "u"))[0] == 409
+    member = member_lookup("u", member={"username": "u", "id": "u"})
+    assert (await edit("promote", "u"))[1]["status"] == "accepted"
+    assert (await edit("demote", "u"))[1]["status"] == "accepted"
+    for _ in range(2):
+        assert (await edit("approval", True))[1]["status"] == "needs_review"
+    lose_role_receipt = True
+    assert (await edit("promote", "u"))[1]["status"] == "needs_review"
+    detail = (await call("detail", **params))[1]
+    assert detail["group"]["approvalPending"] and detail["group"]["administratorPending"]
+    assert (await call("members", **params))[1]["items"][0]["pending"]
+    assert syncs
+    sync_ok = False
+    group["joinApproval"] = True
+    group["administratorIds"] = ["u"]
+    detail = (await call("detail", **params))[1]
+    assert detail["group"]["approvalPending"] and detail["group"]["administratorPending"]
+    assert (await edit("demote", "u"))[1]["status"] == "needs_review"
+    sync_ok = True
+    group["administratorIds"] = None
+    detail = (await call("detail", **params))[1]
+    assert detail["verified"] and not detail["group"]["approvalPending"]
+    assert detail["group"]["administratorPending"]
+    group["administratorIds"] = ["u"]
+    assert (await call("sync", **params))[1]["verified"]
+    assert not (await call("members", **params))[1]["items"][0]["pending"]
+    assert not (await call("detail", **params))[1]["group"]["administratorPending"]
+    assert (await edit("approval", True))[1]["status"] == "accepted"
+    selected = (await call("pins", **params))[1]["items"][0]
+    assert selected["summary"] == "通知"
+    assert (await edit("unpin", selected["selection"]))[1]["verified"] is True
+    pins.append(dict(pin, id=8, serverId="903"))
+    selected = (await call("pins", **params))[1]["items"][0]
+    assert (await edit("unpin", selected["selection"]))[1]["status"] == "needs_review"
+    assert (await call("pins", **params))[1]["verified"] is True
+    assert all(v.get("status") != "needs_review" for v in kv.data.values() if isinstance(v, dict))
+    assert writes == [
+        ("PUT", "/administrators/u"),
+        ("DELETE", "/administrators/u"),
+        ("PUT", "/join-approval"),
+        ("PUT", "/administrators/u"),
+        ("DELETE", "/pins/7"),
+        ("DELETE", "/pins/8"),
+    ]
+    assert "通知" not in str(kv.data)

@@ -553,11 +553,42 @@ async def test_recall_pending_lost_response_and_private_scope(serve, tmp_path):
         await adapter.terminate()
 
 
+@pytest.mark.parametrize("code", ["recall_window_expired", "not_eligible"])
+async def test_queued_recall_ineligible_receipt(serve, tmp_path, code):
+    adapter, event, _ = await action_event(serve, tmp_path, wechat_action_admins=["user"])
+    target = message(id="own1", threadId="room@chatroom", direction="outgoing", senderId="bot")
+    posts = []
+
+    async def handler(req):
+        if req.path.endswith("/own1"):
+            return web.json_response(target)
+        payload = dict(messageId="own1", threadId="room@chatroom", serverId="900")
+        op = dict(id="r", accountId="a", kind="message_recall", result=payload)
+        if req.method == "POST":
+            posts.append(req.path)
+            return web.json_response(dict(op, state="queued"))
+        payload.update(status="not_eligible", code=code, remoteOutcome="not_attempted")
+        return web.json_response(dict(op, state="failed"))
+
+    adapter.client.api_url = await serve(handler)
+    try:
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        for status in ("pending", code, code):
+            reply = json.loads(await plugin.wechat_recall_own_message(event, "own1"))
+            assert reply["status"] == status
+        assert len(posts) == 1
+        assert not adapter.state.is_recalled("room@chatroom", "900")
+    finally:
+        await adapter.terminate()
+
+
 @pytest.mark.parametrize(
     "code,expected",
     [
         ("recall_identity_mismatch", "needs_review"),
         ("recall_target_changed", "needs_review"),
+        ("recall_window_expired", "recall_window_expired"),
+        ("not_eligible", "not_eligible"),
         ("recall_target_unavailable", "not_recallable"),
     ],
 )

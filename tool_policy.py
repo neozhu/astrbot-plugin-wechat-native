@@ -7,7 +7,7 @@ re-checks authorization when it runs.
 
 import functools
 
-from . import attachment_tools
+from . import attachment_tools, group_pins, location
 from .article_tools import READ_ARTICLE, article_context
 from .contact_card_tools import ADD_FROM_CARD, CARD_TOOLS, READ_CARD, SEND_CARD, card_context
 from .favorite_notes import (
@@ -43,6 +43,11 @@ ALL_WECHAT_TOOLS = (
     HISTORY_READ_TOOLS
     | GROUP_READ_TOOLS
     | {
+        group_pins.LIST,
+        group_pins.SET,
+        location.SEND_LOCATION,
+        location.LIST_SAVED,
+        location.SEND_SAVED,
         MENTION_TOOL,
         FIND_STICKERS_TOOL,
         SEND_STICKER_TOOL,
@@ -125,6 +130,12 @@ def _visible(name, checks):
         return checks.ctx() is not None
     if name in GROUP_READ_TOOLS:
         return checks.ctx(group=True) is not None
+    if name in {group_pins.LIST, group_pins.SET}:
+        return not is_tool_error(
+            checks.memo(name, lambda: group_pins.pin_context(event, name == group_pins.SET))
+        )
+    if name in {location.SEND_LOCATION, location.LIST_SAVED, location.SEND_SAVED}:
+        return not is_tool_error(checks.memo("location", lambda: location.tool_context(event)))
     if name == MENTION_TOOL:
         return checks.ctx(group=True, send=True) is not None
     if name == FIND_STICKERS_TOOL:

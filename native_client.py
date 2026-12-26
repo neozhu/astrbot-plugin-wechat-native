@@ -48,6 +48,15 @@ FORWARDED_ITEM_ID = re.compile(r"[0-9]{1,3}(?:_[0-9]{1,3}){0,4}")
 
 _SAFE_CODES = {
     "operation_in_progress",
+    "idempotency_key_expired",
+    "recall_window_expired",
+    "not_eligible",
+    "group_change_uncertain",
+    "group_change_rejected",
+    "group_pin_limit_reached",
+    "group_pin_rejected",
+    "group_pin_uncertain",
+    "article_blocked",
     "idempotency_conflict",
     "login_challenge_superseded",
     "event_cursor_expired",
@@ -170,6 +179,8 @@ PDF_ERROR_MESSAGES = {
 }
 
 VOICE_ERROR_MESSAGES = {
+    "identity_changed": "",
+    "transcription_failed": "微信语音转写不可用，请改用文字。",
     "unavailable": "语音无法读取，请重新发送。",
     "expired": "引用的语音已失效，请重新发送。",
     "too_large": "语音太大或时长超限，暂时无法处理。",
@@ -1406,6 +1417,44 @@ class NativeClient:
             params["search"] = search
         return await self._request(
             "GET", self.prefix + "/groups/" + quote(thread, safe="") + "/members", params=params
+        )
+
+    async def set_group_administrator(self, thread, username, enabled):
+        path = (
+            self.prefix
+            + "/groups/"
+            + quote(thread, safe="")
+            + "/administrators/"
+            + quote(username, safe="")
+        )
+        return await self._request("PUT" if enabled else "DELETE", path, expected_status=200)
+
+    async def set_join_approval(self, thread, required):
+        return await self._request(
+            "PUT",
+            self.prefix + "/groups/" + quote(thread, safe="") + "/join-approval",
+            json={"required": required},
+            expected_status=200,
+        )
+
+    async def group_pins(self, thread):
+        return await self._request(
+            "GET", self.prefix + "/groups/" + quote(thread, safe="") + "/pins"
+        )
+
+    async def pin_message(self, thread, message_id):
+        return await self._request(
+            "POST",
+            self.prefix + "/groups/" + quote(thread, safe="") + "/pins",
+            json={"messageId": message_id, "replaceEarliest": False},
+            expected_status=200,
+        )
+
+    async def unpin_message(self, thread, pin_id):
+        return await self._request(
+            "DELETE",
+            self.prefix + "/groups/" + quote(thread, safe="") + f"/pins/{pin_id}",
+            expected_status=200,
         )
 
     async def group_member(self, thread: str, username: str):
@@ -2729,6 +2778,34 @@ class NativeClient:
         logger.debug("WeChat Native PDF 下载完成：asset=%s bytes=%s", asset["id"], len(data))
         return data, asset["filename"].strip()
 
+    async def voice_transcript(self, original) -> str | None:
+        """Return a usable transcript, or None if transcription is unavailable."""
+        if (self.native_version or ()) < (4, 15, 0):
+            return None
+
+        def text(reply):
+            if isinstance(reply, dict) and reply.get("status") == "done":
+                value = reply.get("text")
+                if isinstance(value, str) and value.strip() and len(value) <= 16384:
+                    return value.strip()
+            return None
+
+        if saved := text(original.get("transcript")):
+            return saved
+        try:
+            reply = await self._request(
+                "POST",
+                self.prefix + "/messages/" + quote(original["id"], safe="") + "/transcript",
+                expected_status=200,
+            )
+        except NativeAPIError as error:
+            if error.status == 410 or error.code == "message_recalled":
+                raise MediaError("recalled", media_kind="voice") from None
+            if error.code in {"media_identity_unavailable", "media_source_changed"}:
+                raise MediaError("identity_changed", media_kind="voice") from None
+            return None
+        return text(reply)
+
     async def fetch_voice(
         self, message_id: str, *, max_bytes: int = MAX_VOICE_BYTES, guard=None
     ) -> bytes:
@@ -2814,9 +2891,14 @@ class NativeClient:
         return await self._request("GET", self.prefix + "/sends/" + quote(send_id, safe=""))
 
     async def send_by_key(self, key: str):
-        return await self._request(
-            "GET", self.prefix + "/sends/by-idempotency-key", params={"key": key}
-        )
+        try:
+            return await self._request(
+                "GET", self.prefix + "/sends/by-idempotency-key", params={"key": key}
+            )
+        except NativeAPIError as error:
+            if error.code == "idempotency_key_expired":
+                logger.warning("WeChat Native 发送回查键已过期，结果待核查：code=%s", error.code)
+            raise
 
     async def _submit_send(self, payload: dict, key: str) -> dict:
         try:
@@ -2841,6 +2923,10 @@ class NativeClient:
         value = await self._submit_send(
             {"kind": "contact_card", "threadId": thread, "contactId": contact_id}, key
         )
+        return await self._await_send_receipt(thread, key, value)
+
+    async def send_location(self, thread: str, card: dict, key: str) -> dict:
+        value = await self._submit_send({**card, "kind": "location", "threadId": thread}, key)
         return await self._await_send_receipt(thread, key, value)
 
     async def send_music_card(self, thread: str, card: dict, key: str) -> dict:

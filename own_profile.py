@@ -105,6 +105,8 @@ class ProfilePanel:
             "qr-code": set(),
             "reset": set(),
             "patch": {"fields"},
+            "save_location": {"item"},
+            "delete_location": {"id"},
             "upload": {"kind", "image"},
         }
         if not isinstance(action, str) or action not in params:
@@ -125,7 +127,8 @@ class ProfilePanel:
                     )
                 except ValueError:
                     pass
-            if action not in ("read", "sync", "avatar", "cover") and not admin:
+            local = action in ("save_location", "delete_location")
+            if not local and action not in ("read", "sync", "avatar", "cover") and not admin:
                 raise LoginError("需要可用的 Admin Token", 403)
             async with NativeClient.from_config(cfg, token) as client:
                 async with self.locks.setdefault(bot["id"], asyncio.Lock()):
@@ -145,6 +148,19 @@ class ProfilePanel:
         if client.native_version and client.native_version < MIN_VERSION:
             return {"reason": "个人资料管理需要 Native v4.10.0 或更高版本。"}
         profile = public_profile(await client.own_profile(refresh=action == "sync"))
+        locations = None
+        if action in ("read", "sync", "save_location", "delete_location"):
+            from . import location
+
+            if server and profile["username"]:
+                places = location.saved_key(
+                    args["bot_id"], identity_hash(cfg), server, profile["username"]
+                )
+                locations = await location.manage_saved(self.kv, places, args, cfg.enable_location)
+            if action in ("save_location", "delete_location"):
+                if locations is None:
+                    raise LoginError("无法确认微信账号，请重新连接。", 409)
+                return locations
         key = "profile:" + digest([args["bot_id"], identity_hash(cfg), server, profile["username"]])
         record = await self.kv.get_kv_data(key, {})
         # Older panels used one account-wide flag. Keep uncertain resets protected
@@ -158,6 +174,7 @@ class ProfilePanel:
         if action in ("read", "sync"):
             return dict(
                 profile=profile,
+                locations=locations,
                 editable=bool(admin and server and profile["username"]),
                 revision=revision,
                 editRevision=edit_revision,

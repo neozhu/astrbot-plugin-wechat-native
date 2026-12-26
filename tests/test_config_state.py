@@ -20,6 +20,8 @@ def test_config_token_file_and_url(tmp_path):
     assert cfg.group_reply_mode == "mention"
     assert cfg.receive_albums and cfg.send_albums
     assert not {"album_wait_seconds", "album_max_images"} & config_module.CONFIG_METADATA.keys()
+    assert cfg.enable_location is False
+    assert cfg.voice_transcription_provider == "astrbot"
     assert cfg.enable_media is True
     assert config_module.DEFAULT_CONFIG["enable_media"] is True
     assert config_module.CONFIG_METADATA["enable_media"]["type"] == "bool"
@@ -63,6 +65,8 @@ def test_config_ca_cert(tmp_path):
         {"server_url": "https://user:pass@host"},
         {"server_url": "https://host/?token=abc"},
         {"account_id": ""},
+        {"voice_transcription_provider": "maybe"},
+        {"enable_location": "true"},
         {"group_reply_mode": "maybe"},
         {"allowed_users": "u1,u2"},
         {"enable_private_reply": "false"},

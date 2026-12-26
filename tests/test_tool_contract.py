@@ -59,6 +59,11 @@ TOOLS = {
     "wechat_read_contact_card": {"message_id"},
     "wechat_send_contact_card": {"contact_id"},
     "wechat_add_friend_from_card": {"message_id", "message"},
+    "wechat_list_group_pins": set(),
+    "wechat_set_group_pin": {"pinned", "pin_id"},
+    "wechat_send_location": {"name", "latitude", "longitude", "address", "coordinate_system"},
+    "wechat_list_saved_locations": set(),
+    "wechat_send_saved_location": {"location_id"},
     "wechat_send_music_card": {"url", "title", "singer"},
     "wechat_save_favorite_note": {"text", "include_quote"},
     "wechat_get_own_profile": {"include_avatar", "include_cover", "refresh"},
@@ -94,6 +99,11 @@ def test_real_astrbot_registry_exposes_scoped_tools():
         if "cursor" in params:
             assert signature.parameters["cursor"].default == ""
         assert signature.return_annotation is str
+    coordinates = registered["wechat_send_location"].parameters["properties"]
+    assert coordinates["latitude"]["type"] == coordinates["longitude"]["type"] == "number"
+    assert (
+        registered["wechat_set_group_pin"].parameters["properties"]["pinned"]["type"] == "boolean"
+    )
     label_ids = registered["wechat_set_contact_labels"].parameters["properties"]["label_ids"]
     assert label_ids["type"] == "array" and label_ids["items"] == {"type": "number"}
     publish_schema = registered["wechat_publish_moment"].parameters
@@ -108,6 +118,11 @@ def test_real_astrbot_registry_exposes_scoped_tools():
 @pytest.mark.parametrize(
     "name,params",
     [
+        ("wechat_list_group_pins", {}),
+        ("wechat_set_group_pin", {"pinned": True}),
+        ("wechat_send_location", {"name": "park", "latitude": 0, "longitude": 0}),
+        ("wechat_list_saved_locations", {}),
+        ("wechat_send_saved_location", {"location_id": "place"}),
         ("wechat_get_recent_messages", {}),
         ("wechat_read_article", {}),
         ("wechat_search_messages", {"query": "Docker"}),

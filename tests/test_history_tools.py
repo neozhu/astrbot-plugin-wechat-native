@@ -530,3 +530,37 @@ async def test_album_page(serve, tmp_path, extra, same_group, valid):
             assert json.loads(following)["items"][0]["messageId"] == msg["id"]
     finally:
         await adapter.terminate()
+
+
+@pytest.mark.parametrize("query", ["", "通知"])
+async def test_business_history_across_native_upgrade_pages(serve, tmp_path, query):
+    thread = "gh_demo"
+    adapter, event, source = await tool_event(
+        serve,
+        tmp_path,
+        msg=message(threadId=thread, senderId=thread),
+        enable_history_tools=True,
+    )
+    adapter.client.native_version = (4, 16, 0)
+
+    async def history(req):
+        assert req.path.endswith("/threads/gh_demo/messages")
+        assert req.query.get("query", "") == query
+        if "cursor" in req.query:
+            assert req.query["cursor"] == "older"
+            old = dict(source, id="old", serverId="100", body="通知", recall={})
+            return web.json_response({"items": [old], "nextCursor": None})
+        return web.json_response({"items": [source], "nextCursor": "older"})
+
+    adapter.client.api_url = await serve(history) + "/v1"
+    try:
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        read = plugin.wechat_search_messages if query else plugin.wechat_get_recent_messages
+        args = {"query": query} if query else {}
+        first = json.loads(await read(event, **args))
+        last = json.loads(await read(event, cursor=first["nextCursor"], **args))
+        assert [i["messageId"] for i in first["items"] + last["items"]] == ["m1", "old"]
+        assert last["items"][0]["text"] == "[已撤回]"
+        assert not last["hasMore"] and adapter.state.cursor == "1"
+    finally:
+        await adapter.terminate()

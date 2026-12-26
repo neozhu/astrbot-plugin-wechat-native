@@ -109,6 +109,8 @@ DEFAULT_CONFIG: dict[str, object] = {
     "moments_cron_job_ids": [],
     "enable_friend_requests": False,
     "enable_contact_cards": True,
+    "voice_transcription_provider": "astrbot",
+    "enable_location": False,
     "enable_music_cards": False,
     "contact_card_context_ttl_seconds": 300,
     "wechat_action_admins": [],
@@ -119,6 +121,18 @@ DEFAULT_CONFIG: dict[str, object] = {
 
 # 机器人配置表单的字段类型、说明、选项和提示。
 CONFIG_METADATA: dict[str, dict[str, object]] = {
+    "voice_transcription_provider": {
+        "type": "string",
+        "description": "微信语音识别方式",
+        "options": ["astrbot", "wechat", "wechat_fallback"],
+        "labels": ["AstrBot ASR", "微信原生转写", "微信优先，失败回退 AstrBot"],
+        "hint": "需启用媒体和 Native v4.15.0。音频将提交微信，转写保存到 Native 消息。",
+    },
+    "enable_location": {
+        "type": "bool",
+        "description": "启用微信静态位置收发",
+        "hint": "Native v4.15.0 起可用。地点、地址和坐标可能进入模型上下文和宿主日志。",
+    },
     "enable_music_cards": {
         "type": "bool",
         "description": "启用微信音乐卡片发送",
@@ -437,6 +451,8 @@ class NativeConfig:
     moments_cron_job_ids: frozenset[str] = frozenset()
     enable_friend_requests: bool = False
     enable_contact_cards: bool = True
+    voice_transcription_provider: str = "astrbot"
+    enable_location: bool = False
     enable_music_cards: bool = False
     contact_card_context_ttl_seconds: int = 300
     wechat_action_admins: frozenset[str] = frozenset()
@@ -471,6 +487,9 @@ class NativeConfig:
         profile_mode = data.get("profile_management_mode", "disabled")
         if profile_mode not in ("disabled", "read", "edit"):
             raise ValueError("profile_management_mode 必须为 disabled/read/edit")
+        transcription = data.get("voice_transcription_provider", "astrbot")
+        if transcription not in ("astrbot", "wechat", "wechat_fallback"):
+            raise ValueError("voice_transcription_provider 必须为 astrbot/wechat/wechat_fallback")
         mode = data.get("group_reply_mode", "mention")
         if mode not in {"mention", "all", "probability", "disabled"}:
             raise ValueError("group_reply_mode 必须为 mention/all/probability/disabled")
@@ -500,6 +519,7 @@ class NativeConfig:
             "enable_wechat_actions",
             "enable_friend_requests",
             "enable_contact_cards",
+            "enable_location",
             "enable_music_cards",
         ):
             if key in data and not isinstance(data[key], bool):
@@ -584,6 +604,8 @@ class NativeConfig:
             enable_wechat_actions=data.get("enable_wechat_actions", False),
             enable_friend_requests=data.get("enable_friend_requests", False),
             enable_contact_cards=data.get("enable_contact_cards", True),
+            voice_transcription_provider=transcription,
+            enable_location=data.get("enable_location", False),
             enable_music_cards=data.get("enable_music_cards", False),
             contact_card_context_ttl_seconds=data.get("contact_card_context_ttl_seconds", 300),
             admin_token_file=data.get("admin_token_file", ""),

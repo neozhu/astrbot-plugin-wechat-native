@@ -4,6 +4,7 @@ import asyncio
 import secrets
 from dataclasses import replace
 
+from . import group_pins
 from .config import NativeConfig
 from .connection_probe import identity_hash
 from .login_session import LoginError
@@ -20,8 +21,9 @@ CHANGES = {
     "notice": "publish_group_announcement",
     "clear": "clear_group_announcement",
 }
-WRITES = set(CHANGES) | {"pin", "add", "remove"}
-MANAGERS = {"name", "notice", "clear", "add", "remove", "friends"}
+DIRECT = {"approval", "promote", "demote", "unpin"}
+WRITES = DIRECT | set(CHANGES) | {"pin", "add", "remove"}
+MANAGERS = {"name", "notice", "clear", "add", "remove", "friends", "unpin"}
 MAX_SYNC_PAGES = 100
 MAX_SYNC_GROUPS = 1000
 HYDRATE_CONCURRENCY = 8
@@ -45,6 +47,15 @@ def role(group, username):
     if not isinstance(admins, list) or not group.get("ownerId"):
         return "身份未知"
     return "管理员" if username in admins else "普通成员"
+
+
+def permission_key(scope, room, member=None):
+    field = "approval" if member is None else "administrator"
+    return "group:" + digest([scope, room, field, member])
+
+
+def pending_key(scope, room):
+    return "group:" + digest([scope, room, "pending_permissions"])
 
 
 def summary(group, cfg, username):
@@ -147,7 +158,7 @@ class GroupPanel:
             allowed.remove("room")
         elif action in WRITES:
             allowed.update({"value", "revision"})
-        elif action not in ("detail", "qr", "sync", "sync_members", "settings"):
+        elif action not in ("detail", "qr", "sync", "sync_members", "settings", "pins"):
             raise LoginError("未知群操作", 400)
         if args.keys() - allowed:
             raise LoginError("群聊请求参数无效", 400)
@@ -329,6 +340,33 @@ class GroupPanel:
         finally:
             self._active_syncs.pop(bot["id"], None)
 
+    async def review_permissions(self, scope, group, pending):
+        """Only a successful metadata refresh can resolve an uncertain permission change."""
+        room = group["roomId"]
+        approval = permission_key(scope, room)
+        admins = group.get("administratorIds")
+        known = isinstance(admins, list) and all(isinstance(uid, str) and uid for uid in admins)
+        admin_keys = {permission_key(scope, room, uid) for uid in admins} if known else set()
+        verified = False
+        remaining = []
+        for key in pending:
+            intent = await self.kv.get_kv_data(key, {})
+            if intent.get("status") != "needs_review":
+                continue
+            current = (
+                group.get("joinApproval")
+                if key == approval
+                else (key in admin_keys if known else None)
+            )
+            if type(current) is not bool or current is not intent.get("desired"):
+                remaining.append(key)
+                continue
+            await self.kv.put_kv_data(key, {**intent, "status": "accepted"})
+            verified = True
+        if remaining != pending:
+            await self.kv.put_kv_data(pending_key(scope, room), remaining)
+        return remaining, verified
+
     async def room(self, client, cfg, admin, scope, username, args):
         room, action = args.get("room"), args["action"]
         if not _valid_room(room):
@@ -337,28 +375,17 @@ class GroupPanel:
         item = summary(group, cfg, username)
         if item["room"] != room or group.get("deleted") or group.get("isInGroup") is False:
             raise LoginError("群身份或成员状态已变化", 409)
-        item.update(
-            nick=group.get("myDisplayName"),
-            notice=group.get("announcement"),
-            saved=group.get("savedToContacts"),
-            owner=group.get("ownerId"),
-        )
-        # A new detail view allows a later intentional repeat, e.g. after a member rejoins.
-        supplied = args.get("revision")
-        nonce = supplied[:32] if isinstance(supplied, str) else secrets.token_hex(16)
-        revision = nonce + digest([self.secret, nonce, scope, item, group.get("administratorIds")])
-        if action == "detail":
-            return dict(group=item, revision=revision, editable=bool(admin and item["joined"]))
-        if action == "settings":
-            return {"pin": await client.thread_pin(room)}
-        if action in MANAGERS and item["role"] not in ("群主", "管理员"):
-            raise LoginError("当前账号没有群管理权限", 403)
-        if action in ("sync", "sync_members"):
-            op = await client.refresh_group(room, members=action == "sync_members")
-            op = await poll(client, op, "metadata")
-            if op.get("state") != "succeeded":
-                return {"reason": "同步尚未完成，请稍后刷新。"}
+        advanced = (client.native_version or ()) >= (4, 15, 0)
+        pending, verified = [], False
+        sync = action in ("sync", "sync_members")
+        if advanced and (sync or action == "detail"):
+            pending = await self.kv.get_kv_data(pending_key(scope, room), [])
+        if sync or pending:
             try:
+                op = await client.refresh_group(room, members=action == "sync_members")
+                op = await poll(client, op, "metadata")
+                if op.get("state") != "succeeded":
+                    raise NativeAPIError(502)
                 latest = await client.group(room)
                 if (
                     not isinstance(latest, dict)
@@ -368,17 +395,75 @@ class GroupPanel:
                 ):
                     raise NativeAPIError(502)
             except (NativeAPIError, TimeoutError):
-                return {"reason": "同步后无法确认群资料，保留原列表。"}
-            if latest.get("deleted"):
-                return {"ok": True, "outcome": "deleted", "removed": True, "group": None}
-            if latest.get("isInGroup") is False:
-                return {"ok": True, "outcome": "left", "removed": True, "group": None}
-            return {
-                "ok": True,
-                "outcome": "joined" if latest.get("isInGroup") is True else "unknown",
-                "removed": False,
-                "group": summary(latest, cfg, username),
-            }
+                if sync:
+                    return {"reason": "同步后无法确认群资料，保留原列表。"}
+            else:
+                if latest.get("deleted") or latest.get("isInGroup") is False:
+                    if not sync:
+                        raise LoginError("群身份或成员状态已变化", 409)
+                    outcome = "deleted" if latest.get("deleted") else "left"
+                    return {"ok": True, "outcome": outcome, "removed": True, "group": None}
+                group = latest
+                item = summary(group, cfg, username)
+                if pending and item["joined"]:
+                    pending, verified = await self.review_permissions(scope, group, pending)
+                if sync:
+                    return dict(
+                        ok=True,
+                        outcome="joined" if item["joined"] else "unknown",
+                        removed=False,
+                        group=item,
+                        verified=verified,
+                    )
+        item.update(
+            nick=group.get("myDisplayName"),
+            notice=group.get("announcement"),
+            saved=group.get("savedToContacts"),
+            owner=group.get("ownerId"),
+        )
+        item["advanced"] = advanced
+        item["approval"] = (
+            group.get("joinApproval") if type(group.get("joinApproval")) is bool else None
+        )
+        if action in DIRECT or action == "pins":
+            if not item["advanced"]:
+                raise LoginError("需要 Native v4.15.0 或更高版本", 400)
+            if not item["joined"]:
+                raise LoginError("请先同步群身份", 403)
+            if action == "pins":
+                pins = await group_pins.list_pins(client, room)
+                pending, verified = await self.review_unpins(scope, room, pins)
+                return {
+                    "verified": verified,
+                    "items": [
+                        {
+                            "selection": self.pin_selection(scope, room, p),
+                            "summary": group_pins.preview(p),
+                            "pending": str(p["id"]) in pending,
+                        }
+                        for p in pins
+                    ],
+                }
+            if action != "unpin" and item["role"] != "群主":
+                raise LoginError("仅群主可操作", 403)
+        # A new detail view allows a later intentional repeat, e.g. after a member rejoins.
+        supplied = args.get("revision")
+        nonce = supplied[:32] if isinstance(supplied, str) else secrets.token_hex(16)
+        revision = nonce + digest([self.secret, nonce, scope, item, group.get("administratorIds")])
+        if action == "detail":
+            approval = permission_key(scope, room)
+            item["approvalPending"] = approval in pending
+            item["administratorPending"] = any(k != approval for k in pending)
+            return dict(
+                group=item,
+                revision=revision,
+                editable=bool(admin and item["joined"]),
+                verified=verified,
+            )
+        if action == "settings":
+            return {"pin": await client.thread_pin(room)}
+        if action in MANAGERS and item["role"] not in ("群主", "管理员"):
+            raise LoginError("当前账号没有群管理权限", 403)
         if action == "members":
             return await self.directory(client, group, username, args, scope)
         if not admin or not item["joined"]:
@@ -391,6 +476,10 @@ class GroupPanel:
             if args.get("revision") != revision:
                 raise LoginError("群资料已变化，请刷新后核对", 409)
             value = args.get("value")
+            if action in DIRECT:
+                return await self.direct_change(
+                    client, writer, scope, group, action, value, revision
+                )
             if action in CHANGES:
                 value = group_value(CHANGES[action], value)
             elif action == "pin":
@@ -420,6 +509,135 @@ class GroupPanel:
                     raise LoginError("成员身份已变化", 409)
             return await self.change(writer, scope, room, action, value, revision)
 
+    def pin_selection(self, scope, room, pin):
+        return digest([self.secret, scope, room, pin["id"], pin["serverId"], pin["messageId"]])
+
+    @staticmethod
+    def unpin_key(scope, room):
+        return "group:" + digest([scope, room, "unpin"])
+
+    async def review_unpins(self, scope, room, pins):
+        # A complete list is authoritative even after a lost response or a restart.
+        key = self.unpin_key(scope, room)
+        previous = await self.kv.get_kv_data(key, {})
+        current = {str(p["id"]) for p in pins}
+        pending = {k: v for k, v in previous.items() if k in current}
+        if pending != previous:
+            await self.kv.put_kv_data(key, pending)
+        return pending, pending != previous
+
+    async def unpin(self, client, writer, scope, room, selection):
+        pins = await group_pins.list_pins(client, room)
+        pending, _ = await self.review_unpins(scope, room, pins)
+        pin = next((p for p in pins if self.pin_selection(scope, room, p) == selection), None)
+        if not pin:
+            raise LoginError("置顶消息已变化，请刷新", 409)
+        target = str(pin["id"])
+        if target in pending:
+            return UNKNOWN
+        key = self.unpin_key(scope, room)
+        intent = digest([pin["serverId"], pin["messageId"]])
+        await self.kv.put_kv_data(key, {**pending, target: intent})
+        try:
+            reply = await writer.unpin_message(room, pin["id"])
+            confirmed = group_pins.same_pin(reply, pin)
+        except NativeAPIError as error:
+            if group_pins.rejected(error):
+                await self.kv.put_kv_data(key, pending)
+                return {"reason": "取消置顶被拒绝，请核对群权限及目标。"}
+            confirmed = False
+        if confirmed:
+            await self.kv.put_kv_data(key, pending)
+            return {"status": "accepted"}
+        try:
+            pins = await group_pins.list_pins(client, room)
+        except NativeAPIError:
+            return UNKNOWN
+        remaining, _ = await self.review_unpins(scope, room, pins)
+        return UNKNOWN if target in remaining else {"status": "accepted", "verified": True}
+
+    async def direct_change(self, client, writer, scope, group, action, value, revision):
+        room = group["roomId"]
+        if action == "approval":
+            if type(value) is not bool or type(group.get("joinApproval")) is not bool:
+                raise LoginError("请同步群资料后核对入群审批", 409)
+            current = group["joinApproval"]
+            desired = value
+            target = None
+        elif action == "unpin":
+            return await self.unpin(client, writer, scope, room, value)
+        else:
+            if (
+                not isinstance(value, str)
+                or not value
+                or len(value) > 256
+                or value in (".", "..", group.get("ownerId"))
+                or "/" in value
+                or "\\" in value
+                or role(group, value) not in ("管理员", "普通成员")
+            ):
+                raise LoginError("成员身份无效", 400)
+            lookup = await client.group_member(room, value)
+            person = lookup.get("member")
+            if (
+                lookup.get("groupId") != room
+                or lookup.get("accountId", client.account_id) != client.account_id
+                or lookup.get("username") != value
+                or lookup.get("state") != "present"
+                or not isinstance(person, dict)
+                or person.get("username") != value
+                or person.get("id", value) != value
+                or person.get("deleted")
+                or person.get("isInGroup") is False
+            ):
+                raise LoginError("成员身份已变化", 409)
+            current = role(group, value) == "管理员"
+            desired = action == "promote"
+            target = value
+        key = permission_key(scope, room, target)
+        index = pending_key(scope, room)
+        pending = await self.kv.get_kv_data(index, [])
+        previous = await self.kv.get_kv_data(key, {})
+        signature = digest([revision, action, value])
+        if previous.get("status") == "needs_review":
+            if key not in pending:
+                await self.kv.put_kv_data(index, [*pending, key])
+            return UNKNOWN
+        if current == desired:
+            return {"status": "accepted", "verified": True}
+        if previous.get("signature") == signature and previous.get("status") == "accepted":
+            return {"status": "accepted"}
+        intent = dict(signature=signature, desired=desired, status="needs_review")
+        # Index the hashed target first so recovery can find it even after a restart.
+        pending = [k for k in pending if k != key]
+        await self.kv.put_kv_data(index, [*pending, key])
+        await self.kv.put_kv_data(key, intent)
+        try:
+            if action == "approval":
+                reply = await writer.set_join_approval(room, value)
+                confirmed = reply.get("required") is desired
+            else:
+                reply = await writer.set_group_administrator(room, value, desired)
+                admins = reply.get("administratorIds")
+                confirmed = (
+                    isinstance(admins, list)
+                    and all(isinstance(u, str) and u for u in admins)
+                    and (value in admins) == desired
+                )
+        except NativeAPIError as error:
+            confirmed = False
+            if error.code != "group_change_uncertain" and (
+                error.status in (400, 401, 403, 404, 422) or error.code == "group_change_rejected"
+            ):
+                await self.kv.put_kv_data(key, {"status": "failed"})
+                await self.kv.put_kv_data(index, pending)
+                return {"reason": "微信拒绝操作，请核对群权限及目标。"}
+        if not confirmed:
+            return UNKNOWN
+        await self.kv.put_kv_data(key, {**intent, "status": "accepted"})
+        await self.kv.put_kv_data(index, pending)
+        return {"status": "accepted"}
+
     async def directory(self, client, group, username, args, scope):
         search, cursor = self.page_args(args, scope)
         friends = args["action"] == "friends"
@@ -428,6 +646,7 @@ class GroupPanel:
             page = await client.contacts(limit=30, search=search, cursor=cursor, relation="friend")
         else:
             page = await client.group_members(room, search=search, cursor=cursor, limit=30)
+        pending = [] if friends else await self.kv.get_kv_data(pending_key(scope, room), [])
         items = []
         for row in page["items"]:
             if row.get("deleted"):
@@ -444,6 +663,7 @@ class GroupPanel:
                     or uid,
                     me=uid == username,
                     role="" if friends else role(group, uid),
+                    pending=bool(pending) and permission_key(scope, room, uid) in pending,
                 )
             )
         return dict(items=items, cursor=self.cursor(args, scope, page.get("nextCursor")))

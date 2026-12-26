@@ -27,7 +27,7 @@ const landscape=`<svg viewBox="0 0 440 130" preserveAspectRatio="none" aria-hidd
 export function createGroupView(bridge, select) {
   const view=$("groups-view"), root=$("group-content"), dialog=$("group-dialog")
   const groupToast=createToast("groups")
-  const labels={name:"群名称",nick:"我的群昵称",remark:"群备注",notice:"群公告",saved:"保存到通讯录",pin:"置顶聊天"}
+  const labels={approval:"入群需审批",name:"群名称",nick:"我的群昵称",remark:"群备注",notice:"群公告",saved:"保存到通讯录",pin:"置顶聊天"}
   const esc=v=>String(v??"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#39;")
   const avatar=(g,i)=>`<span class="avatar" style="--hue:${218+i*53}">${esc(Array.from(g.name)[0])}</span>`
   const empty=text=>`<div class="empty">${esc(text)}</div>`
@@ -63,6 +63,7 @@ export function createGroupView(bridge, select) {
     let data
     try { data=await bridge.apiPost("connection/groups",params) } catch {}
     if(version!==epoch || bot!==select.value || view.hidden)return null
+    if(data?.status==="needs_review" && ["promote","demote","approval"].includes(action))return data
     if(!data || data.reason) {
       if(!data?.unsupported)notify(data?.reason||"请求未完成，请刷新核对。","error")
       return data?.unsupported?data:null
@@ -173,6 +174,7 @@ export function createGroupView(bridge, select) {
     if(version!==epoch)return
     if(!data){detail.innerHTML=back+empty("无法读取群资料，请刷新重试。");return}
     group=groups[index]=data.group;revision=data.revision;editable=data.editable
+    if(data.verified)notify("已核实当前状态。")
     entries()
     const explanation={"白名单外":"当前群不在白名单内，机器人不会在此群回复。","群回复已关闭":"此机器人已关闭所有群回复。",
       "仅 @ 回复":"需要在微信中真正 @ 机器人，手动输入昵称不会触发回复。","概率回复":"真实 @ 可唤醒，其他消息按会话唤醒词和主动回复设置处理。",
@@ -181,7 +183,7 @@ export function createGroupView(bridge, select) {
       <div><h2>${esc(group.name)}</h2><div class="row"><code>${esc(group.room)}</code>${actionIcon("copy","复制群 ID","copy")}</div></div>
       <span class="push"></span>${editable?`<button class="btn btn-icon" data-do="qr" title="群二维码" aria-label="群二维码">${icon("qr")}</button>`:""}
       <button class="btn btn-icon" data-do="sync" title="同步群资料" aria-label="同步群资料">${icon("sync")}</button></div>
-      <div class="tabs">${["群资料","群成员","群设置"].map((name,n)=>`<button data-tab="${n}">${name}</button>`).join("")}</div>
+      <div class="tabs">${["群资料","群成员","群设置",...(group.advanced&&group.joined?["群消息置顶"]:[])].map((name,n)=>`<button data-tab="${n}">${name}</button>`).join("")}</div>
       <div id="group-pane" class="pane"></div></div>
       <div class="box rule"><h3>${icon("bot")}机器人回复规则 <span class="tag tag-blue">${esc(group.rule)}</span><small class="push">只读</small></h3>
       <p>${esc(explanation[group.rule])}</p><small>按已保存配置判断。如需调整，请前往 AstrBot → 机器人配置。</small></div>`
@@ -205,11 +207,41 @@ export function createGroupView(bridge, select) {
       target.innerHTML=`<div class="row toolbar"><label>${icon("search")}<input type="search" id="members-search" placeholder="搜索群成员"></label>
         <button class="btn" data-do="sync_members">${icon("sync")}同步成员</button>
         ${manager()?`<button class="btn btn-primary" data-do="invite">${icon("plus")}添加成员</button>`:""}</div>
-        <small>本地成员记录可能不完整</small><div class="roster" id="members-list"></div>`
+        <small>${group.administratorPending?"管理员变更待核对，请同步群资料。":"本地成员记录可能不完整"}</small><div class="roster" id="members-list"></div>`
       directory("members")
+    } else if(tab===3){
+      const id=directoryId
+      target.innerHTML=empty("加载中…")
+      api("pins").then(data=>{
+        if(!target.isConnected||id!==directoryId)return
+        target.innerHTML='<div class="row toolbar"><small>所有群成员可见，置顶新消息请在群里引用原消息。</small><button class="btn push" data-tab="3">刷新</button></div>'
+        if(data?.verified)notify("已核实此前取消置顶的结果。")
+        if(!data?.items?.length){target.insertAdjacentHTML("beforeend",empty(data?"暂无置顶消息":"读取失败，请刷新重试。"));return}
+        for(const pin of data.items){
+          const row=document.createElement("div")
+          row.className="row member"
+          const text=document.createElement("div")
+          text.textContent=pin.summary
+          row.append(text)
+          if(manager()){
+            const button=document.createElement("button")
+            button.className="red push"
+            button.disabled=!!pin.pending
+            button.textContent=pin.pending?"结果待核对":"取消置顶"
+            button.onclick=()=>confirmAction("unpin",pin.selection,pin.summary,"取消置顶")
+            row.append(button)
+          }
+          target.append(row)
+        }
+      })
     } else {
-      const toggle=(k,value)=>field(labels[k],"",typeof value==="boolean"?`<button class="switch" role="switch" aria-label="${labels[k]}" aria-checked="${value}" data-do="${k}" ${editable?"":"disabled"}></button>`:"未知")
+      const toggle=(k,value,enabled=editable)=>field(labels[k],"",typeof value==="boolean"?`<button class="switch" role="switch" aria-label="${labels[k]}" aria-checked="${value}" data-do="${k}" ${enabled?"":"disabled"}></button>`:"未知")
       target.innerHTML=toggle("saved",group.saved)+`<div id="pin-state"></div><small>仅影响当前微信账号，不改变机器人回复规则。</small>`
+      const owner=editable&&group.role==="群主"
+      target.insertAdjacentHTML("beforeend",group.advanced?
+        toggle("approval",group.approval,owner&&!group.approvalPending)+"<small>"+
+        (group.approvalPending?"审批变更待核对，请同步群资料。":typeof group.approval!=="boolean"?"请同步群资料后核对审批状态。":owner?"开启后，新成员需审核才能入群。":"仅群主使用管理凭据可修改。")+"</small>":
+        "<small>入群审批、管理员设置及群消息置顶需要 Native v4.15.0 或更高版本。</small>")
       const node=$("pin-state")
       api("settings").then(data=>node.innerHTML=toggle("pin",data?.pin))
     }
@@ -232,7 +264,9 @@ export function createGroupView(bridge, select) {
       node.innerHTML=rows.map((p,i)=>`<div class="row member"><div>${esc(p.name)}${p.me?"（我）":""}<small>${esc(p.uid)}</small></div>
         <span class="push"></span>${friends?`<button class="link" data-add="${i}">添加</button>`:
         `<span class="tag tag-blue">${esc(p.role)}</span><button class="link" data-person="${i}">查看</button>`+
-        (manager()&&!p.me&&p.role==="普通成员"?`<button class="red" data-remove="${i}">移除</button>`:"")}</div>`).join("")+
+        (p.pending?"<small>管理员变更待核对</small>":group.advanced&&editable&&group.role==="群主"&&!p.me&&["管理员","普通成员"].includes(p.role)?
+          `<button class="link" data-admin="${i}">${p.role==="管理员"?"移除管理员":"设为管理员"}</button>`:"")+
+        (manager()&&!p.pending&&!p.me&&p.role==="普通成员"?`<button class="red" data-remove="${i}">移除</button>`:"")}</div>`).join("")+
         (cursor?'<button class="link more">加载更多</button>':rows.length?"":empty("暂无匹配结果"))
       if(cursor)node.querySelector(".more").onclick=()=>load(true)
     }
@@ -282,6 +316,13 @@ export function createGroupView(bridge, select) {
     if(epoch!==version){groupToast.hideLoading(loadingId);return}
     busy=root.inert=dialog.inert=false
     if(!data){groupToast.hideLoading(loadingId);return}
+    if(data.status==="needs_review"){
+      close()
+      const reviewId=notify("变更结果待核对，正在同步群资料。","loading")
+      await choose(groups.indexOf(group),true,tab)
+      groupToast.hideLoading(reviewId)
+      return
+    }
     if(!sync && data.status!=="accepted"){notify("请刷新核对操作结果。","error");return}
     close()
     if(sync){
@@ -297,11 +338,11 @@ export function createGroupView(bridge, select) {
         group=groups[idx]=data.group
         entries()
       }
-      notify("同步完成")
+      notify(data.verified?"已核实当前状态。":"同步完成")
       if(idx>=0)choose(idx,true,tab)
       return
     }
-    notify("Native 已受理，请以微信实际结果为准。")
+    notify(data.verified?"已核实当前状态。":"Native 已受理，请以微信实际结果为准。")
     choose(groups.indexOf(group),true,tab)
   }
   function confirmAction(action,value,message,label){
@@ -339,6 +380,12 @@ export function createGroupView(bridge, select) {
       modal("成员资料",`<p>${esc(p.name)} · ${esc(p.role)}</p><p>${esc(p.uid)}</p>`)
       return
     }
+    if(button.dataset.admin!==undefined){
+      const p=people[button.dataset.admin], removeRole=p.role==="管理员"
+      return confirmAction(removeRole?"demote":"promote",p.uid,
+        `${p.name}（${p.uid}）${removeRole?"，仅取消管理员身份，成员仍留在群内。":"，将获得群管理权限。"}`,
+        removeRole?"移除管理员":"设为管理员")
+    }
     if(add!==undefined || remove!==undefined){
       const p=add!==undefined?contacts[add]:people[remove]
       const label=add!==undefined?"添加成员":"移除成员"
@@ -351,6 +398,8 @@ export function createGroupView(bridge, select) {
       case "more":return list(true)
       case "sync":case "sync_members":return submit(key)
       case "name":case "remark":case "nick":case "notice":return edit(key)
+      case "approval":return confirmAction(key,!group.approval,
+        group.approval?"关闭后，新成员可直接入群。":"开启后，新成员需审核才能入群。",group.approval?"关闭入群审批":"开启入群审批")
       case "pin":case "saved":return submit(key,button.getAttribute("aria-checked")!=="true")
       case "clear":return confirmAction("clear",null,"确定清空当前群公告？","清空公告")
       case "copy":

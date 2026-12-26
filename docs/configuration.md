@@ -32,6 +32,8 @@ Native Token 需要目标账号的 **read + send + media** 权限。同机 Docke
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
 | `enable_private_reply` | `true` | 是否回复私聊 |
+| `enable_location` | `false` | 启用静态位置卡片收发。地点和坐标可能进入模型上下文，需 Native v4.15.0+ |
+| `voice_transcription_provider` | `astrbot` | 可选 `wechat` 或 `wechat_fallback`，需要媒体权限，详见[语音识别方式](features.md#静态位置与语音转写native-v4150) |
 | `enable_media` | `true` | 启用图片、PDF 与语音接收；群聊支持引用媒体 + @提问，或先发送再 @并使用读取指令 |
 | `receive_albums` | `true` | 开启 `enable_media` 后合并微信原生相册和私聊连续图片，每批最多 9 张。见[微信相册收发](features.md#微信相册收发) |
 | `send_albums` | `true` | Native v4.8.0 起批量发送同一消息链中连续的图片和视频，至少 3 项时请求合并展示 |
@@ -118,9 +120,11 @@ AstrBot 的模型开关、全局白名单和插件权限仍需正确配置。
 
 ## 微信语音收发
 
-要让机器人听懂语音并用语音回复，需要在 AstrBot 中分别配置 **Speech to Text（STT/ASR，语音转文字）**
+使用默认的 `astrbot` 模式时，要让机器人听懂语音并用语音回复，需要在 AstrBot 中分别配置 **Speech to Text（STT/ASR，语音转文字）**
 和 **Text to Speech（TTS，文字转语音）** 服务提供商，并在机器人使用的配置中启用、选择对应服务。
 只需要识别收到的语音时，配置 STT 即可；需要将回复合成为语音时，再配置 TTS。
+
+Native v4.15.0 起，可以将 `voice_transcription_provider` 设为 `wechat`，无需另配 STT。音频会交给微信识别，转写结果保存在 Native 消息中。使用 `wechat_fallback` 时请同时配置 AstrBot ASR，供微信识别失败时使用。
 
 推荐使用作者的两个开源项目，在本地部署语音服务。两者均支持 CPU 运行和 Docker Compose 部署：
 

@@ -288,6 +288,7 @@ async def test_article_result_budget_checks_json_bytes_and_keeps_partial_text(se
         ((4, 2, 0), 404, "message_not_found", "article_source_unavailable", True),
         ((4, 2, 0), 409, "article_link_required", "article_link_required", True),
         ((4, 2, 0), 502, "article_unavailable", "article_unavailable", True),
+        ((4, 15, 0), 502, "article_blocked", "article_blocked", True),
         ((4, 2, 0), 502, "article_upstream_rejected", "article_upstream_rejected", True),
         ((4, 2, 0), 403, "insufficient_scope", "configuration_error", True),
         ((4, 2, 0), 410, "message_recalled", "article_source_unavailable", True),

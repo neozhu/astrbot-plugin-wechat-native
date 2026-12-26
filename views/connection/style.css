@@ -1693,6 +1693,30 @@ article.profile-card { overflow: hidden; }
 .profile-details section { padding: 14px 16px; }
 .profile-details section + section { border-top: 1px solid var(--border); }
 .profile-details h2 { min-height: 34px; }
+#saved-locations { padding: 14px 16px; }
+.place-heading, .place-row, .place-tags, .place-options, .place-options label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.place-heading { justify-content: space-between; margin-bottom: 6px; }
+#saved-locations small, .place-empty { color: var(--muted); font-size: var(--text-caption); }
+.place-empty { text-align: center; padding: 14px 0 4px; }
+.place-row { padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--border); }
+.place-details { display: grid; gap: 5px; flex: 1 1 180px; min-width: 0; }
+.place-details > span { color: var(--ink-secondary); font-size: var(--text-body); }
+#saved-locations .place-tags .tag { white-space: normal; max-width: 100%; }
+.place-editor { overflow-wrap: anywhere; }
+form.place-editor, .place-editor > div:not(.profile-actions,.place-options), .place-coords > div {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+form.place-editor { gap: 12px; }
+.place-editor .place-coords { grid-template-columns: 1fr 1fr; }
+.place-options { gap: 18px; }
+#profile-dialog .place-options input { width: 16px; height: 16px; accent-color: var(--accent); }
 #account-view h2, .profile-identity, .profile-line {
   display: flex;
   gap: 12px;
