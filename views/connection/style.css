@@ -1690,10 +1690,10 @@ article.profile-card { overflow: hidden; }
   .account-hero-actions .btn { flex: 1; }
   .account-pane { padding: 8px 15px 16px; }
 }
-.profile-details section { padding: 14px 16px; }
+.profile-details section { padding: 16px 25px; }
 .profile-details section + section { border-top: 1px solid var(--border); }
 .profile-details h2 { min-height: 34px; }
-#saved-locations { padding: 14px 16px; }
+#saved-locations { padding: 16px 25px; }
 .place-heading, .place-row, .place-tags, .place-options, .place-options label {
   display: flex;
   align-items: center;
@@ -1904,8 +1904,8 @@ form.place-editor { gap: 12px; }
   .profile-account-actions { width: 100%; }
   .profile-account-actions .btn { flex: 1; }
 }
-@media (max-width: 740px) {
-  .profile-identity, .profile-details section { padding: 14px; }
+@media (max-width: 780px) {
+  .profile-identity, .profile-details section, #saved-locations { padding: 14px 16px; }
   #account-view #profile-avatar { width: 80px; height: 80px; border-width: 4px; }
 }
 

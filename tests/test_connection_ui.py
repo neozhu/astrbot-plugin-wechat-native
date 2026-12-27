@@ -3107,6 +3107,30 @@ def test_contact_tabs_round_trip(page):
     start_check(page)
     complete(page, dict(health="online", state="connected", wechat_online=True))
     page.click("#account-tab")
+    expect(page.locator("#profile-content > .profile-card")).to_have_css("border-radius", "14px")
+    expect(page.locator("#account-manager")).to_have_css("border-radius", "14px")
+    for width in (1280, 320):
+        page.set_viewport_size({"width": width, "height": 800})
+        page.click('[data-account-tab="profile"]')
+        profile_xs = page.evaluate("""() => [
+          '#profile-avatar', '#account-tabs button:first-child', '#personal-pane > section h2'
+        ].map(sel => Math.round(document.querySelector(sel).getBoundingClientRect().x))""")
+        page.click('[data-account-tab="contacts"]')
+        expect(page.locator("#contacts-pane .contact-person .contact-avatar")).to_be_visible()
+        contacts_metrics = page.evaluate("""() => ({
+          xs: [
+            '#profile-avatar', '#account-tabs button:first-child',
+            '#contacts-pane input[type=search]', '#contacts-pane .contact-person .contact-avatar'
+          ].map(sel => Math.round(document.querySelector(sel).getBoundingClientRect().x)),
+          heights: [
+            '#contacts-pane .contact-bar input[type=search]',
+            '#contacts-pane .contact-bar select',
+            '#contacts-pane .contact-bar .btn'
+          ].map(sel => Math.round(document.querySelector(sel).getBoundingClientRect().height))
+        })""")
+        assert len(set(profile_xs + contacts_metrics["xs"])) == 1
+        assert set(contacts_metrics["heights"]) == {36}
+    page.set_viewport_size({"width": 1280, "height": 800})
     literal = '<b id="x">"明"</b>'
     page.locator('[data-account-tab="contacts"]').click(timeout=2000)
     cover = page.locator("#view-cover")

@@ -9,14 +9,17 @@
 #profile-content .profile-bio { overflow:hidden }
 #profile-content .profile-account-actions { width:auto }
 #profile-content .profile-account-actions .btn { flex:none }
-#profile-content .profile-bio > div { white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
+#profile-content .profile-title { display:flex; align-items:center; flex-wrap:wrap; gap:4px 8px; min-width:0 }
+#profile-content .profile-online { margin-left:0 }
+#profile-content #profile-alias, #profile-content #profile-signature {
+  white-space:nowrap; text-overflow:ellipsis; overflow:hidden
+}
 #account-view #profile-content .profile-account-actions .btn {
   position:static; background:var(--surface); border:1px solid var(--border);
   color:var(--ink-secondary); width:34px; height:34px; padding:7px
 }
 #account-view #profile-content .profile-account-actions .btn:hover { color:var(--accent) }
 #account-view #logout-account svg { color:var(--danger) }
-#profile-content > .profile-card { border-radius:0 }
 #account-tabs { display:flex; padding:0 25px; gap:30px; border-bottom:1px solid var(--border) }
 #account-tabs button {
   padding:14px 0 11px; border:none; background:none; color:var(--muted);
@@ -24,7 +27,7 @@
 }
 #account-tabs button[aria-pressed=true] { color:var(--accent); border-color:currentColor; font-weight:600 }
 #account-tabs small { margin-left:4px; border-radius:6px; padding:1px 5px; background:var(--accent-soft); color:var(--accent) }
-#contacts-pane { padding:16px 22px }
+#contacts-pane { padding:16px 25px }
 #account-view dialog:is(#contact-editor,#contact-drawer) {
   background:var(--surface); color:var(--ink); border:1px solid var(--border);
   border-radius:14px; padding:20px; width:min(420px,96%); max-width:100%;
@@ -41,6 +44,10 @@
   & h3, & p { margin:4px 0 }
   & small { color:var(--muted); font-size:var(--text-body) }
   & .contact-bar { flex-wrap:wrap; margin-bottom:10px }
+  & .contact-bar h3 { margin:0; font-size:var(--text-heading) }
+  & .contact-bar :is(input:not([type=checkbox]), select, .btn) { height:36px }
+  & .contact-bar :is(input:not([type=checkbox]), select) { padding:0 10px }
+  & .contact-bar .btn { padding:0 12px }
   & input:not([type=checkbox]), & select, & textarea {
     font:inherit; padding:8px 10px; background:var(--surface); color:var(--ink);
     border:1px solid var(--border); border-radius:8px; min-width:0
@@ -50,7 +57,7 @@
   & .contact-list { max-height:max(320px,calc(100dvh - 425px)); overflow:auto; scrollbar-width:thin }
   & .contact-entry { padding:10px 0; border-top:1px solid var(--border) }
   & .contact-person {
-    display:flex; gap:10px; align-items:center; flex:1; min-width:0;
+    display:flex; gap:10px; align-items:center; flex:1; min-width:0; padding:0;
     font:inherit; cursor:pointer; border:0; background:none; color:inherit; text-align:left
   }
   & .contact-person:hover { color:var(--accent) }
@@ -96,12 +103,13 @@
   background:light-dark(#f5f3ff,#2e2054); color:light-dark(#6d28d9,#c4b5fd);
   border-color:light-dark(#ddd6fe,#57438c)
 }
-@media(max-width:760px) {
-  #profile-content .profile-identity { padding:14px; gap:10px }
+#contacts-pane > button.btn { width:100%; margin-top:10px }
+@media(max-width:780px) {
+  #profile-content .profile-identity { padding:16px; gap:10px }
   #profile-content .profile-account-actions { gap:6px; margin-left:auto }
   #account-view #profile-content #profile-avatar { width:48px; height:48px }
-  #account-tabs { padding:0 10px; gap:4px; justify-content:space-between }
-  #contacts-pane { padding:12px }
+  #account-tabs { padding:0 16px; gap:6px; justify-content:space-between }
+  #contacts-pane { padding:14px 16px }
   #contacts-pane .contact-bar input { flex-basis:100% }
   #contacts-pane .contact-row { flex-wrap:wrap; gap:5px }
   #contacts-pane .request-entry { row-gap:8px }
