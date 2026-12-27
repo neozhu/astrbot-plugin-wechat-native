@@ -3136,7 +3136,8 @@ def test_contact_tabs_round_trip(page):
         expect(drawer).to_have_css("border-radius", "0px")
         if width == 320:
             assert box["x"] == 0
-        for name in ("关闭", "复制联系人 ID", "同步资料", "修改备注", "编辑标签", "设为星标"):
+        expect(drawer.get_by_role("button", name="同步资料")).to_have_count(0)
+        for name in ("关闭", "复制联系人 ID", "修改备注", "编辑标签", "设为星标"):
             icon = drawer.get_by_role("button", name=name, exact=True)
             expect(icon.locator("svg")).to_be_visible()
             expect(icon).to_have_text("")

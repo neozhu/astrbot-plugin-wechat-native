@@ -499,7 +499,7 @@ export function createContacts(bridge, robot) {
     identity.append(node("h3",nameOf(p)));
     if (profile.signature) identity.append(node("small",profile.signature,"contact-signature"));
     identity.append(node("small","","avatar-notice"));
-    const header = row(avatar(p), identity, iconButton("同步资料","sync-profile",()=>detail(target,true)));
+    const header = row(avatar(p), identity);
     header.classList.add("contact-identity");
     const remark = field("备注",p.remark || "未设置");
     const tags = field("标签",p.labels ? p.labels.map(t=>t.name).join("、") || "未分类" : "资料不完整");
@@ -560,7 +560,7 @@ export function createContacts(bridge, robot) {
         actions.append(button(title,()=>confirm(title,nameOf(p)+(p.blocked?" 将恢复消息和通话。":" 的消息和通话将被拦截，保留聊天历史。"),
           "blocked",{...args,value:!p.blocked})));
       }
-    } else drawer.append(node("p","资料尚未同步，请稍后同步后再编辑。"));
+    } else drawer.append(row(node("p","资料尚未同步，同步后可编辑。","flexible"), button("同步资料",()=>detail(target,true))));
     actions.append(button("删除好友",()=>confirm("删除好友","从「"+owner+"」移除 "+nameOf(p)+"（"+target+"），保留聊天历史。","delete_contact",args),"btn btn-danger-outline"));
     drawer.append(actions);
   }
