@@ -3424,7 +3424,8 @@ def test_friend_request_secondary_line_and_relative_time(page):
         assert rows.first.evaluate("""el=>{
           const p=el.querySelector("p"), tag=el.querySelector(".tag"), t=el.querySelector("time");
           const center=n=>n.getBoundingClientRect().top+n.getBoundingClientRect().height/2;
-          return Math.abs(center(p)-center(tag))<1 && Math.abs(center(t)-center(tag))<1
+          return tag.getBoundingClientRect().top>=p.getBoundingClientRect().bottom
+            && Math.abs(center(t)-center(tag))<1
             && p.scrollWidth>p.clientWidth && p.clientWidth>30 && p.title===p.textContent
             && getComputedStyle(p).color!==getComputedStyle(el.querySelector("b")).color
             && el.scrollWidth<=el.clientWidth && document.documentElement.scrollWidth<=innerWidth;

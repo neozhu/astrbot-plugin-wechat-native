@@ -700,14 +700,16 @@ export function createContacts(bridge, robot) {
     const status = requestStatus(r);
     const tag = node("span", status.label, "tag tag-" + status.color);
     tag.title = status.detail || status.label;
-    line.append(message, tag);
+    const meta = node("div", "", "request-meta");
+    meta.append(tag);
     const date = new Date(r.updatedAt * 1000);
     if (Number.isSafeInteger(r.updatedAt) && r.updatedAt > 0 && Number.isFinite(date.getTime())) {
       const time = node("time", formatRelativeTime(r.updatedAt));
       time.dateTime = date.toISOString();
       time.title = date.toLocaleString("zh-CN", {hour12:false});
-      line.append(time);
+      meta.append(time);
     }
+    line.append(message, meta);
     info.append(node("b", r.displayName || "微信用户"), line);
     return info;
   }
