@@ -1,4 +1,5 @@
 import {createToast} from "./toast.js";
+import {formatRelativeTime} from "./time.js";
 
 const byId = id => document.getElementById(id);
 const flags = {chatsOnly:"仅聊天", hideMyPosts:"不让他看我的朋友圈", hideTheirPosts:"不看他的朋友圈"};
@@ -81,7 +82,7 @@ export function createContacts(bridge, robot) {
   });
   const requestIds = new Set();
   const accepted = new Map();
-  let badgeVersion = 0;
+  let badgeVersion = 0, requestClock;
   const active = () => scope && robot.value === bot && !byId("profile-content").hidden;
   async function api(action, args = {}) {
     const ticket = epoch;
@@ -131,6 +132,7 @@ export function createContacts(bridge, robot) {
     request++;
     detailId++;
     clearTimeout(timer);
+    clearInterval(requestClock);
     observer.disconnect();
     avatarQueue.length = 0;
     editor.close();
@@ -155,6 +157,7 @@ export function createContacts(bridge, robot) {
     for (const b of tabs.children) b.setAttribute("aria-pressed", String(b.dataset.accountTab === tab));
     pane.hidden = tab === "profile";
     byId("personal-pane").hidden = !pane.hidden;
+    if (tab === "requests") requestClock = setInterval(updateRequestTimes, 60000);
     if (!pane.hidden) void load();
   }
   function reset() {
@@ -677,10 +680,36 @@ export function createContacts(bridge, robot) {
     return accepted.has(r.requestId) && accepted.get(r.requestId) === r.stateKey;
   }
   function requestStatus(r) {
-    if (r.friend) return "已是好友";
-    if (wasAccepted(r)) return "已受理 · 等待同步";
-    if (r.actionable) return "待处理";
-    return (r.direction || direction) === "outgoing" ? "已发送 · 好友关系未确认" : "不可处理";
+    if (r.friend) return {label:"已是好友", color:"green"};
+    if (wasAccepted(r)) return {label:"等待同步", color:"sync", detail:"已受理 · 等待同步"};
+    if (r.actionable) return {label:"待处理", color:"amber"};
+    if ((r.direction || direction) === "outgoing")
+      return {label:"已发送", color:"blue", detail:"已发送 · 好友关系未确认"};
+    return {label:"不可处理", color:"muted"};
+  }
+  function updateRequestTimes() {
+    for (const el of pane.querySelectorAll(".request-line time")) {
+      el.textContent = formatRelativeTime(Date.parse(el.dateTime) / 1000);
+    }
+  }
+  function requestInfo(r) {
+    const info = node("div", "", "flexible request-info");
+    const line = node("div", "", "request-line");
+    const message = node("p", r.message || "无验证消息");
+    message.title = message.textContent;
+    const status = requestStatus(r);
+    const tag = node("span", status.label, "tag tag-" + status.color);
+    tag.title = status.detail || status.label;
+    line.append(message, tag);
+    const date = new Date(r.updatedAt * 1000);
+    if (Number.isSafeInteger(r.updatedAt) && r.updatedAt > 0 && Number.isFinite(date.getTime())) {
+      const time = node("time", formatRelativeTime(r.updatedAt));
+      time.dateTime = date.toISOString();
+      time.title = date.toLocaleString("zh-CN", {hour12:false});
+      line.append(time);
+    }
+    info.append(node("b", r.displayName || "微信用户"), line);
+    return info;
   }
   async function requestDetail(target) {
     const loading = node("p","正在读取…");
@@ -690,8 +719,9 @@ export function createContacts(bridge, robot) {
       if (!editor.open || !loading.isConnected) return;
       const r = data.request;
       if (!r) { loading.textContent = data.reason || "读取失败"; return; }
+      const status = requestStatus(r);
       const fields = [node("h3",r.displayName || "微信用户"),
-        field("状态",requestStatus(r))];
+        field("状态",status.detail || status.label)];
       for (const h of r.history || []) fields.push(field(h.direction === "incoming" ? "对方" : "我", h.message));
       if (!r.history?.length) fields.push(field("验证消息",r.message));
       if (data.editable && (r.friend || wasAccepted(r))) fields.push(submitButton("设置备注和标签",()=>openFriend(target)));
@@ -720,15 +750,13 @@ export function createContacts(bridge, robot) {
     for (const r of data.items) {
       if (requestIds.has(r.requestId)) continue;
       requestIds.add(r.requestId);
-      const info = node("div","","flexible");
-      const status = requestStatus(r);
-      info.append(node("b",r.displayName || "微信用户"),node("p",r.message || "无验证消息"),
-        node("small",status+(r.updatedAt?" · "+new Date(r.updatedAt*1000).toLocaleString():"")));
-      const item = row(info, button("详情",()=>requestDetail(r.requestId)));
-      item.classList.add("contact-entry");
+      const actions = row(button("详情",()=>requestDetail(r.requestId)));
+      actions.classList.add("request-actions");
+      const item = row(requestInfo(r), actions);
+      item.classList.add("contact-entry", "request-entry");
       if (data.editable) {
-        if (r.actionable && !wasAccepted(r)) item.append(button("接受",()=>requestForm(r,true,data.initialPrivacy),"btn btn-primary"));
-        item.append(button("删除记录",()=>confirm("删除记录","仅删除本地申请历史，不会撤回请求或通知对方。",
+        if (r.actionable && !wasAccepted(r)) actions.append(button("接受",()=>requestForm(r,true,data.initialPrivacy),"btn btn-primary"));
+        actions.append(button("删除记录",()=>confirm("删除记录","仅删除本地申请历史，不会撤回请求或通知对方。",
           "delete_request",{target:r.requestId,revision:r.revision})));
       }
       list.append(item);

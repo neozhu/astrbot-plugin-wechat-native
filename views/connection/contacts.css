@@ -77,6 +77,22 @@
 #contact-drawer .contact-actions .btn { flex:1 1 auto; min-width:max-content }
 #contact-editor > :is(input,textarea,label) { display:block; width:100% }
 #contact-editor > .contact-row:last-child { justify-content:flex-end }
+#contacts-pane .request-entry {
+  flex-wrap:wrap; justify-content:flex-end; padding:12px 0; gap:8px 16px
+}
+#contacts-pane .request-actions { justify-content:flex-end }
+#contacts-pane .contact-list:has(.request-actions .btn-primary) .request-actions { flex-basis:196px }
+#contacts-pane .request-info { flex:1 1 290px; display:grid; gap:3px; grid-template-columns:minmax(0,1fr) }
+#contacts-pane .request-line { display:flex; align-items:center; gap:8px; color:var(--muted); white-space:nowrap }
+#contacts-pane .request-line p, #contacts-pane .request-info b {
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis
+}
+#contacts-pane .request-line p { margin:0; flex:1; font-size:var(--text-body) }
+#contacts-pane .request-line time { min-width:54px; font-size:var(--text-caption); font-variant-numeric:tabular-nums }
+#contacts-pane .request-line .tag-sync {
+  background:light-dark(#f5f3ff,#2e2054); color:light-dark(#6d28d9,#c4b5fd);
+  border-color:light-dark(#ddd6fe,#57438c)
+}
 @media(max-width:760px) {
   #profile-content .profile-identity { padding:14px; gap:10px }
   #profile-content .profile-account-actions { gap:6px; margin-left:auto }
@@ -85,6 +101,8 @@
   #contacts-pane { padding:12px }
   #contacts-pane .contact-bar input { flex-basis:100% }
   #contacts-pane .contact-row { flex-wrap:wrap; gap:5px }
+  #contacts-pane .request-entry { row-gap:8px }
+  #contacts-pane .request-line time { min-width:0 }
   #contacts-pane .contact-person .tag + .tag { display:none }
   #account-view dialog#contact-drawer { width:100%; padding:14px }
 }

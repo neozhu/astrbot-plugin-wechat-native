@@ -1,4 +1,5 @@
 import {createProfileView} from "./profile.js";
+import {formatRelativeTime} from "./time.js";
 import {createToast, hideToast} from "./toast.js";
 
 const bridge = window.AstrBotPluginView;
@@ -64,23 +65,6 @@ function formatTokenTotal(value) {
   if (value >= 999_950) return `${(value / 1_000_000).toFixed(1)}M`;
   if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`;
   return number.format(value);
-}
-
-function formatRelativeTime(epochSeconds, fallbackDay) {
-  if (typeof epochSeconds === "number" && Number.isFinite(epochSeconds) && epochSeconds > 0) {
-    const diff = Math.max(0, Math.floor(Date.now() / 1000 - epochSeconds));
-    if (diff < 60) return "刚刚";
-    if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
-    if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
-    if (typeof fallbackDay === "string" && fallbackDay.length >= 10) {
-      return fallbackDay.slice(5).replace("-", "/");
-    }
-    return `${Math.floor(diff / 86400)} 天前`;
-  }
-  if (typeof fallbackDay === "string" && fallbackDay.length >= 10) {
-    return fallbackDay.slice(5).replace("-", "/");
-  }
-  return "—";
 }
 
 function setLoginStep(step) {

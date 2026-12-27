@@ -3386,6 +3386,57 @@ def test_contacts_filters_ime_and_focus(page):
     expect(query).to_be_focused()
 
 
+def test_friend_request_secondary_line_and_relative_time(page):
+    page.clock.install()
+    page.set_viewport_size({"width": 1280, "height": 840})
+    open_view(page, [{"id": "native-1"}])
+    page.evaluate("""() => {
+      const post = window.AstrBotPluginView.apiPost;
+      const now = Math.floor(Date.now()/1000);
+      const message = '我是群聊“周末运动”的小雨 <img id="bad">' + '字'.repeat(90);
+      window.AstrBotPluginView.apiPost = async (path,args) => {
+        if (path==="connection/profile")
+          return {profile:{nickname:"小北",cover:{}},contactScope:"s"};
+        if (path!=="connection/contacts") return post(path,args);
+        if (args.action!=="requests") return {};
+        const items = args.direction==="outgoing" ? [{updatedAt:now-7200}] :
+          [{friend:true,updatedAt:now-3*86400},{actionable:true,updatedAt:now-300},{}];
+        return {editable:true,items:items.map((r,i)=>({...r,requestId:String(i),
+          direction:args.direction,displayName:"小雨",message}))};
+      };
+    }""")
+    start_check(page)
+    complete(page, dict(health="online", state="connected", wechat_online=True))
+    page.click("#account-tab")
+    page.click('[data-account-tab="requests"]')
+    pane = page.locator("#contacts-pane")
+    rows = pane.locator(".contact-entry")
+    expect(rows).to_have_count(3)
+    expect(rows.locator("time")).to_have_text(["3 天前", "5 分钟前"], timeout=1000)
+    expect(rows.locator(".tag")).to_have_text(["已是好友", "待处理", "不可处理"])
+    assert rows.locator("time").first.get_attribute("title")
+    assert (
+        len(set(rows.locator(".tag").evaluate_all("els=>els.map(el=>getComputedStyle(el).color)")))
+        == 3
+    )
+    for width in (1280, 320):
+        page.set_viewport_size({"width": width, "height": 840})
+        assert rows.first.evaluate("""el=>{
+          const p=el.querySelector("p"), tag=el.querySelector(".tag"), t=el.querySelector("time");
+          const center=n=>n.getBoundingClientRect().top+n.getBoundingClientRect().height/2;
+          return Math.abs(center(p)-center(tag))<1 && Math.abs(center(t)-center(tag))<1
+            && p.scrollWidth>p.clientWidth && p.clientWidth>30 && p.title===p.textContent
+            && getComputedStyle(p).color!==getComputedStyle(el.querySelector("b")).color
+            && el.scrollWidth<=el.clientWidth && document.documentElement.scrollWidth<=innerWidth;
+        }""")
+    expect(pane.locator("#bad")).to_have_count(0)
+    page.clock.fast_forward(60000)
+    expect(rows.nth(1).locator("time")).to_have_text("6 分钟前", timeout=1000)
+    pane.get_by_label("申请方向").select_option("outgoing")
+    expect(rows.locator("time")).to_have_text("2 小时前")
+    expect(rows.locator(".tag")).to_have_text("已发送")
+
+
 def test_contact_after_acceptance_waits_for_sync_and_does_not_accept_twice(page):
     page.set_default_timeout(2000)
     open_view(page, [{"id": "native-1"}])
@@ -3421,6 +3472,7 @@ def test_contact_after_acceptance_waits_for_sync_and_does_not_accept_twice(page)
     editor = page.locator("#contact-editor")
     editor.get_by_text("确认接受").click()
     expect(editor).to_contain_text("设置备注和标签", timeout=1500)
+    expect(pane.locator(".request-line .tag")).to_have_text("等待同步")
     editor.get_by_text("设置备注和标签", exact=True).click()
     expect(editor).to_contain_text("尚未同步")
     page.evaluate("window.synced=true")
