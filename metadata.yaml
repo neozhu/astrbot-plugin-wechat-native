@@ -1,35 +1,16 @@
 name: astrbot_plugin_wechat_native
 display_name: WeChat Native
-short_desc: 让个人微信连接 AI，打造属于你的智能微信助手。
+short_desc: 【微信封号警告】请立即停用插件并停止 agent-wechat-native 服务，切勿扫码登录。
 desc: |
-  基于 agent-wechat-native 将个人微信原生接入 AstrBot，
-  让 AI 融入日常微信交流，轻松打造个人智能助手、群聊助手及自动化服务，
-  无需额外的 Bridge 服务。
+  【微信封号警告】请暂停安装和扫码登录，严禁使用主力或重要微信号。
+  2026 年 12 月 27 日已有用户报告微信账号被封禁，插件维护者的小号也在同一时段被封控。
+  目前没有证据表明此次微信风控由本插件自身的安全漏洞引发。
+  微信登录和协议通信由独立服务 agent-wechat-native 负责，具体触发原因尚未确认。
+  已部署的用户请立即禁用本插件，并单独停止 agent-wechat-native 服务。
+  待新版 agent-wechat-native 发布并确认此次风控问题已解决后，我们会在项目 README 和 Issue #50 通知大家。在此之前，请勿恢复使用。
+  详情见 https://github.com/neozhu/astrbot-plugin-wechat-native/issues/50#issuecomment-8122412349
 
-  【应用场景】
-  · 智能问答：自动回复私聊与群聊消息，提供知识解答、信息查询和对话陪伴。
-  · 个人助理：日程提醒、资讯推送、任务执行及日常事务处理。
-  · 群聊助手：群聊摘要、热门话题分析、发言排行及互动暖场。
-  · 多模态交互：理解图片、语音、PDF 和表情，支持多种媒体消息收发。
-  · 智能客服：常见问题解答、业务咨询及自动化服务。
-  · 自动化与扩展：结合 AstrBot 的 AI 模型、Agent、MCP 和插件生态，
-    连接外部工具与服务，探索更多个性化应用场景。
-
-  【核心能力】
-  · 支持私聊、群聊、原生引用回复及灵活的消息响应策略。
-  · 支持图片、视频、语音、PDF 及原生表情交互。
-  · 支持聊天历史查询、联系人与群搜索、联系人标签及群聊管理。
-  · 提供白名单、权限控制、独立会话及静默循环熔断。
-  · 支持自动断线重连和消息持久化去重。
-  · 面板支持扫码登录，Native v4.16.0 起可管理资料、头像、朋友圈封面和个人二维码。
-
-  【部署要求】
-  需要部署并登录 agent-wechat-native（推荐 v4.18.0）。
-  部分应用场景依赖 AstrBot 的模型、工具及扩展配置。
-  详细配置与使用说明请参阅项目 README。
-
-  欢迎访问作者网站 BlazorStudio，了解 Blazor 开源项目和应用案例。
-version: 0.4.31
+version: 0.4.32
 author: neozhu
 category: platform_adapter
 repo: https://github.com/neozhu/astrbot-plugin-wechat-native

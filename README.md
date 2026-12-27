@@ -1,12 +1,21 @@
 # WeChat Native
 
-# 高危封号警告：严禁使用主力或重要微信号部署本插件；在底层协议指纹与服务端反作弊探针问题得到根本性解决之前（客观上第三方逆向协议极难长期绕过），建议暂停向普通用户推荐生产使用。
+> [!CAUTION]
+> **微信封号警告｜请立即停用本插件，并停止独立运行的 `agent-wechat-native` 服务。**
+>
+> 2026 年 12 月 27 日，[用户报告微信账号被封禁](https://github.com/neozhu/astrbot-plugin-wechat-native/issues/50)，[插件维护者也确认自己的小号在同一时段被封控](https://github.com/neozhu/astrbot-plugin-wechat-native/issues/50#issuecomment-8122412349)。
+>
+> **目前没有证据表明此次微信风控由本插件自身的安全漏洞引发。** 本插件通过 API 对接 AstrBot 与 `agent-wechat-native`，微信登录和协议通信由后者负责。具体触发原因尚未确认。
+>
+> **请暂停安装和扫码登录，严禁使用主力或重要微信号。** 小号也有封号风险。仅禁用 AstrBot 插件不会停止底层服务。
+>
+> **待新版 `agent-wechat-native` 发布并确认此次风控问题已解决后，我们会在本页和 [Issue #50](https://github.com/neozhu/astrbot-plugin-wechat-native/issues/50) 通知大家。** 在此之前，请勿恢复使用。
 
 **让个人微信连接 AI，打造属于你的智能微信助手。**
 
 WeChat Native 是 AstrBot 的个人微信适配器。它通过 agent-wechat-native 的 `/v1` API 接入私聊和群聊，无需额外部署 Bridge 服务。你可以沿用 AstrBot 的 AI 模型、Agent、MCP 和插件，在微信里提问、处理文件或调用工具。
 
-[开始安装](#安装与配置) · [Docker 部署](docs/deployment.md) · [功能使用指南](docs/features.md)
+[安装与配置](#安装与配置) · [Docker 部署](docs/deployment.md) · [功能使用指南](docs/features.md)
 
 ![个人微信经 agent-wechat-native 和 wechat-native-plugin 接入 AstrBot AI 生态。图中展示核心价值、六种应用场景，以及通过 MCP 查询 ERP、CRM 和工单系统的企业示例](https://github.com/neozhu/astrbot-plugin-wechat-native/blob/main/docs/wechat-native-ecosystem.png?raw=true)
 
@@ -40,7 +49,10 @@ WeChat Native 是 AstrBot 的个人微信适配器。它通过 agent-wechat-nati
 
 ## 安装与配置
 
-使用 AstrBot `>=4.29.3,<5` 和 Python `3.12+`。先部署 agent-wechat-native 并登录微信，推荐使用 Native `v4.18.0`。[同机 Docker 部署](docs/deployment.md) · [Native v4.18.0 发布说明](https://github.com/thisnick/agent-wechat/releases/tag/v4.18.0)
+> [!CAUTION]
+> **存在微信封号风险，请暂停部署和扫码登录。** 以下步骤仅供参考，所列版本不保证账号安全。
+
+运行环境为 AstrBot `>=4.29.3,<5`、Python `3.12+` 和已登录微信的 agent-wechat-native。[同机 Docker 部署](docs/deployment.md) · [Native v4.18.0 发布说明](https://github.com/thisnick/agent-wechat/releases/tag/v4.18.0)
 
 1. 在 AstrBot 的 **插件管理 → 从链接安装** 中，输入插件仓库地址。[https://github.com/neozhu/astrbot-plugin-wechat-native](https://github.com/neozhu/astrbot-plugin-wechat-native)
 2. 打开 **机器人 → 新增机器人 → WeChat Native**，填写 Native 服务地址、账号 ID 和 Token。[连接参数](docs/configuration.md#连接信息)
