@@ -2,7 +2,7 @@
 
 [返回 README](../README.md) · [同机 Docker 部署](deployment.md) · [功能使用指南](features.md)
 
-填写连接信息前，先启动 agent-wechat-native 并登录微信。全新环境推荐使用 Native `v4.10.0`。
+填写连接信息前，先启动 agent-wechat-native 并登录微信。全新环境推荐使用 Native `v4.18.0`。
 安装插件后，为机器人选择 AstrBot 配置文件，并在该配置中选择模型。
 
 使用[联系人标签与拼音搜索](features.md#联系人标签与拼音搜索native-v410)或[新增群搜索与设置](features.md#群搜索与群设置native-v410)，需要 Native `v4.1.0` 或更新版本。
@@ -42,7 +42,7 @@ Native Token 需要目标账号的 **read + send + media** 权限。同机 Docke
 | `send_gif_as_sticker` | `true` | GIF 以微信表情发送；开启时走 Native 的贴纸制备通道，失败则回退普通图片 |
 | `gif_sticker_compression` | `auto` | 超出表情通道限制的 GIF 如何压缩：`auto` 按源图参数直接选档，缩小画面、抽帧与减色；`conservative` 只缩小和减色、不抽帧；`none` 不压缩 |
 | `enable_stickers` | `false` | 开启原生表情读取、查找与发送及管理员私聊 `/表情包同步` 指令；视觉读取还需 `enable_media` |
-| `allowed_users` | `[]` | 私聊 senderId 白名单；空列表允许所有人，不限制群成员 |
+| `allowed_users` | `[]` | 私聊 senderId 白名单，空列表允许所有普通私聊，不限制群成员。插件始终忽略 ClawBot（`@weclaw`）消息，也不会向该类会话发送消息 |
 | `group_reply_mode` | `mention` | `mention` 要求真正 @ 机器人，或未 @ 他人时直接引用机器人消息。`all` 会交付支持的群消息并唤醒。`probability` 显示为「由 AstrBot 判断是否回复」，支持真实 @、未 @ 他人时直接引用机器人消息，以及群会话生效的唤醒词与主动回复设置。`disabled` 关闭群聊 |
 | `group_reply_style` | `mention` | 群聊回复方式：`mention` @触发者；`quote` 引用触发消息；`plain` 直接发送 |
 | `enable_group_red_packet_reply` | `false` | 群红包自动暖场。在允许回复的群里，无需 @，同群 30 秒内最多回复一次 |
@@ -100,7 +100,7 @@ AstrBot 的模型开关、全局白名单和插件权限仍需正确配置。
 |---|---|---|
 | `enable_history_tools` | `false` | 开启历史搜索、最近消息、群资料及成员查询。Native v4.1.0 起支持管理员私聊搜索群，v4.2.0 起可按请求读取公众号正文 |
 | `profile_management_mode` | `disabled` | [管理员私聊管理资料](features.md#微信账号管理native-v4100)。`disabled` 关闭，`read` 仅查看，`edit` 查看和修改。面板权限独立 |
-| `enable_wechat_actions` | `false` | 开启当前群管理、自身消息撤回和管理员私聊的收藏笔记。群设置和群邀请二维码需要 Native v4.1.0，[收藏笔记](features.md#微信收藏笔记native-v450)需要 v4.5.0 |
+| `enable_wechat_actions` | `false` | 开启当前群管理、自身消息撤回和管理员私聊的收藏笔记。群设置和群邀请二维码需要 Native v4.1.0，[收藏笔记](features.md#微信收藏笔记native-v450)保存和取回需要 v4.5.0，搜索需要 v4.17.0 |
 | `moments_cron_job_ids` | `[]` | 授权自动公开发布朋友圈的 AstrBot 未来任务 ID，投递地须为当前机器人的管理员私聊。[配置定时发布](features.md#定时自动发布朋友圈) |
 | `wechat_action_admins` | `[]` | 可管理群设置和撤回消息的真实 `senderId`，空列表不授权任何人 |
 | `admin_token_file` | `/run/secrets/wechat-admin-token` | 管理凭据文件，用于面板扫码登录、资料修改、个人二维码、群管理、好友申请写操作、联系人标签写操作和创建收藏笔记 |

@@ -128,6 +128,8 @@ async def image_adapter(
                     "result": {"messageIds": ["out-1"], "profileProjection": "complete"},
                 }
                 jobs[job["id"]] = job
+                if state == "rejected":
+                    job.update(state="failed", result={"serviceCode": -24, "message": "PRIVATE"})
                 if state == "projection_unknown":
                     job["state"] = "accepted"
                     job["result"]["profileProjection"] = "unknown"
@@ -782,6 +784,17 @@ async def test_polled_job_identity_mismatch_is_retained(serve, tmp_path, monkeyp
         assert len(uploads) == len(posts) == 1
         assert adapter.state.message_status("m1") == "needs_review"
         assert adapter.state.send_record(posts[0][0])["send_id"] == "job-1"
+    finally:
+        await adapter.terminate()
+
+
+async def test_refused_image_logs_service_code_without_resubmitting(serve, tmp_path, caplog):
+    adapter, event, _, _, posts, _ = await image_adapter(serve, tmp_path, outcome="rejected")
+    try:
+        with pytest.raises(module("native_client").SendError, match="failed"):
+            await event.send(MessageChain([Image.fromBytes(VALID_JPEG)]))
+        assert len(posts) == 1
+        assert "serviceCode=-24" in caplog.text and "PRIVATE" not in caplog.text
     finally:
         await adapter.terminate()
 

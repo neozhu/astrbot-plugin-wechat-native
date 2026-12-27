@@ -13,7 +13,9 @@ from .contact_card_tools import ADD_FROM_CARD, CARD_TOOLS, READ_CARD, SEND_CARD,
 from .favorite_notes import (
     FAVORITE_NOTE_TOOLS,
     SAVE_FAVORITE_NOTE,
+    SEARCH_FAVORITE_NOTES,
     favorite_context,
+    supports_note_search,
 )
 from .friend_requests import FRIEND_TOOLS
 from .group_note_tools import GROUP_NOTE_TOOLS, group_note_context
@@ -162,6 +164,8 @@ def _visible(name, checks):
         if name == SAVE_FAVORITE_NOTE:
             admin = ctx.adapter.admin_client
             return admin is not None and admin.account_id == ctx.account
+        if name == SEARCH_FAVORITE_NOTES:
+            return supports_note_search(ctx.adapter.client)
         return True
     if name in MOMENT_TOOLS:
         return name in checks.moment_tools()

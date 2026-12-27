@@ -35,6 +35,61 @@ def article_contents(**changes):
     }
 
 
+@pytest.mark.parametrize(
+    "case", ["second", "cover_returned", "changed", "missing", "legacy", "removed", "shortened"]
+)
+async def test_secondary_article_checks_selected_link_before_and_after_read(serve, tmp_path, case):
+    adapter, event, _ = await tool_event(serve, tmp_path, enable_history_tools=True)
+    adapter.client.native_version = (4, 16, 0) if case == "legacy" else (4, 17, 0)
+    second = "https://mp.weixin.qq.com/s/private-second"
+    calls = []
+
+    async def native(request):
+        calls.append(dict(request.query))
+        if request.path.endswith("/article"):
+            url = ARTICLE_URL if case == "cover_returned" else second
+            return web.json_response(article_contents(url=url, markdown="第二篇正文"))
+        entries = [{"index": 0, "articleReadable": True, "url": ARTICLE_URL}]
+        if case == "removed" and len(calls) == 3:
+            return web.json_response(article_card())
+        if case != "missing" and not (case == "shortened" and len(calls) == 3):
+            url = ARTICLE_URL if case == "changed" and len(calls) == 3 else second
+            entries.append({"index": 1, "articleReadable": True, "url": url})
+        return web.json_response(
+            article_card(summary={"kind": "official_account_articles", "items": entries})
+        )
+
+    try:
+        adapter.client.api_url = await serve(native)
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        output = await plugin.wechat_read_article(event, "article-1", item=1)
+        data = json.loads(output)
+        assert second not in output and ARTICLE_URL not in output
+        if case == "legacy":
+            assert not calls and data["status"] == "article_item_unsupported"
+        elif case == "missing":
+            assert calls == [{}] and data["status"] == "article_item_not_found"
+        else:
+            assert calls == [{}, {"item": "1"}, {}]
+            if case == "second":
+                assert data["item"] == 1 and data["markdown"] == "第二篇正文"
+            else:
+                assert data["status"] == "article_source_unavailable" and "markdown" not in data
+    finally:
+        await adapter.terminate()
+
+
+@pytest.mark.parametrize("item", [-1, True, "1", 2**32])
+async def test_article_invalid_index_is_rejected(serve, tmp_path, item):
+    adapter, event, _ = await tool_event(serve, tmp_path, enable_history_tools=True)
+    try:
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        output = await plugin.wechat_read_article(event, "article-1", item=item)
+        assert json.loads(output)["status"] == "invalid_request"
+    finally:
+        await adapter.terminate()
+
+
 async def test_article_reads_current_chat_history_message_by_id(serve, tmp_path):
     adapter, event, _ = await tool_event(serve, tmp_path, enable_history_tools=True)
     calls = []
@@ -89,11 +144,25 @@ def quoted_question(card=None, **changes):
     )
 
 
-@pytest.mark.parametrize("source_seen,sender_matches", [(True, True), (False, True), (True, False)])
-async def test_article_quote_uses_verified_original(serve, tmp_path, source_seen, sender_matches):
+@pytest.mark.parametrize(
+    "source_seen,sender_matches,item",
+    [(True, True, 0), (False, True, 0), (True, False, 0), (True, True, 1)],
+)
+async def test_article_quote_uses_verified_original(
+    serve, tmp_path, source_seen, sender_matches, item
+):
     original = article_card()
+    second = "https://mp.weixin.qq.com/s/second"
+    if item:
+        original["summary"] = {
+            "kind": "official_account_articles",
+            "items": [
+                {"index": 0, "articleReadable": True, "url": ARTICLE_URL},
+                {"index": 1, "articleReadable": True, "url": second},
+            ],
+        }
     quoted = original if sender_matches else dict(original, senderId="different-sender")
-    question = quoted_question(quoted)
+    question = quoted_question(quoted, body="总结第二篇文章" if item else "总结这篇文章")
     adapter, queue, _, _ = await make_adapter(
         serve, tmp_path, enable_history_tools=True, enable_media=False
     )
@@ -105,10 +174,11 @@ async def test_article_quote_uses_verified_original(serve, tmp_path, source_seen
         if request.path.endswith("/messages/m1"):
             return web.json_response(question)
         assert request.path.endswith("/messages/article-1/article")
-        article_requests.append(request.path)
-        return web.json_response(article_contents())
+        article_requests.append(dict(request.query))
+        return web.json_response(article_contents(url=second if item else ARTICLE_URL))
 
     adapter.client.api_url = await serve(native)
+    adapter.client.native_version = (4, 17, 0)
     try:
         if source_seen:
             await adapter.process_native_event(native_event(original))
@@ -116,10 +186,10 @@ async def test_article_quote_uses_verified_original(serve, tmp_path, source_seen
         await adapter.process_native_event(native_event(question, cursor="2"))
         event = queue.get_nowait()
         plugin = object.__new__(module("main").WeChatNativePlugin)
-        output = json.loads(await plugin.wechat_read_article(event))
+        output = json.loads(await plugin.wechat_read_article(event, item=item))
         if source_seen and sender_matches:
             assert output["messageId"] == "article-1"
-            assert len(article_requests) == 1
+            assert article_requests == [{"item": "1"} if item else {}]
         else:
             assert output["status"] == "article_source_unavailable"
             assert not article_requests

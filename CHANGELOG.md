@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.31 — 2026-12-27
+
+- Read a secondary article from a multi-article Official Account push with `wechat_read_article` on Native v4.17.0+. The optional zero-based `item` defaults to the cover. Verify the selected URL before and after reading.
+- Add `wechat_search_favorite_notes` on Native v4.17.0+ for administrator private chats. Search by keyword with an optional star filter. Only confirmed notes saved through the same chat are shown. Retrieval still requires an explicit note ID.
+- Recommend Native v4.18.0. Ignore ClawBot (`@weclaw`) events and block outbound chat sends to ClawBot to prevent automated loops.
+- Return Native's optional `scanComplete` in chat searches and follow up to three extra empty search windows per call. Recent messages and search results now show system notice text without triggering replies.
+- Preserve `clawbot_send_unsupported` and `media_storage_unsafe` errors. Log only validated numeric WeChat `serviceCode` values from rejection receipts without changing retry behavior.
+
 ## 0.4.30 — 2026-12-27
 
 - Add [Contacts, Friend Requests and Labels](docs/features.md#面板联系人管理) alongside the existing Profile tab in Dashboard Account Management. Search contacts, edit remarks, stars and privacy settings, handle incoming and outgoing requests, and manage labels individually or in batches. Writes require a matching live account and its Admin Token.

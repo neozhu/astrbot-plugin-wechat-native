@@ -176,12 +176,27 @@ class HistoryTools:
             query = query.strip()
         binding = (ctx.account, ctx.thread, action, query or "", limit)
         native_cursor, page = self.cursor(cursor, binding)
-        data = await self.adapter.client.messages(
-            ctx.thread, limit=limit, cursor=native_cursor, query=query or ""
-        )
-        items = data.get("items")
-        if not valid_message_page(items, limit):
-            raise ToolError("not_available", "history_page_invalid")
+        for attempt in range(4):
+            data = await self.adapter.client.messages(
+                ctx.thread, limit=limit, cursor=native_cursor, query=query or ""
+            )
+            items = data.get("items")
+            if not valid_message_page(items, limit):
+                raise ToolError("not_available", "history_page_invalid")
+            scan_complete = data.get("scanComplete") if query else None
+            following = data.get("nextCursor")
+            if (
+                items
+                or scan_complete is not False
+                or following is None
+                or attempt == 3
+                or page >= 20
+            ):
+                break
+            if not isinstance(following, str) or not 1 <= len(following) <= 8192:
+                raise ToolError("invalid_cursor")
+            native_cursor = following
+            page += 1
         safe = []
         for item in items:
             if (
@@ -201,7 +216,10 @@ class HistoryTools:
                 text = private_contact_card_text(ctx.thread, item.get("summary")) or "[媒体消息]"
             else:
                 body = item.get("body") if isinstance(item.get("body"), str) else ""
-                text = link_card_text(item) or (body if msg_type in (1, 49) else "[媒体消息]")
+                if msg_type == 10000:
+                    text = body if body.strip() else "[系统通知]"
+                else:
+                    text = link_card_text(item) or (body if msg_type in (1, 49) else "[媒体消息]")
             safe.append(
                 {
                     "messageId": item["id"],
@@ -233,6 +251,7 @@ class HistoryTools:
             coverage="local_history_may_be_partial",
             dataOnly=True,
             **({"query": query} if query is not None else {}),
+            **({"scanComplete": scan_complete} if isinstance(scan_complete, bool) else {}),
         )
 
 

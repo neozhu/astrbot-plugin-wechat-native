@@ -12,6 +12,92 @@ async def tool_event(serve, tmp_path, **options):
     return adapter, queue.get_nowait(), msg
 
 
+@pytest.mark.parametrize("field", ["threadId", "senderId"])
+async def test_reinjected_clawbot_event_cannot_read_history(serve, tmp_path, field):
+    msg = message(**{field: "bot@weclaw"})
+    adapter, _, _, _ = await make_adapter(serve, tmp_path, msg, enable_history_tools=True)
+    try:
+        # A previous plugin version could have admitted the message before reload.
+        adapter.state.accept("1", msg["id"], msg["threadId"], msg["serverId"], "queued")
+        converted = module("event").convert_message(msg, adapter.native_config, "bot")
+        event = adapter.create_event(converted)
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        data = json.loads(await plugin.wechat_get_recent_messages(event))
+        assert data["status"] == "permission_denied"
+    finally:
+        await adapter.terminate()
+
+
+async def test_history_shows_system_notices_but_preserves_recall(serve, tmp_path):
+    adapter, event, msg = await tool_event(serve, tmp_path, enable_history_tools=True)
+    notice = dict(msg, type=10000, senderId="", body="群名已修改" + "甲" * 800)
+
+    async def handler(req):
+        return web.json_response(
+            {"items": [notice, dict(notice, id="m2", recall={}, body="已撤回的内容")]}
+        )
+
+    try:
+        adapter.client.api_url = await serve(handler) + "/v1"
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        data = json.loads(await plugin.wechat_get_recent_messages(event))
+        first, recalled = data["items"]
+        assert data["dataOnly"] and first["type"] == 10000
+        assert first["text"] == notice["body"][:800] and first["truncated"]
+        assert recalled["text"] == "[已撤回]"
+    finally:
+        await adapter.terminate()
+
+
+@pytest.mark.parametrize("scan", [{}, {"scanComplete": False}])
+async def test_search_preserves_nonempty_page_and_optional_scan_status(serve, tmp_path, scan):
+    adapter, event, msg = await tool_event(serve, tmp_path, enable_history_tools=True)
+    calls = []
+
+    async def handler(req):
+        calls.append(req.query.get("cursor"))
+        return web.json_response({"items": [msg], "nextCursor": "next", **scan})
+
+    try:
+        adapter.client.api_url = await serve(handler) + "/v1"
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        data = json.loads(await plugin.wechat_search_messages(event, "你好"))
+        assert calls == [None] and data["hasMore"]
+        assert ("scanComplete" in data) == bool(scan)
+        assert data.get("scanComplete") is scan.get("scanComplete")
+    finally:
+        await adapter.terminate()
+
+
+async def test_search_resumes_after_three_empty_window_retries(serve, tmp_path):
+    adapter, event, msg = await tool_event(serve, tmp_path, enable_history_tools=True)
+    cursors = []
+
+    async def handler(req):
+        cursors.append(req.query.get("cursor"))
+        if len(cursors) == 5:
+            return web.json_response({"items": [msg], "scanComplete": True})
+        return web.json_response(
+            {"items": [], "scanComplete": False, "nextCursor": f"native-{len(cursors)}"}
+        )
+
+    try:
+        adapter.client.api_url = await serve(handler) + "/v1"
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        first = json.loads(await plugin.wechat_search_messages(event, "你好"))
+        assert cursors == [None, "native-1", "native-2", "native-3"]
+        assert first["scanComplete"] is False and first["hasMore"] and not first["items"]
+        assert first["nextCursor"] and first["nextCursor"] != "native-4"
+        last = json.loads(
+            await plugin.wechat_search_messages(event, "你好", cursor=first["nextCursor"])
+        )
+        assert cursors[-1] == "native-4"
+        assert last["scanComplete"] is True and not last["hasMore"]
+        assert last["items"][0]["text"] == "你好"
+    finally:
+        await adapter.terminate()
+
+
 async def test_group_search_is_private_admin_and_uses_native_pinyin(serve, tmp_path):
     adapter, event, _ = await tool_event(
         serve, tmp_path, enable_history_tools=True, allowed_groups=["room@chatroom"]

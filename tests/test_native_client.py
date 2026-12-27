@@ -115,6 +115,39 @@ async def test_terminal_send_errors_are_never_reposted(serve, state):
     assert requests == ["POST"]
 
 
+@pytest.mark.parametrize("code", [-24, True, 2**31, "PRIVATE CHAT"])
+async def test_rejected_text_logs_only_int32_service_code(serve, caplog, code):
+    async def handler(req):
+        return web.json_response(
+            receipt(
+                "failed", errorCode="service_rejected", serviceCode=code, message="PRIVATE CHAT"
+            )
+        )
+
+    async with client(await serve(handler)) as c:
+        with pytest.raises(module("native_client").SendError, match="failed"):
+            await c.send_text("room@chatroom", "hello", "k")
+    assert ("serviceCode=" in caplog.text) == (code == -24)
+    if code == -24:
+        assert "serviceCode=-24" in caplog.text
+    assert "PRIVATE CHAT" not in caplog.text
+
+
+async def test_text_limit_counts_utf8_bytes_before_submission(serve):
+    calls = []
+
+    async def handler(req):
+        calls.append(req.method)
+        return web.json_response(receipt())
+
+    async with client(await serve(handler)) as c:
+        text = "中" * 21845 + "a"
+        await c.send_text("room@chatroom", text, "k")
+        with pytest.raises(ValueError, match="64 KiB"):
+            await c.send_text("room@chatroom", text + "b", "k2")
+    assert calls == ["POST"]
+
+
 async def test_submission_uncertainty_recovers_only_by_original_key(serve):
     requests = []
 
@@ -438,6 +471,8 @@ async def test_group_member_refresh_must_finish_with_usable_members(serve, outco
         (409, "media_voice_length_missing"),
         (409, "media_server_id_missing"),
         (409, "file_upload_pending"),
+        (409, "media_storage_unsafe"),
+        (400, "clawbot_send_unsupported"),
         (502, "sticker_pack_list_rejected"),
         (502, "sticker_pack_captions_rejected"),
         (409, "auth_required"),

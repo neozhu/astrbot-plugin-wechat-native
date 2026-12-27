@@ -25,12 +25,14 @@ from .tool_support import (
     error_result,
     find_quoted_message,
     is_native_event,
+    page_args,
     result,
 )
 
 SAVE_FAVORITE_NOTE = "wechat_save_favorite_note"
 GET_FAVORITE_NOTE = "wechat_get_favorite_note"
-FAVORITE_NOTE_TOOLS = {SAVE_FAVORITE_NOTE, GET_FAVORITE_NOTE}
+SEARCH_FAVORITE_NOTES = "wechat_search_favorite_notes"
+FAVORITE_NOTE_TOOLS = {SAVE_FAVORITE_NOTE, GET_FAVORITE_NOTE, SEARCH_FAVORITE_NOTES}
 MIN_NATIVE_VERSION = (4, 5, 0)
 SAVE_REQUEST = re.compile(r"收藏|(?:保存|存)[为成到]?(?:一条)?笔记")
 DECLINE_SAVE = re.compile(
@@ -55,6 +57,104 @@ def favorite_context(event):
     if not callable(getattr(ctx.adapter.client, "favorite_note", None)):
         raise ToolError("not_available", "favorite_restart_required")
     return ctx
+
+
+def supports_note_search(client):
+    return (client.native_version or ()) >= (4, 17, 0) and callable(
+        getattr(client, "search_favorite_notes", None)
+    )
+
+
+def _note_preview(value):
+    if not isinstance(value, str):
+        return ""
+    text = "".join(c for c in value if c.isspace() or unicodedata.category(c) != "Cc")
+    text = re.sub(r"(?i)(?:[a-z]{1,16}://|www\.)\S+", "", text)
+    return " ".join(text.split())[:100]
+
+
+async def search_favorite_notes(event, query, starred, limit, cursor):
+    try:
+        ctx = favorite_context(event)
+        adapter = ctx.adapter
+        if not supports_note_search(adapter.client):
+            raise ToolError("not_available", "favorite_search_version")
+        page_args(limit, cursor)
+        if (
+            not isinstance(query, str)
+            or not query.strip()
+            or len(query.strip().encode()) > 256
+            or not query.strip().isprintable()
+            or (starred is not None and type(starred) is not bool)
+        ):
+            raise ToolError("invalid_request")
+        query = query.strip()
+        prompt = event.message_obj.raw_message.get("body")
+        if (
+            not isinstance(prompt, str)
+            or query not in prompt
+            or not re.search(r"收藏|笔记", prompt)
+            or not re.search(r"搜|找|查|检索", prompt)
+            or re.search(
+                r"(?:别|勿|不要|不用|暂不|无需|禁止)\s*(?:再|去)?(?:搜|找|查|检索)", prompt
+            )
+        ):
+            raise ToolError("permission_denied", "favorite_search_request_required")
+        binding = (ctx.account, ctx.thread, SEARCH_FAVORITE_NOTES, query, starred, limit)
+        native_cursor, page = adapter.history.cursor(cursor, binding)
+        data = await adapter.client.search_favorite_notes(query, starred, limit, native_cursor)
+        await _current_message(ctx)
+        rows = data.get("items")
+        if not isinstance(rows, list) or len(rows) > limit:
+            raise ToolError("not_available", "favorite_page_invalid")
+        items = []
+        for row in rows:
+            if not isinstance(row, dict) or row.get("type") != "note":
+                continue
+            number, star = row.get("id"), row.get("starred")
+            if (
+                type(number) is not int
+                or not 0 < number <= 2**32 - 1
+                or row.get("status") != "complete"
+                or row.get("deleted") is True
+                or (starred is not None and star is not starred)
+                or not adapter.state.confirmed_action(
+                    ctx.account, ctx.thread, SAVE_FAVORITE_NOTE, adapter.bot_self_id, str(number)
+                )
+            ):
+                continue
+            items.append(
+                {
+                    "favoriteId": str(number),
+                    "title": _note_preview(row.get("title")),
+                    "summary": _note_preview(row.get("description")),
+                    "starred": star if type(star) is bool else None,
+                }
+            )
+        following = adapter.history.next_cursor(data.get("nextCursor"), binding, page)
+        complete = data.get("scanComplete") is True
+        pending = data.get("pendingDetailsCount")
+        return encode(
+            result(
+                SEARCH_FAVORITE_NOTES,
+                "success",
+                items=items,
+                count=len(items),
+                dataOnly=True,
+                nextCursor=following,
+                truncated=bool(data.get("nextCursor") and not following),
+                scanComplete=complete,
+                partial=(
+                    not complete
+                    or data.get("partial") is True
+                    or data.get("synced") is not True
+                    or type(pending) is not int
+                    or pending != 0
+                ),
+            )
+        )
+    except Exception as error:
+        return encode(error_result(SEARCH_FAVORITE_NOTES, error))
 
 
 def _digest(value):

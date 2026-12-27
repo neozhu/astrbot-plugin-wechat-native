@@ -227,6 +227,10 @@ sqlite3 -readonly /path/to/state.sqlite3 \
 确认 Native 回执及真实聊天后再由人决定是否补发；不要删除状态库或换 key 来自动“修复”。
 插件不提供自动重试不确定业务动作的按钮。
 
+Native v4.17.0 起，微信拒绝发送时，插件会在日志中显示回执提供的整数 `serviceCode`，例如 `serviceCode=-24`。
+该值仅用于排查，补发仍需核对原回执。`media_storage_unsafe` 表示 Native 判定媒体存储不安全，
+请检查 Native 媒体目录权限和符号链接。`clawbot_send_unsupported` 表示 ClawBot 不支持该发送方式。
+
 ### 新加入的群回复时返回 404
 
 群回复首段会自动 @原发送者。Native 在发送带 @的文本前，需要从已保存的群成员资料中

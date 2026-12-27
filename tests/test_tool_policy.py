@@ -93,7 +93,7 @@ def group_options(**options):
 
 def test_every_registered_tool_is_classified():
     registered_names = {tool.name for tool in registered()}
-    assert len(registered_names) == 52
+    assert len(registered_names) == 53
     assert registered_names == policy().ALL_WECHAT_TOOLS
 
 
@@ -150,7 +150,7 @@ async def test_filtering_is_scoped_to_the_request_and_idempotent(serve, tmp_path
         hidden.func_tool = ToolSet(list(shared.tools))
         policy().filter_request_tools(object(), hidden, owner_module=module("main").__name__)
         assert hidden.func_tool is None
-        assert len(shared.tools) == 52
+        assert len(shared.tools) == 53
 
         first = apply(event, shared.tools)
         second = apply(event, first.func_tool.tools)
@@ -392,7 +392,7 @@ def test_command_and_tool_permission_registration_contract():
     # AstrBot has no LLM tool permission registration: tools carry no permission filter
     # and never register as message handlers.
     tools = [h for h in handlers if h.event_type == EventType.OnCallingFuncToolEvent]
-    assert len(tools) == 52
+    assert len(tools) == 53
     assert not any(is_admin(h) or h.event_filters for h in tools)
     assert not [
         h
@@ -569,6 +569,7 @@ async def test_probability_mode_and_wecom_group_exclusion(serve, tmp_path):
             "wechat_send_music_card",
             "wechat_get_own_profile",
             "wechat_get_favorite_note",
+            "wechat_search_favorite_notes",
             "wechat_publish_moment",
         }
         plugin = object.__new__(module("main").WeChatNativePlugin)

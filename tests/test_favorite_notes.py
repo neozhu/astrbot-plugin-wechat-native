@@ -11,6 +11,139 @@ from test_adapter import make_adapter, message, native_event
 from test_history_tools import tool_event
 
 
+@pytest.mark.parametrize("case", ["member", "group", "disabled", "legacy", "denied", "foreign"])
+async def test_search_checks_tool_visibility_and_request_scope(serve, tmp_path, case):
+    raw = message(
+        body="不要搜索收藏笔记 交付" if case == "denied" else "搜索收藏笔记 交付",
+        threadId="room@chatroom" if case == "group" else "peer",
+    )
+    adapter, event, _ = await tool_event(
+        serve, tmp_path, msg=raw, enable_wechat_actions=case != "disabled", group_reply_mode="all"
+    )
+    event.role = "member" if case == "member" else "admin"
+    adapter.client.native_version = (4, 16, 0) if case == "legacy" else (4, 17, 0)
+    calls = []
+
+    async def native(request):
+        calls.append(request.path)
+        return web.json_response({})
+
+    try:
+        adapter.client.api_url = await serve(native)
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        tool = llm_tools.get_func("wechat_search_favorite_notes")
+        request = ProviderRequest(func_tool=ToolSet([tool]))
+        await plugin.scope_favorite_note_tools(event, request)
+        assert (request.func_tool is not None) == (case in {"denied", "foreign"})
+        value = await tool.handler(plugin, event, query="其他" if case == "foreign" else "交付")
+        assert json.loads(value)["status"] in {"permission_denied", "not_available"}
+        assert not calls
+    finally:
+        await adapter.terminate()
+
+
+@pytest.mark.parametrize(
+    "starred,fields,partial",
+    [
+        (None, {}, False),
+        (False, {}, False),
+        (None, {"partial": True}, True),
+        (None, {"pendingDetailsCount": False}, True),
+    ],
+)
+async def test_search_optional_star_filter_and_coverage(serve, tmp_path, starred, fields, partial):
+    raw = message(body="查找收藏笔记 会议")
+    adapter, event, _ = await tool_event(serve, tmp_path, msg=raw, enable_wechat_actions=True)
+    event.role = "admin"
+    adapter.client.native_version = (4, 18, 0)
+    calls = []
+
+    async def native(request):
+        if request.path.endswith("/messages/m1"):
+            return web.json_response(raw)
+        calls.append(dict(request.query))
+        return web.json_response(
+            {"items": [], "scanComplete": True, "synced": True, "pendingDetailsCount": 0, **fields}
+        )
+
+    try:
+        adapter.client.api_url = await serve(native)
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        data = json.loads(await plugin.wechat_search_favorite_notes(event, "会议", starred))
+        assert data["ok"] and data["scanComplete"] and data["partial"] is partial
+        assert calls[0].get("starred") == ("false" if starred is False else None)
+    finally:
+        await adapter.terminate()
+
+
+async def test_search_only_shows_confirmed_notes_from_this_chat(serve, tmp_path):
+    raw = message(body="找一下我收藏的星标笔记 交付说明")
+    adapter, event, _ = await tool_event(serve, tmp_path, msg=raw, enable_wechat_actions=True)
+    event.role = "admin"
+    adapter.client.native_version = (4, 17, 0)
+    calls = []
+
+    async def native(request):
+        assert request.method == "GET" and request.headers["Authorization"] == "Bearer fake"
+        if request.path.endswith("/messages/m1"):
+            return web.json_response(raw)
+        assert request.path == "/accounts/a/favorites"
+        calls.append(dict(request.query))
+        note = dict(type="note", status="complete", starred=True, title="PRIVATE")
+        return web.json_response(
+            {
+                "items": [
+                    dict(
+                        note,
+                        id=41,
+                        title="交付\x00说明",
+                        description="下\x07周 https://private.invalid",
+                    ),
+                    dict(note, id=41, deleted=True),
+                    dict(note, id=42),
+                    dict(note, id=43),
+                    dict(note, id=44),
+                    dict(note, id=41, type="link"),
+                ],
+                "nextCursor": "PRIVATE",
+                "scanComplete": False,
+                "synced": True,
+                "pendingDetailsCount": 2,
+            }
+        )
+
+    try:
+        adapter.client.api_url = await serve(native)
+        for key, thread, status in [
+            ("41", "peer", "success"),
+            ("42", "other", "success"),
+            ("43", "peer", "needs_review"),
+        ]:
+            adapter.state.claim_action(
+                "a", thread, key, "wechat_save_favorite_note", key, "hash", "hash", None, "bot", 1
+            )
+            adapter.state.finish_action(key, status, key)
+        plugin = object.__new__(module("main").WeChatNativePlugin)
+        search = plugin.wechat_search_favorite_notes
+        output = await search(event, "交付说明", starred=True)
+        data = json.loads(output)
+        assert calls == [{"search": "交付说明", "type": "note", "starred": "true", "limit": "20"}]
+        assert "PRIVATE" not in output and "private.invalid" not in output
+        assert data["count"] == 1 and data["dataOnly"]
+        assert data["items"][0]["favoriteId"] == "41" and data["items"][0]["starred"]
+        assert data["items"][0]["title"] == "交付说明" and data["items"][0]["summary"] == "下周"
+        assert data["partial"] and not data["scanComplete"]
+        cursor = data["nextCursor"]
+        assert json.loads(await search(event, "交付说明", False, cursor=cursor))["status"] == (
+            "invalid_cursor"
+        )
+        assert len(calls) == 1
+        await search(event, "交付说明", True, cursor=cursor)
+        assert calls[-1]["cursor"] == "PRIVATE"
+    finally:
+        await adapter.terminate()
+
+
 async def test_admin_saves_note_once_and_gets_confirmed_number(serve, tmp_path):
     raw = message(body="把这三条重点存为收藏笔记")
     token_file = tmp_path / "admin-token"

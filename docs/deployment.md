@@ -2,7 +2,7 @@
 
 [返回 README](../README.md) · [机器人配置](configuration.md) · [运维说明](operations.md)
 
-下文使用推荐版本 Native `v4.12.1`。已有绑定和状态库的实例在 Native `v2.7.1` 至 `v2.8.0` 仍可接收事件；
+下文使用推荐版本 Native `v4.18.0`。已有绑定和状态库的实例在 Native `v2.7.1` 至 `v2.8.0` 仍可接收事件；
 首次绑定需要 Native `v2.9.0` 或更高版本。[Native v4.1.0 兼容性核查](agent-wechat-v4.1.0-compatibility.md)
 
 需要 Docker Compose 和 OpenSSL。已有部署请在**原 Compose 项目**中修改，保留项目名和数据卷。
@@ -88,7 +88,7 @@ services:
         max-file: "3"
 
   agent-wechat:
-    image: ghcr.io/thisnick/agent-wechat-native:v4.12.1
+    image: ghcr.io/thisnick/agent-wechat-native:v4.18.0
     container_name: agent-wechat
     restart: unless-stopped
     network_mode: host
@@ -208,7 +208,7 @@ docker compose exec agent-wechat wx --server-name local tokens list
 | 日常机器人：文本、图片、语音发送及撤回自身消息 | `send`；撤回目标读取还需要 `read` |
 | 日常机器人：图片、语音、PDF 等附件读取 | `media`，并保留 `read` |
 | 独立管理 Token：机器人自身群昵称、群改名 | `admin`，限制到当前 Native 账号 |
-| 微信收藏笔记（Native v4.5.0） | 创建使用独立管理 Token 的 `admin`。取回使用日常 Token 的 `read`、`media` 和 `send` |
+| 微信收藏笔记（Native v4.5.0） | 创建使用独立管理 Token 的 `admin`。搜索（v4.17.0 起）使用日常 Token 的 `read`。取回还需要 `media` 和 `send` |
 | 运维 CLI：登录、连接、断开账号 | `login`；本例 CLI 使用已有 owner 凭据 |
 | 标记已读 | `read-state`，本插件的新工具不需要 |
 | Native 通话 | `calls`，本插件不需要 |

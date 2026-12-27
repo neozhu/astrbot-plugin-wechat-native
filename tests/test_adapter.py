@@ -484,6 +484,23 @@ async def test_group_red_packet_reply_logs_only_a_safe_send_failure(serve, tmp_p
         await adapter.terminate()
 
 
+@pytest.mark.parametrize("field", ["threadId", "senderId"])
+async def test_clawbot_events_advance_cursor_without_dispatch(serve, tmp_path, field):
+    from astrbot.api.event import MessageChain
+    from astrbot.api.message_components import Plain
+
+    msg = message(**{field: "bot@weclaw"})
+    adapter, queue, _, sent = await make_adapter(serve, tmp_path, msg)
+    try:
+        await adapter.process_native_event(native_event(msg))
+        assert adapter.state.cursor == "1"
+        assert queue.empty() and not sent
+        assert not await adapter.send_chain("bot@weclaw", MessageChain([Plain("回复")]))
+        assert not sent
+    finally:
+        await adapter.terminate()
+
+
 async def test_private_event_real_framework_lifecycle_and_reply(serve, tmp_path):
     from astrbot.api.event import AstrMessageEvent, MessageChain
     from astrbot.api.message_components import Plain

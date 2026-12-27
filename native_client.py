@@ -47,6 +47,8 @@ _MAX_MESSAGE_PAGE_JSON_BYTES = 33 * _MAX_JSON_BYTES
 FORWARDED_ITEM_ID = re.compile(r"[0-9]{1,3}(?:_[0-9]{1,3}){0,4}")
 
 _SAFE_CODES = {
+    "clawbot_send_unsupported",
+    "media_storage_unsafe",
     "operation_in_progress",
     "idempotency_key_expired",
     "recall_window_expired",
@@ -57,6 +59,7 @@ _SAFE_CODES = {
     "group_pin_rejected",
     "group_pin_uncertain",
     "article_blocked",
+    "article_item_not_found",
     "idempotency_conflict",
     "login_challenge_superseded",
     "event_cursor_expired",
@@ -336,6 +339,12 @@ def _effective_variant(asset: dict) -> str:
         return actual
     variant = asset.get("variant")
     return variant if isinstance(variant, str) else ""
+
+
+def _log_service_code(receipt):
+    code = receipt.get("serviceCode") if isinstance(receipt, dict) else None
+    if type(code) is int and -(2**31) <= code < 2**31:
+        logger.warning("WeChat Native 微信拒绝发送：serviceCode=%d", code)
 
 
 def _extract_job_error_code(job: dict) -> str:
@@ -1356,11 +1365,12 @@ class NativeClient:
             max_json_bytes=_MAX_MESSAGE_JSON_BYTES,
         )
 
-    async def message_article(self, message_id: str):
+    async def message_article(self, message_id: str, *, item: int = 0):
         try:
             return await self._request(
                 "GET",
                 self.prefix + "/messages/" + quote(message_id, safe="") + "/article",
+                params={"item": str(item)} if item else None,
                 max_json_bytes=_MAX_MESSAGE_JSON_BYTES,
             )
         except _OversizedJSON:
@@ -1526,6 +1536,14 @@ class NativeClient:
             json={"note": note},
             timeout=aiohttp.ClientTimeout(total=self.media_timeout),
         )
+
+    async def search_favorite_notes(self, query, starred, limit, cursor):
+        params = {"type": "note", "search": query, "limit": str(limit)}
+        if starred is not None:
+            params["starred"] = "true" if starred else "false"
+        if cursor:
+            params["cursor"] = cursor
+        return await self._request("GET", self.prefix + "/favorites", params=params)
 
     async def favorite_note(self, favorite_id: int) -> dict:
         return await self._request("GET", f"{self.prefix}/favorites/{favorite_id}")
@@ -3077,6 +3095,8 @@ class NativeClient:
                     if value.get("state") in {"failed", "cancelled"} and payload.get(
                         "serverAcceptance"
                     ) in {"not_attempted", "rejected"}:
+                        if raw_acceptance == "rejected":
+                            _log_service_code(payload)
                         logger.warning(
                             "WeChat Native 表情发送回执失败：receipt_key=%s job_id=%s state=%s "
                             "phase=%s acceptance=%s reason=%s",
@@ -3400,6 +3420,8 @@ class NativeClient:
                 record_job(job_id)
             state = job.get("state")
             if state in ("failed", "cancelled", "partial", "needs_review"):
+                if state in ("failed", "partial"):
+                    _log_service_code(job.get("result"))
                 raise SendError(state, key, job_id)
             if state == "accepted":
                 result = job.get("result")
@@ -3523,6 +3545,8 @@ class NativeClient:
                 voice_chunks = chunks
             state = value.get("state")
             if state in {"failed", "cancelled", "partial", "needs_review"}:
+                if state in {"failed", "partial"}:
+                    _log_service_code(value.get("result"))
                 if state in {"failed", "cancelled"} and any(
                     c["state"] == "accepted" for c in voice_chunks
                 ):
@@ -3702,6 +3726,8 @@ class NativeClient:
             if state == "accepted":
                 return value  # Server acceptance, not proof of recipient delivery.
             if state not in {"queued", "submitting"}:
+                if state == "failed" and value.get("errorCode") == "service_rejected":
+                    _log_service_code(value)
                 safe_state = (
                     state if state in {"needs_review", "failed", "cancelled"} else "unknown"
                 )

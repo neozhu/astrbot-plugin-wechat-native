@@ -47,6 +47,8 @@ MESSAGES = {
     "card_not_found": "找不到有效名片，请重新发送名片或引用原消息。",
     "article_response_too_large": "公众号正文超过读取上限。",
     "article_unsupported_version": "读取公众号正文需要 Native v4.2.0 或更高版本。",
+    "article_item_unsupported": "读取次条文章需要确认 Native 版本为 v4.17.0 或更高。",
+    "article_item_not_found": "这条推送中没有找到指定序号的文章。",
     "article_blocked": "微信已拦截此文章。",
     "recall_window_expired": "已超过撤回时限。",
     "not_eligible": "此消息不支持撤回。",
@@ -289,7 +291,7 @@ def scheduled_moment_context(event):
         raise ToolError("permission_denied") from None
     if (
         event.session.session_id != session_id(cfg.account_id, thread)
-        or thread.endswith(("@chatroom", "@im.chatroom"))
+        or thread.endswith(("@chatroom", "@im.chatroom", "@weclaw"))
         or not cfg.enable_private_reply
         or (cfg.allowed_users and thread not in cfg.allowed_users)
     ):
@@ -375,6 +377,8 @@ def context(
             and raw["id"] == event.message_obj.message_id
             and raw.get("direction") == "incoming"
             and sender == event.get_sender_id()
+            and not thread.endswith("@weclaw")
+            and not sender.endswith("@weclaw")
             and sender != adapter.bot_self_id
             and event.message_obj.self_id == adapter.bot_self_id
             and event.session.platform_id == adapter.meta().id

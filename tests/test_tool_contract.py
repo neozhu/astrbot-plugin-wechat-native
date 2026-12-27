@@ -30,7 +30,7 @@ TOOLS = {
     "wechat_delete_attachment": {"attachment_id"},
     "wechat_search_messages": {"query", "limit", "cursor"},
     "wechat_get_recent_messages": {"limit", "cursor"},
-    "wechat_read_article": {"message_id"},
+    "wechat_read_article": {"message_id", "item"},
     "wechat_get_group_info": set(),
     "wechat_list_group_members": {"query", "limit", "cursor"},
     "wechat_search_groups": {"search", "cursor"},
@@ -73,6 +73,7 @@ TOOLS = {
     "wechat_get_own_profile": {"include_avatar", "include_cover", "refresh"},
     "wechat_update_own_profile": {"nickname", "signature", "pat_suffix"},
     "wechat_get_favorite_note": {"favorite_id"},
+    "wechat_search_favorite_notes": {"query", "starred", "limit", "cursor"},
     "wechat_publish_moment": {"text", "include_quote"},
     "wechat_delete_moment": {"moment_id"},
 }
@@ -85,6 +86,11 @@ def test_real_astrbot_registry_exposes_scoped_tools():
     registered = {t.name: t for t in llm_tools.func_list if t.name.startswith("wechat_")}
     assert set(registered) == set(TOOLS)
     search = registered["wechat_search_attachments"].description
+    notes = registered["wechat_search_favorite_notes"].parameters
+    assert notes["properties"]["starred"]["type"] == "boolean"
+    note_params = inspect.signature(plugin.wechat_search_favorite_notes).parameters
+    assert note_params["query"].default is inspect.Parameter.empty
+    assert note_params["starred"].default is None
     send = registered["wechat_send_attachment"].description
     assert "静默检索" in search and "有歧义" in search
     assert "不预告" in send and "无需文字" in send and "失败" in send

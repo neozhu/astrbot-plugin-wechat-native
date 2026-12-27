@@ -17,6 +17,7 @@ _WEB_ADDRESS = re.compile(
     re.IGNORECASE,
 )
 _ARTICLE_FAILURES = {
+    "article_item_not_found",
     "article_blocked",
     "article_link_required",
     "article_response_too_large",
@@ -64,8 +65,23 @@ def _quoted_source(ctx):
     return message_id, (server_id, sender)
 
 
-def _article_url(raw):
+def _article_url(raw, item, *, missing_status="article_item_not_found"):
     link = raw.get("link")
+    if item:
+        summary = raw.get("summary")
+        if not isinstance(summary, dict) or summary.get("kind") != "official_account_articles":
+            raise ToolError(missing_status)
+        entries = summary.get("items")
+        if not isinstance(entries, list) or item >= len(entries):
+            raise ToolError(missing_status)
+        link = entries[item]
+        if (
+            not isinstance(link, dict)
+            or type(link.get("index")) is not int
+            or link["index"] != item
+            or link.get("articleReadable") is not True
+        ):
+            return None
     url = link.get("url") if isinstance(link, dict) else None
     if (
         raw.get("type") != 49
@@ -120,8 +136,10 @@ async def _load_source(ctx, message_id, reference):
     return raw
 
 
-async def _read_native_article(client, message_id):
+async def _read_native_article(client, message_id, item):
     try:
+        if item:
+            return await client.message_article(message_id, item=item)
         return await client.message_article(message_id)
     except NativeAPIError as error:
         if isinstance(error, ArticleUnavailable):
@@ -184,11 +202,15 @@ def _article_result(message_id, article):
     )
 
 
-async def read_article(event, message_id):
+async def read_article(event, message_id, item=0):
     try:
         ctx = article_context(event)
         client = ctx.adapter.client
         version = getattr(client, "native_version", None)
+        if type(item) is not int or not 0 <= item <= 2**32 - 1:
+            raise ToolError("invalid_request")
+        if item and (version is None or version < (4, 17, 0)):
+            raise ToolError("article_item_unsupported")
         if version is not None and version < (4, 2, 0):
             raise ToolError("article_unsupported_version")
         reference = None
@@ -197,10 +219,10 @@ async def read_article(event, message_id):
         elif not isinstance(message_id, str) or not _MESSAGE_ID.fullmatch(message_id):
             raise ToolError("invalid_request")
         original = await _load_source(ctx, message_id, reference)
-        url = _article_url(original)
+        url = _article_url(original, item)
         if url is None:
             raise ToolError("article_link_required")
-        article = await _read_native_article(client, message_id)
+        article = await _read_native_article(client, message_id, item)
         current = await _load_source(ctx, message_id, reference)
         if reference is not None and _quoted_source(ctx) != (message_id, reference):
             raise ToolError("article_source_unavailable")
@@ -209,11 +231,14 @@ async def read_article(event, message_id):
                 original.get(key) != current.get(key)
                 for key in ("senderId", "serverId", "appMessageType")
             )
-            or _article_url(current) != url
+            or _article_url(current, item, missing_status="article_source_unavailable") != url
             or article.get("url") != url
         ):
             raise ToolError("article_source_unavailable")
-        return encode(_article_result(message_id, article), truncate_text="markdown")
+        output = _article_result(message_id, article)
+        if item:
+            output["item"] = item
+        return encode(output, truncate_text="markdown")
     except ArticleUnavailable as error:
         return encode(result(READ_ARTICLE, "article_unavailable", **error.details))
     except Exception as error:

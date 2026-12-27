@@ -1483,6 +1483,12 @@ class WeChatNativeAdapter(Platform):
             and raw.get("direction") == "incoming"
             and raw.get("senderId") != self.bot_self_id
         )
+        sender = raw.get("senderId")
+        if thread.endswith("@weclaw") or (isinstance(sender, str) and sender.endswith("@weclaw")):
+            self.state.accept(
+                cursor, message_id, thread, raw.get("serverId"), "ignored", received=received
+            )
+            return
         if remaining := self.loop_guard.remaining(thread):
             if received:
                 logger.info(
@@ -1749,6 +1755,8 @@ class WeChatNativeAdapter(Platform):
     ) -> bool:
         if self.stopped:
             raise RuntimeError("WeChat Native 已停止")
+        if thread.endswith("@weclaw"):
+            return False
         async with track_send_task(self):
             async with self.loop_guard.gate(thread):
                 if self.stopped:
