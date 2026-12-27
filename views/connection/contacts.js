@@ -229,7 +229,9 @@ export function createContacts(bridge, robot) {
     if (action === "delete_contact") drawer.close();
     if (action === "send_request") direction = "outgoing";
     if (drawer.open && args.target) {
-      await detail(args.target, false, true);
+      const expect = ["remark","set_labels","starred","blocked","privacy"].includes(action)
+        ? {action, value: args.value} : null;
+      await detail(args.target, false, true, expect);
       return;
     }
     if (ticket === epoch) await load();
@@ -251,7 +253,7 @@ export function createContacts(bridge, robot) {
   }
   function avatarNotice(el, message) {
     el.title = message;
-    const hint = el.closest(".contact-identity")?.querySelector("small");
+    const hint = el.closest(".contact-identity")?.querySelector(".avatar-notice");
     if (hint) hint.textContent = message;
   }
   async function drainAvatars() {
@@ -461,8 +463,131 @@ export function createContacts(bridge, robot) {
     }
     if (!visible.length) list.append(node("p", people.length || search ? "已加载范围内没有匹配的联系人" : "暂无联系人"));
   }
-  async function detail(target, sync = false, updated = false) {
+  function editSynced(p, expect) {
+    if (!p || p.privacyPending || p.remarkPending) return false;
+    if (expect.action === "remark") return (p.remark || "") === String(expect.value ?? "").trim();
+    if (expect.action === "set_labels") {
+      return Array.isArray(p.labels) && Array.isArray(expect.value)
+        && p.labels.length === expect.value.length
+        && expect.value.every(labelId => p.labels.some(t => t.id === labelId));
+    }
+    if (expect.action === "starred" || expect.action === "blocked") {
+      return p[expect.action] === expect.value;
+    }
+    if (expect.action === "privacy") {
+      return Boolean(p.privacy)
+        && Object.keys(expect.value || {}).every(k => p.privacy[k] === expect.value[k]);
+    }
+    return true;
+  }
+  async function syncListRow(target, p, ticket) {
+    if (tab !== "contacts" || ticket !== epoch || !list?.isConnected) return;
+    if (search) {
+      await load("", false, loadedPages);
+      return;
+    }
+    const y = list.scrollTop;
+    people = people.map(item => item.username === target ? p : item);
+    selected.clear();
+    renderPeople();
+    list.scrollTop = y;
+  }
+  function renderDetail(target, data, id) {
+    const p = data.contact;
+    const profile = p.profile || {};
+    const identity = node("div", "", "flexible");
+    identity.append(node("h3",nameOf(p)));
+    if (profile.signature) identity.append(node("small",profile.signature,"contact-signature"));
+    identity.append(node("small","","avatar-notice"));
+    const header = row(avatar(p), identity, iconButton("同步资料","sync-profile",()=>detail(target,true)));
+    header.classList.add("contact-identity");
+    const remark = field("备注",p.remark || "未设置");
+    const tags = field("标签",p.labels ? p.labels.map(t=>t.name).join("、") || "未分类" : "资料不完整");
+    const copy = iconButton("复制联系人 ID","copy-icon",async()=>{
+      try { await navigator.clipboard.writeText(target); toast.show("联系人 ID 已复制"); }
+      catch { error("请手动复制 ID"); }
+    });
+    const uid = field("联系人 ID",target);uid.append(copy);
+    openDialog(drawer,"联系人详情",header,uid,field("昵称",p.nickname),field("微信号",p.alias),
+      field("关系",relations[p.relation]),remark,tags,field("地区",Object.values(profile.region || {}).join(" ") || null),
+      field("性别",({male:"男",female:"女"})[profile.gender]),
+      field("添加来源",profile.source),field("添加时间",profile.addedAt));
+    if (profile.wecom) for (const x of profile.wecom) drawer.append(field(x.title,x.text));
+    if (p.privacy) drawer.append(field("朋友权限",Object.keys(flags)
+      .filter(k=>p.privacy[k]).map(k=>flags[k]).join("、") ||
+      (Object.keys(flags).every(k=>p.privacy[k]===false) ? "聊天和朋友圈" : "未提供")));
+    if (!data.editable || p.relation !== "friend") {drawer.append(node("p","只读")); return;}
+    const actions = node("div", "", "contact-actions");
+    const args = {target,revision:p.revision};
+    const change = (action,value) => mutate(action,{...args,value});
+    if (p.versioned && !p.privacyPending && !p.remarkPending) {
+      remark.append(iconButton("修改备注","edit-profile",()=>{
+        const text = input("留空清除备注",p.remark);
+        edit("修改备注",[text],"保存",()=>change("remark",text.value));
+      }));
+      if (p.labels && !target.endsWith("@openim")) tags.append(iconButton("编辑标签","edit-profile",async()=>{
+        try {
+          const data = await api("labels");
+          if (id !== detailId) return;
+          if (!data.items || !p.labels.every(t=>data.items.some(k=>k.id===t.id))) return error("标签资料不完整，请同步。");
+          labels = data.items;
+          chooseLabels("编辑标签",p.labels,ids=>change("set_labels",ids));
+        } catch { error(); }
+      }));
+      if (typeof p.starred === "boolean") {
+        const star = iconButton(p.starred ? "取消星标" : "设为星标","contact-star-icon",async event=>{
+          if (writing) return;
+          const ticket = epoch;
+          const trigger = event.currentTarget;
+          writing = drawer.inert = trigger.disabled = true;
+          try { await change("starred",!p.starred); }
+          catch { if (id === detailId) error(); }
+          finally { if (ticket === epoch) writing = drawer.inert = trigger.disabled = false; }
+        });
+        star.setAttribute("aria-pressed", String(p.starred));
+        header.append(star);
+      }
+      if (p.privacy && Object.keys(flags).every(k=>typeof p.privacy[k]==="boolean") && !target.endsWith("@openim")) actions.append(button("朋友权限",()=>{
+        const prefs = privacyFields(p.privacy);
+        edit("朋友权限",prefs.nodes,"保存",()=>{
+          const value = prefs.read();
+          if (!Object.keys(value).length) return editor.close();
+          return change("privacy",value);
+        });
+      }));
+      if (typeof p.blocked === "boolean") {
+        const title = p.blocked ? "解除拉黑" : "加入黑名单";
+        actions.append(button(title,()=>confirm(title,nameOf(p)+(p.blocked?" 将恢复消息和通话。":" 的消息和通话将被拦截，保留聊天历史。"),
+          "blocked",{...args,value:!p.blocked})));
+      }
+    } else drawer.append(node("p","资料尚未同步，请稍后同步后再编辑。"));
+    actions.append(button("删除好友",()=>confirm("删除好友","从「"+owner+"」移除 "+nameOf(p)+"（"+target+"），保留聊天历史。","delete_contact",args),"btn btn-danger-outline"));
+    drawer.append(actions);
+  }
+  async function autoSyncDetail(id, ticket, target, expect) {
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const steps = [[600, "detail"], [0, "sync"], [1200, "detail"]];
+    for (const [delay, action] of steps) {
+      if (delay) await wait(delay);
+      if (ticket !== epoch) return;
+      let data;
+      try { data = await api(action, {target}); } catch { continue; }
+      if (ticket !== epoch) return;
+      if (!data?.contact) continue;
+      if (tab === "contacts") {
+        await syncListRow(target, data.contact, ticket);
+        if (ticket !== epoch) return;
+      }
+      if (id === detailId && drawer.open && !editor.open) renderDetail(target, data, id);
+      if (editSynced(data.contact, expect)) {
+        toast.show("已同步最新资料");
+        return;
+      }
+    }
+  }
+  async function detail(target, sync = false, updated = false, expect = null) {
     const id = ++detailId;
+    const ticket = epoch;
     openDialog(drawer, "联系人详情", node("p","正在读取…"));
     try {
       const data = await api(sync ? "sync" : "detail", {target});
@@ -470,83 +595,15 @@ export function createContacts(bridge, robot) {
       const p = data.contact;
       if (!p) { openDialog(drawer,"联系人详情",node("p",data.reason || "读取失败"),button("重试",()=>detail(target,sync))); return; }
       if (sync) avatarCache.delete(target);
-      if (tab === "contacts" && (sync || updated) && search) {
-        await load("",false,loadedPages);
+      if (sync || updated) {
+        await syncListRow(target, p, ticket);
         if (id !== detailId || !drawer.open) return;
-      } else if (tab === "contacts" && (sync || updated)) {
-        const y = list.scrollTop;
-        people = people.map(item => item.username === target ? p : item);
-        selected.clear();
-        renderPeople();
-        list.scrollTop = y;
       }
-      const profile = p.profile || {};
-      const identity = node("div", "", "flexible");
-      identity.append(node("h3",nameOf(p)), node("small"));
-      const header = row(avatar(p), identity, iconButton("同步资料","sync-profile",()=>detail(target,true)));
-      header.classList.add("contact-identity");
-      const remark = field("备注",p.remark || "未设置");
-      const tags = field("标签",p.labels ? p.labels.map(t=>t.name).join("、") || "未分类" : "资料不完整");
-      const copy = iconButton("复制联系人 ID","copy-icon",async()=>{
-        try { await navigator.clipboard.writeText(target); toast.show("联系人 ID 已复制"); }
-        catch { error("请手动复制 ID"); }
-      });
-      const uid = field("联系人 ID",target);uid.append(copy);
-      openDialog(drawer,"联系人详情",header,uid,field("昵称",p.nickname),field("微信号",p.alias),
-        field("关系",relations[p.relation]),remark,tags,field("地区",Object.values(profile.region || {}).join(" ") || null),
-        field("性别",({male:"男",female:"女"})[profile.gender]),field("签名",profile.signature),
-        field("添加来源",profile.source),field("添加时间",profile.addedAt));
-      if (profile.wecom) for (const x of profile.wecom) drawer.append(field(x.title,x.text));
-      if (p.privacy) drawer.append(field("朋友权限",Object.keys(flags)
-        .filter(k=>p.privacy[k]).map(k=>flags[k]).join("、") ||
-        (Object.keys(flags).every(k=>p.privacy[k]===false) ? "聊天和朋友圈" : "未提供")));
-      if (!data.editable || p.relation !== "friend") {drawer.append(node("p","只读")); return;}
-      const actions = node("div", "", "contact-actions");
-      const args = {target,revision:p.revision};
-      const change = (action,value) => mutate(action,{...args,value});
-      if (p.versioned && !p.privacyPending && !p.remarkPending) {
-        remark.append(iconButton("修改备注","edit-profile",()=>{
-          const text = input("留空清除备注",p.remark);
-          edit("修改备注",[text],"保存",()=>change("remark",text.value));
-        }));
-        if (p.labels && !target.endsWith("@openim")) tags.append(iconButton("编辑标签","edit-profile",async()=>{
-          try {
-            const data = await api("labels");
-            if (id !== detailId) return;
-            if (!data.items || !p.labels.every(t=>data.items.some(k=>k.id===t.id))) return error("标签资料不完整，请同步。");
-            labels = data.items;
-            chooseLabels("编辑标签",p.labels,ids=>change("set_labels",ids));
-          } catch { error(); }
-        }));
-        if (typeof p.starred === "boolean") {
-          const star = iconButton(p.starred ? "取消星标" : "设为星标","contact-star-icon",async event=>{
-            if (writing) return;
-            const ticket = epoch;
-            const trigger = event.currentTarget;
-            writing = drawer.inert = trigger.disabled = true;
-            try { await change("starred",!p.starred); }
-            catch { if (id === detailId) error(); }
-            finally { if (ticket === epoch) writing = drawer.inert = trigger.disabled = false; }
-          });
-          star.setAttribute("aria-pressed", String(p.starred));
-          header.append(star);
-        }
-        if (p.privacy && Object.keys(flags).every(k=>typeof p.privacy[k]==="boolean") && !target.endsWith("@openim")) actions.append(button("朋友权限",()=>{
-          const prefs = privacyFields(p.privacy);
-          edit("朋友权限",prefs.nodes,"保存",()=>{
-            const value = prefs.read();
-            if (!Object.keys(value).length) return editor.close();
-            return change("privacy",value);
-          });
-        }));
-        if (typeof p.blocked === "boolean") {
-          const title = p.blocked ? "解除拉黑" : "加入黑名单";
-          actions.append(button(title,()=>confirm(title,nameOf(p)+(p.blocked?" 将恢复消息和通话。":" 的消息和通话将被拦截，保留聊天历史。"),
-            "blocked",{...args,value:!p.blocked})));
-        }
-      } else drawer.append(node("p","资料尚未同步，请稍后同步后再编辑。"));
-      actions.append(button("删除好友",()=>confirm("删除好友","从「"+owner+"」移除 "+nameOf(p)+"（"+target+"），保留聊天历史。","delete_contact",args),"btn btn-danger-outline"));
-      drawer.append(actions);
+      renderDetail(target, data, id);
+      if (expect && !editSynced(p, expect)) {
+        toast.show("已受理，正在自动同步最新资料…");
+        void autoSyncDetail(id, ticket, target, expect);
+      }
     } catch { if (id === detailId) error(); }
   }
 

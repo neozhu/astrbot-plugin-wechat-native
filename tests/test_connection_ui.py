@@ -3070,6 +3070,7 @@ def test_contact_tabs_round_trip(page):
       const original = window.AstrBotPluginView.apiPost;
       const contact = {username:"wxid_alice",displayName:"小林",relation:"friend",labels:[],
                        revision:"v",versioned:true,remark:"",starred:false,blocked:false,
+                       profile:{signature:'保持热爱 <img id="sig">'},
                        privacy:{chatsOnly:false,hideMyPosts:false,hideTheirPosts:false}};
       const labels = [];
       window.AstrBotPluginView.apiPost = async (endpoint,args)=>{
@@ -3121,6 +3122,9 @@ def test_contact_tabs_round_trip(page):
     expect(page.locator("#x")).to_have_count(0)
     drawer = page.locator("#contact-drawer")
     expect(drawer).to_be_visible()
+    expect(drawer.locator(".contact-identity")).to_contain_text('保持热爱 <img id="sig">')
+    expect(page.locator("#sig")).to_have_count(0)
+    expect(drawer.locator(".contact-field small", has_text="签名")).to_have_count(0)
     for width, height in ((1280, 800), (320, 640)):
         page.set_viewport_size({"width": width, "height": height})
         box = drawer.bounding_box()
@@ -3525,3 +3529,72 @@ def test_contact_after_acceptance_waits_for_sync_and_does_not_accept_twice(page)
     pane.get_by_label("申请方向").select_option("outgoing")
     expect(page.locator("#account-tabs small")).to_have_text("1")
     assert page.evaluate("window.accepted") == 1
+
+
+def test_contact_drawer_auto_syncs_after_edit(page):
+    page.set_default_timeout(4000)
+    open_view(page, [{"id": "native-1"}])
+    page.evaluate("""() => {
+      const post = window.AstrBotPluginView.apiPost;
+      const tags = [{id: 5, name: "客户"}];
+      let contact = {
+        username: "wxid_a", nickname: "小林", relation: "friend",
+        remark: "", labels: [], versioned: true, revision: "v1",
+        remarkPending: false, privacyPending: false,
+      };
+      let pending = null;
+      window.syncs = 0;
+      window.AstrBotPluginView.apiPost = async (path, args) => {
+        if (path === "connection/profile")
+          return {profile: {nickname: "小北", cover: {}}, contactScope: "s", editable: true};
+        if (path !== "connection/contacts") return post(path, args);
+        if (args.action === "list") return {items: [{...contact}], editable: true};
+        if (args.action === "labels") return {items: tags, editable: true};
+        if (args.action === "detail") return {contact: {...contact}, editable: true};
+        if (args.action === "remark") {
+          pending = {remark: args.value};
+          contact = {...contact, remarkPending: true, revision: "v2"};
+          return {status: "accepted"};
+        }
+        if (args.action === "set_labels") {
+          pending = {labels: tags.filter(t => args.value.includes(t.id))};
+          contact = {...contact, privacyPending: true, revision: "v3"};
+          return {status: "accepted"};
+        }
+        if (args.action === "sync") {
+          window.syncs++;
+          contact = {
+            ...contact, ...pending,
+            remarkPending: false, privacyPending: false,
+            revision: "synced-" + window.syncs,
+          };
+          pending = null;
+          return {contact: {...contact}, editable: true};
+        }
+        return {};
+      };
+    }""")
+    start_check(page)
+    complete(page, dict(health="online", state="connected", wechat_online=True))
+    page.click("#account-tab")
+    page.click('[data-account-tab="contacts"]')
+    pane = page.locator("#contacts-pane")
+    drawer = page.locator("#contact-drawer")
+    editor = page.locator("#contact-editor")
+
+    pane.get_by_text("小林", exact=True).click()
+    drawer.get_by_role("button", name="修改备注").click()
+    editor.locator("input").fill("重要客户")
+    editor.get_by_text("保存").click()
+    expect(drawer.locator(".contact-identity h3")).to_have_text("重要客户")
+    expect(pane.locator(".contact-person")).to_contain_text("重要客户")
+    expect(drawer.get_by_role("button", name="修改备注")).to_be_visible()
+    assert page.evaluate("window.syncs") == 1
+
+    drawer.get_by_role("button", name="编辑标签").click()
+    editor.get_by_label("客户").check()
+    editor.get_by_text("保存").click()
+    expect(drawer).to_contain_text("客户")
+    expect(pane.locator(".contact-person .tag")).to_have_text("客户")
+    expect(drawer.get_by_role("button", name="编辑标签")).to_be_visible()
+    assert page.evaluate("window.syncs") == 2
