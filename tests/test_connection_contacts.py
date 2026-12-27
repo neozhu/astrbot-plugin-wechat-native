@@ -855,3 +855,84 @@ async def test_contact_avatar_batch_one_identity_check_and_closed_client(serve, 
         pass
     with pytest.raises(native_api.NativeAPIError):
         await client.contact_avatar("a1")
+
+
+async def test_labels_survive_stale_adapter_closed_state_and_bad_kv(serve, monkeypatch, tmp_path):
+    token = tmp_path / "admin"
+    token.write_text("admin")
+
+    async def native(req):
+        auth = identity(req)
+        if auth is not None:
+            return auth
+        if req.path.endswith("/contacts"):
+            return web.json_response(dict(items=[]))
+        if req.path.endswith("/contact-labels"):
+            return web.json_response(dict(items=[dict(id=5, name="客户")]))
+        return web.Response(status=404)
+
+    call, kv = await panel(serve, monkeypatch, native, token)
+    scope = (await call("list"))[1]["scope"]
+    bot_id = kv.platforms[0].meta.return_value.id
+    cfg = kv.platforms[0].native_config
+
+    for stale in (
+        SimpleNamespace(
+            native_config=cfg,
+            bot_self_id="me",
+            state=SimpleNamespace(server_id="server"),
+            actions=SimpleNamespace(label_set_lock=asyncio.Lock()),
+            friend_requests=SimpleNamespace(mutation_lock=asyncio.Lock()),
+            meta=lambda: SimpleNamespace(id=bot_id),
+        ),
+        SimpleNamespace(
+            native_config=cfg,
+            bot_self_id="me",
+            state=SimpleNamespace(
+                server_id="server",
+                pending_label_actions=lambda _: [],
+                recent_label_set=lambda *_: None,
+                friend_operation=lambda *_: None,
+            ),
+            actions=SimpleNamespace(label_set_lock=asyncio.Lock()),
+            friend_requests=SimpleNamespace(),
+            meta=lambda: SimpleNamespace(id=bot_id),
+        ),
+    ):
+        kv.platforms[0] = stale
+        status, data = await call("labels", scope=scope)
+        assert status == 200 and not data["editable"]
+        assert data["items"] == [dict(id=5, name="客户")]
+        for write_action in ("create_label", "remark"):
+            write_status, write_data = await call(
+                write_action, scope=scope, target="u", revision=data["revision"], value="x"
+            )
+            assert write_status == 403 and "重启" in write_data["reason"]
+
+    kv.platforms[0] = SimpleNamespace(
+        native_config=cfg,
+        bot_self_id="me",
+        _state_closed=True,
+        state=SimpleNamespace(
+            server_id="server",
+            pending_label_actions=lambda _: [],
+            recent_label_set=lambda *_: None,
+            friend_operation=lambda *_: None,
+        ),
+        actions=SimpleNamespace(label_set_lock=asyncio.Lock()),
+        friend_requests=SimpleNamespace(mutation_lock=asyncio.Lock()),
+        meta=lambda: SimpleNamespace(id=bot_id),
+    )
+    status, data = await call("labels", scope=scope)
+    assert status == 200 and not data["editable"]
+    assert data["items"] == [dict(id=5, name="客户")]
+
+    kv.platforms[0]._state_closed = False
+    for bad in (
+        ["not-a-dict"],
+        {"bad": "not-a-dict", "missing": {"status": "needs_review"}},
+    ):
+        kv.data["contact-labels:" + scope] = bad
+        status, data = await call("labels", scope=scope)
+        assert status == 200 and data["editable"]
+        assert data["items"] == [dict(id=5, name="客户")]

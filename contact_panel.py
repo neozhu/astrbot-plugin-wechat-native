@@ -2,6 +2,7 @@
 
 import asyncio
 import secrets
+import sqlite3
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
@@ -247,13 +248,38 @@ class ContactPanel:
                 verify(args.get("scope", scope if action == "list" else None) == scope)
                 initial_privacy = (client.native_version or ()) >= (4, 16, 0)
 
-                def bound():
+                def compatible():
+                    if (
+                        adapter is None
+                        or getattr(adapter, "stopped", False) is True
+                        or getattr(adapter, "_state_closed", False) is True
+                    ):
+                        return False
+                    state = getattr(adapter, "state", None)
                     return (
-                        adapter is not None
-                        and identity_hash(adapter.native_config) == identity_hash(cfg)
-                        and adapter.state.server_id == server
-                        and adapter.bot_self_id == owner
+                        getattr(adapter, "native_config", None) is not None
+                        and state is not None
+                        and callable(getattr(state, "pending_label_actions", None))
+                        and callable(getattr(state, "recent_label_set", None))
+                        and callable(getattr(state, "friend_operation", None))
+                        and getattr(getattr(adapter, "actions", None), "label_set_lock", None)
+                        is not None
+                        and getattr(
+                            getattr(adapter, "friend_requests", None), "mutation_lock", None
+                        )
+                        is not None
                     )
+
+                def bound():
+                    try:
+                        return (
+                            compatible()
+                            and identity_hash(adapter.native_config) == identity_hash(cfg)
+                            and adapter.state.server_id == server
+                            and adapter.bot_self_id == owner
+                        )
+                    except (AttributeError, sqlite3.Error):
+                        return False
 
                 if action in READ:
                     result = await self.read(
@@ -275,6 +301,13 @@ class ContactPanel:
                 if "privacy" in args:
                     require(initial_privacy and action in ("send_request", "accept_request"))
                 if not bound():
+                    if (
+                        adapter is not None
+                        and not compatible()
+                        and getattr(adapter, "stopped", False) is not True
+                        and getattr(adapter, "_state_closed", False) is not True
+                    ):
+                        raise LoginError("插件已更新，请重启 AstrBot 后再修改联系人。", 403)
                     raise LoginError("当前机器人未连接到此账号，请待连接恢复后再修改。", 403)
                 requests = action in ("send_request", "accept_request", "delete_request")
                 gate = (
@@ -334,20 +367,25 @@ class ContactPanel:
                     adapter.state.finish_action(row["key"], "success")
         key = "contact-labels:" + scope
         history = await self.kv.get_kv_data(key, {})
-        if history:
+        if isinstance(history, dict):
             # A complete catalog can resolve a lost response even after a restart.
             ids = {_hash(t["id"]) for t in rows}
             names = {_hash(t["name"]) for t in rows}
             pairs = {digest(t) for t in rows}
             changed = False
             for intent in history.values():
-                if intent.get("operation") or intent["status"] not in ("needs_review", "partial"):
-                    continue
-                desired = intent["desired"]
                 if (
-                    (intent["action"] == "create_label" and desired in names)
-                    or (intent["action"] == "rename_label" and desired in pairs)
-                    or (intent["action"] == "delete_label" and desired not in ids)
+                    not isinstance(intent, dict)
+                    or intent.get("operation")
+                    or intent.get("status") not in ("needs_review", "partial")
+                ):
+                    continue
+                desired = intent.get("desired")
+                intent_action = intent.get("action")
+                if (
+                    (intent_action == "create_label" and desired in names)
+                    or (intent_action == "rename_label" and desired in pairs)
+                    or (intent_action == "delete_label" and desired not in ids)
                 ):
                     intent["status"] = "confirmed"
                     changed = True

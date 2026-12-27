@@ -3,6 +3,7 @@
 import asyncio
 from datetime import datetime
 
+from astrbot.api import logger
 from astrbot.api.star import StarTools
 from astrbot.api.web import json_response, request
 
@@ -78,11 +79,14 @@ class ConnectionView:
         return await self._directory(self.contact_panel, "联系人")
 
     async def _directory(self, panel, title):
+        action = None
         try:
             self._authorize_login()
             values = await request.json()
             if not isinstance(values, dict) or request.query:
                 raise LoginError(f"{title}请求参数无效", 400)
+            raw_action = values.get("action")
+            action = raw_action[:32] if isinstance(raw_action, str) else None
             bot = next((r for r in saved_robots(self.context, enabled_only=True)
                         if r["id"] == values.get("bot_id")), None)
             if not bot:
@@ -103,7 +107,13 @@ class ConnectionView:
                 status_code=error.status,
                 headers={"Cache-Control": "no-store"},
             )
-        except Exception:
+        except Exception as error:
+            logger.warning(
+                "WeChat Native 面板请求失败：panel=%s action=%s error=%s",
+                "contacts" if panel is self.contact_panel else "groups",
+                action or "unknown",
+                type(error).__name__,
+            )
             return _json({"reason": f"{title}请求未完成，请刷新核对。"})
 
     async def profile(self):
