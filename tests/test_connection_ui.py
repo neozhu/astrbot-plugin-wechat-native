@@ -1228,6 +1228,10 @@ def test_profile_icons_copy_and_sync_toast(page):
         expect(page.locator("#profile-avatar")).to_be_visible()
         card = page.locator(".profile-card:has(#profile-fields):has(#profile-info)")
         expect(card).to_have_count(1, timeout=1000)
+        tabs = page.locator("#account-tabs").bounding_box()
+        personal = page.locator("#personal-pane")
+        assert personal.bounding_box()["y"] == tabs["y"] + tabs["height"]
+        expect(personal).to_have_css("border-radius", "0px")
         fields = card.locator("#profile-fields").bounding_box()
         info = card.locator("#profile-info").bounding_box()
         assert fields["y"] + fields["height"] <= info["y"]
@@ -3065,7 +3069,8 @@ def test_contact_tabs_round_trip(page):
     page.evaluate("""() => {
       const original = window.AstrBotPluginView.apiPost;
       const contact = {username:"wxid_alice",displayName:"小林",relation:"friend",labels:[],
-                       revision:"v",versioned:true,remark:"",starred:false,blocked:false};
+                       revision:"v",versioned:true,remark:"",starred:false,blocked:false,
+                       privacy:{chatsOnly:false,hideMyPosts:false,hideTheirPosts:false}};
       const labels = [];
       window.AstrBotPluginView.apiPost = async (endpoint,args)=>{
         if(endpoint==="connection/profile" && args.action==="cover"){
@@ -3124,9 +3129,28 @@ def test_contact_tabs_round_trip(page):
             "el => parseFloat(getComputedStyle(el).padding) > 0 && el.scrollWidth <= el.clientWidth"
         )
         assert drawer.locator("[role=status]").bounding_box()["height"] == 0
+        expect(drawer).to_have_css("border-radius", "0px")
         if width == 320:
             assert box["x"] == 0
-            expect(drawer).to_have_css("border-radius", "0px")
+        for name in ("关闭", "复制联系人 ID", "同步资料", "修改备注", "编辑标签", "设为星标"):
+            icon = drawer.get_by_role("button", name=name, exact=True)
+            expect(icon.locator("svg")).to_be_visible()
+            expect(icon).to_have_text("")
+        assert drawer.locator(".contact-field").evaluate_all("""rows => rows.every(row => {
+          const box = row.getBoundingClientRect();
+          return box.height === 46 && [...row.children].every(child => {
+            const rect = child.getBoundingClientRect();
+            return Math.abs(rect.top + rect.height/2 - box.top - box.height/2) <= 1;
+          });
+        })""")
+        buttons = [
+            drawer.get_by_role("button", name=name).bounding_box()
+            for name in ("朋友权限", "加入黑名单", "删除好友")
+        ]
+        for left, right in zip(buttons, buttons[1:]):
+            assert right["x"] >= left["x"] + left["width"] + 8 or (
+                right["y"] >= left["y"] + left["height"] + 8
+            )
     drawer.get_by_role("button", name="修改备注").click()
     dialog = page.locator("#contact-editor")
     expect(dialog).to_have_css("display", "block")
@@ -3192,6 +3216,7 @@ def test_contact_avatar_cache_is_scoped_and_refreshable(page):
         if (args.action==="detail") return {contact};
         if (args.action==="avatars") {
           window.avatarScopes.push(args.scope);
+          if (window.denied) return {images:[null], reasons:["请检查 read 和 media 权限。"]};
           const canvas = document.createElement("canvas");
           canvas.width = window.avatarScopes.length;
           return {images:args.targets.map(()=>canvas.toDataURL())};
@@ -3224,6 +3249,13 @@ def test_contact_avatar_cache_is_scoped_and_refreshable(page):
     complete(page, online, 1)
     expect(avatar).to_be_visible()
     assert page.evaluate("window.avatarScopes") == ["native-1", "native-1", "native-2"]
+    page.evaluate("window.denied=true")
+    pane.get_by_text("刷新列表").click()
+    expect(pane.locator(".contact-avatar")).to_have_attribute(
+        "title", "请检查 read 和 media 权限。", timeout=2000
+    )
+    pane.locator(".contact-person").click()
+    expect(page.locator("#contact-drawer")).to_contain_text("read 和 media 权限")
 
 
 def test_contacts_batch_and_late_account_response(page):
@@ -3348,8 +3380,8 @@ def test_contacts_filters_ime_and_focus(page):
         "el=>el.getBoundingClientRect().top < innerHeight && el.getBoundingClientRect().bottom > 0"
     )
     entry.click()
-    drawer.get_by_text("取消星标").click()
-    expect(drawer.get_by_text("设为星标")).to_be_visible()
+    drawer.get_by_role("button", name="取消星标").click()
+    expect(drawer.get_by_role("button", name="设为星标")).to_be_visible()
     page.keyboard.press("Escape")
     expect(query).to_be_focused()
 
@@ -3395,8 +3427,8 @@ def test_contact_after_acceptance_waits_for_sync_and_does_not_accept_twice(page)
     editor.get_by_text("设置备注和标签", exact=True).click()
     drawer = page.locator("#contact-drawer")
     expect(drawer).to_contain_text("wxid_a")
-    expect(drawer.get_by_text("编辑标签")).to_be_visible()
-    drawer.get_by_text("修改备注").click()
+    expect(drawer.get_by_role("button", name="编辑标签")).to_be_visible()
+    drawer.get_by_role("button", name="修改备注").click()
     editor.locator("input").fill("客户")
     editor.get_by_text("保存").click()
     expect(editor).to_contain_text("版本已变化")

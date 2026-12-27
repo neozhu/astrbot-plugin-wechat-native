@@ -147,6 +147,7 @@ class ContactPanel:
         self.kv = kv
         self.locks = {}
         self.refs = {}
+        self.avatar_refreshes = {}
         self.secret = secrets.token_hex(32)
 
     def view(self, scope, revision, nonce=None):
@@ -437,6 +438,35 @@ class ContactPanel:
         if op["state"] != "succeeded" or refresh_status(payload) != "success":
             return "未能完整同步联系人资料，请稍后重试。"
 
+    async def avatar(self, client, scope, username):
+        try:
+            try:
+                return image_result(await client.contact_avatar(username))
+            except NativeAPIError as error:
+                if error.status != 404 or error.code != "media_not_cached":
+                    raise
+            # GET only reads the daemon cache. Avoid repeatedly fetching from
+            # WeChat when a list redraws while a refresh is pending or failed.
+            key = (scope, username)
+            now = time.monotonic()
+            if self.avatar_refreshes.get(key, 0) > now:
+                return {"reason": "头像尚未缓存，请稍后刷新。"}
+            self.avatar_refreshes.pop(key, None)
+            if len(self.avatar_refreshes) >= 200:
+                self.avatar_refreshes.pop(next(iter(self.avatar_refreshes)))
+            self.avatar_refreshes[key] = now + 30
+            op = await poll(client, await client.refresh_contact_avatar(username), "metadata")
+            if op.get("state") in ("queued", "running"):
+                return {"reason": "头像正在同步。", "pending": True}
+            if op.get("state") == "succeeded":
+                return image_result(await client.contact_avatar(username))
+        except NativeAPIError as error:
+            if error.status in (401, 403):
+                return {"reason": "无法读取头像，请检查日常 Token 的 read 和 media 权限。"}
+        except MediaError:
+            return {"reason": "头像格式或大小不受支持。"}
+        return {"reason": "头像暂时不可用。"}
+
     async def read(self, client, args, scope, allowed, actor, adapter):
         action = args["action"]
         if action in ("list", "requests") and not args.get("cursor"):
@@ -581,17 +611,16 @@ class ContactPanel:
                 and all(_opaque(t) and not t.endswith("@chatroom") for t in targets)
             )
 
-            async def avatar(username):
-                try:
-                    return image_result(await client.contact_avatar(username))["image"]
-                except (MediaError, NativeAPIError):
-                    return None
-
-            return {"images": await asyncio.gather(*(avatar(t) for t in targets))}
+            results = await asyncio.gather(*(self.avatar(client, scope, t) for t in targets))
+            return {
+                "images": [r.get("image") for r in results],
+                "reasons": [r.get("reason") for r in results],
+                "pending": [bool(r.get("pending")) for r in results],
+            }
         uid = args.get("target")
         require(_opaque(uid) and not uid.endswith("@chatroom"))
         if action == "avatar":
-            return image_result(await client.contact_avatar(uid))
+            return await self.avatar(client, scope, uid)
         async with self.locks.setdefault(args["bot_id"], asyncio.Lock()):
             if action == "sync":
                 reason = await self.sync_contact(client, scope, uid)

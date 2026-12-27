@@ -21,6 +21,14 @@ function button(text, fn, cls = "btn") {
   el.onclick = fn;
   return el;
 }
+function iconButton(title, source, fn) {
+  const el = button("", fn, "btn btn-ghost btn-icon profile-icon");
+  el.title = title;
+  el.setAttribute("aria-label", title);
+  const icon = byId(source);
+  el.append((icon.content || icon.querySelector("svg")).cloneNode(true));
+  return el;
+}
 function input(title, value = "") {
   const el = node("input");
   el.className = "input";
@@ -46,8 +54,8 @@ function check(title, on = false) {
   return label;
 }
 function field(title, value) {
-  const el = row(node("small", title), node("span", value ?? "未提供", "flexible"));
-  el.classList.add("contact-field");
+  const el = node("div", "", "profile-line contact-field");
+  el.append(node("span", title), node("span", value ?? "未提供", "flexible"));
   return el;
 }
 
@@ -89,7 +97,9 @@ export function createContacts(bridge, robot) {
     else toast.show(msg, "error");
   }
   function openDialog(target, title, ...children) {
-    const head = row(node("h3", title, "flexible"), button("关闭", () => target.close()));
+    const head = row(node("h3", title, "flexible"), iconButton("关闭", "close-profile", () => target.close()));
+    head.classList.add("contact-heading");
+    target.setAttribute("aria-label", title);
     const notice = node("p");
     notice.setAttribute("role", "status");
     target.replaceChildren(head, notice, ...children);
@@ -219,10 +229,16 @@ export function createContacts(bridge, robot) {
     return el;
   }
   function showAvatar(el, src) {
+    avatarNotice(el, "");
     const img = node("img");
     img.alt = "";
     img.src = src;
     el.replaceChildren(img);
+  }
+  function avatarNotice(el, message) {
+    el.title = message;
+    const hint = el.closest(".contact-identity")?.querySelector("small");
+    if (hint) hint.textContent = message;
   }
   async function drainAvatars() {
     if (loadingAvatars || !active()) return;
@@ -245,7 +261,17 @@ export function createContacts(bridge, robot) {
       const data = await api("avatars", {targets});
       targets.forEach((uid, i) => {
         const src = data.images?.[i];
-        if (typeof src !== "string" || !/^data:image\/(png|jpeg|gif|webp);base64,/.test(src)) return;
+        if (typeof src !== "string" || !/^data:image\/(png|jpeg|gif|webp);base64,/.test(src)) {
+          for (const el of entries.get(uid)) {
+            if (!el.isConnected) continue;
+            avatarNotice(el, data.reasons?.[i] || "头像暂时不可用。");
+            if (data.pending?.[i] && !el.dataset.rechecked) {
+              el.dataset.rechecked = "true";
+              setTimeout(() => { if (el.isConnected) observer.observe(el); }, 2000);
+            }
+          }
+          return;
+        }
         if (src.length <= 128 * 1024) {
           avatarCache.set(uid, src);
           if (avatarCache.size > 200) avatarCache.delete(avatarCache.keys().next().value);
@@ -441,11 +467,15 @@ export function createContacts(bridge, robot) {
         list.scrollTop = y;
       }
       const profile = p.profile || {};
-      const header = row(avatar(p), node("h3",nameOf(p),"flexible"), button("同步资料",()=>detail(target,true)));
+      const identity = node("div", "", "flexible");
+      identity.append(node("h3",nameOf(p)), node("small"));
+      const header = row(avatar(p), identity, iconButton("同步资料","sync-profile",()=>detail(target,true)));
+      header.classList.add("contact-identity");
       const remark = field("备注",p.remark || "未设置");
       const tags = field("标签",p.labels ? p.labels.map(t=>t.name).join("、") || "未分类" : "资料不完整");
-      const copy = button("复制",async()=>{
-        try {await navigator.clipboard.writeText(target); copy.textContent="已复制";} catch {error("请手动复制 ID");}
+      const copy = iconButton("复制联系人 ID","copy-icon",async()=>{
+        try { await navigator.clipboard.writeText(target); toast.show("联系人 ID 已复制"); }
+        catch { error("请手动复制 ID"); }
       });
       const uid = field("联系人 ID",target);uid.append(copy);
       openDialog(drawer,"联系人详情",header,uid,field("昵称",p.nickname),field("微信号",p.alias),
@@ -457,14 +487,15 @@ export function createContacts(bridge, robot) {
         .filter(k=>p.privacy[k]).map(k=>flags[k]).join("、") ||
         (Object.keys(flags).every(k=>p.privacy[k]===false) ? "聊天和朋友圈" : "未提供")));
       if (!data.editable || p.relation !== "friend") {drawer.append(node("p","只读")); return;}
+      const actions = node("div", "", "contact-actions");
       const args = {target,revision:p.revision};
       const change = (action,value) => mutate(action,{...args,value});
       if (p.versioned && !p.privacyPending && !p.remarkPending) {
-        remark.append(button("修改备注",()=>{
+        remark.append(iconButton("修改备注","edit-profile",()=>{
           const text = input("留空清除备注",p.remark);
           edit("修改备注",[text],"保存",()=>change("remark",text.value));
         }));
-        if (p.labels && !target.endsWith("@openim")) tags.append(button("编辑标签",async()=>{
+        if (p.labels && !target.endsWith("@openim")) tags.append(iconButton("编辑标签","edit-profile",async()=>{
           try {
             const data = await api("labels");
             if (id !== detailId) return;
@@ -473,16 +504,20 @@ export function createContacts(bridge, robot) {
             chooseLabels("编辑标签",p.labels,ids=>change("set_labels",ids));
           } catch { error(); }
         }));
-        if (typeof p.starred === "boolean") header.append(button(p.starred ? "取消星标" : "设为星标",async event=>{
-          if (writing) return;
-          const ticket = epoch;
-          const trigger = event.currentTarget;
-          writing = drawer.inert = trigger.disabled = true;
-          try { await change("starred",!p.starred); }
-          catch { if (id === detailId) error(); }
-          finally { if (ticket === epoch) writing = drawer.inert = trigger.disabled = false; }
-        }));
-        if (p.privacy && Object.keys(flags).every(k=>typeof p.privacy[k]==="boolean") && !target.endsWith("@openim")) drawer.append(button("朋友权限",()=>{
+        if (typeof p.starred === "boolean") {
+          const star = iconButton(p.starred ? "取消星标" : "设为星标","contact-star-icon",async event=>{
+            if (writing) return;
+            const ticket = epoch;
+            const trigger = event.currentTarget;
+            writing = drawer.inert = trigger.disabled = true;
+            try { await change("starred",!p.starred); }
+            catch { if (id === detailId) error(); }
+            finally { if (ticket === epoch) writing = drawer.inert = trigger.disabled = false; }
+          });
+          star.setAttribute("aria-pressed", String(p.starred));
+          header.append(star);
+        }
+        if (p.privacy && Object.keys(flags).every(k=>typeof p.privacy[k]==="boolean") && !target.endsWith("@openim")) actions.append(button("朋友权限",()=>{
           const prefs = privacyFields(p.privacy);
           edit("朋友权限",prefs.nodes,"保存",()=>{
             const value = prefs.read();
@@ -492,11 +527,12 @@ export function createContacts(bridge, robot) {
         }));
         if (typeof p.blocked === "boolean") {
           const title = p.blocked ? "解除拉黑" : "加入黑名单";
-          drawer.append(button(title,()=>confirm(title,nameOf(p)+(p.blocked?" 将恢复消息和通话。":" 的消息和通话将被拦截，保留聊天历史。"),
+          actions.append(button(title,()=>confirm(title,nameOf(p)+(p.blocked?" 将恢复消息和通话。":" 的消息和通话将被拦截，保留聊天历史。"),
             "blocked",{...args,value:!p.blocked})));
         }
       } else drawer.append(node("p","资料尚未同步，请稍后同步后再编辑。"));
-      drawer.append(button("删除好友",()=>confirm("删除好友","从「"+owner+"」移除 "+nameOf(p)+"（"+target+"），保留聊天历史。","delete_contact",args),"btn btn-danger-outline"));
+      actions.append(button("删除好友",()=>confirm("删除好友","从「"+owner+"」移除 "+nameOf(p)+"（"+target+"），保留聊天历史。","delete_contact",args),"btn btn-danger-outline"));
+      drawer.append(actions);
     } catch { if (id === detailId) error(); }
   }
 

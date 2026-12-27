@@ -1151,6 +1151,10 @@ class NativeClient:
         url = self.api_url + self.prefix + "/avatars/" + quote(username, safe="")
         return await self._account_image(url, False)
 
+    async def refresh_contact_avatar(self, username):
+        path = self.prefix + "/avatars/" + quote(username, safe="") + "/refresh"
+        return await self._request("POST", path)
+
     async def _account_image(self, url, reset):
         if self.closed:
             raise NativeAPIError(0)

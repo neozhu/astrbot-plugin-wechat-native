@@ -773,6 +773,60 @@ async def test_label_replay_uses_original_name(serve, monkeypatch, tmp_path):
     assert writes == ["B", "C"]
 
 
+async def test_visible_avatar_refreshes_only_missing_cache(serve, monkeypatch):
+    from test_native_client import VALID_PNG
+
+    posts, polls = [], []
+
+    async def native(req):
+        auth = identity(req)
+        if auth is not None:
+            return auth
+        if req.path.endswith("/contacts"):
+            return web.json_response(dict(items=[]))
+        if req.method == "POST":
+            posts.append(req.path)
+            if req.path.endswith("/avatars/slow/refresh"):
+                return web.Response(status=503)
+            return web.json_response(
+                dict(accountId="a", id="op1", kind="metadata", state="queued"), status=202
+            )
+        if req.path.endswith("/operations/op1"):
+            polls.append(req.path)
+            return web.json_response(
+                dict(
+                    accountId="a",
+                    id="op1",
+                    kind="metadata",
+                    state="succeeded",
+                    result=dict(
+                        profileProjection="complete",
+                        recordCount=1,
+                        representation="advertised_small",
+                    ),
+                )
+            )
+        if req.path.endswith("/avatars/denied"):
+            return web.json_response({"error": {"code": "insufficient_scope"}}, status=403)
+        if req.path.endswith("/avatars/slow") or (
+            req.path.endswith("/avatars/missing") and not polls
+        ):
+            return web.json_response({"error": {"code": "media_not_cached"}}, status=404)
+        return web.Response(body=VALID_PNG, content_type="image/png")
+
+    call, _ = await panel(serve, monkeypatch, native)
+    scope = (await call("list"))[1]["scope"]
+    result = (await call("avatars", scope=scope, targets=["hit", "missing", "denied"]))[1]
+    assert [bool(img) for img in result["images"]] == [True, True, False]
+    assert "media" in result["reasons"][2]
+    assert posts == ["/v1/accounts/a/avatars/missing/refresh"]
+    assert polls == ["/v1/accounts/a/operations/op1"]
+    for _ in range(2):
+        result = (await call("avatars", scope=scope, targets=["slow", "hit"]))[1]
+        assert [bool(img) for img in result["images"]] == [False, True]
+    assert posts.count("/v1/accounts/a/avatars/slow/refresh") == 1
+
+
 async def test_contact_avatar_batch_one_identity_check_and_closed_client(serve, monkeypatch):
     from test_native_client import VALID_PNG
 

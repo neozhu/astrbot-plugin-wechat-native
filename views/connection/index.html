@@ -166,34 +166,32 @@
                   <button data-account-tab="labels" aria-pressed="false">标签管理</button>
                 </div>
                 <section id="contacts-pane" hidden></section>
-              </article>
-              <div id="personal-pane">
-              <div class="profile-card profile-details">
-                <section>
-                  <h2>个人资料
-                    <button id="edit-profile" class="btn btn-ghost btn-icon profile-icon" aria-label="编辑个人资料" title="编辑个人资料">
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M13 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/>
-                        <path d="M9 15l1-4 9-9 3 3-9 9-4 1ZM17 4l3 3"/>
-                      </svg>
-                    </button>
-                  </h2>
-                  <div id="profile-fields"></div>
-                </section>
-                <section>
-                  <h2>账号信息</h2>
-                  <div id="profile-info"></div>
-                </section>
-              </div>
-              <section id="saved-locations" class="profile-card" hidden>
-                <div class="place-heading">
-                  <h2>常用位置</h2>
-                  <button type="button" class="btn btn-sm btn-primary" id="add-location">添加位置</button>
+                <div id="personal-pane" class="profile-details">
+                  <section>
+                    <h2>个人资料
+                      <button id="edit-profile" class="btn btn-ghost btn-icon profile-icon" aria-label="编辑个人资料" title="编辑个人资料">
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M13 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/>
+                          <path d="M9 15l1-4 9-9 3 3-9 9-4 1ZM17 4l3 3"/>
+                        </svg>
+                      </button>
+                    </h2>
+                    <div id="profile-fields"></div>
+                  </section>
+                  <section>
+                    <h2>账号信息</h2>
+                    <div id="profile-info"></div>
+                  </section>
+                  <section id="saved-locations" hidden>
+                    <div class="place-heading">
+                      <h2>常用位置</h2>
+                      <button type="button" class="btn btn-sm btn-primary" id="add-location">添加位置</button>
+                    </div>
+                    <small id="place-hint"></small>
+                    <div id="place-list"></div>
+                  </section>
                 </div>
-                <small id="place-hint"></small>
-                <div id="place-list"></div>
-              </section>
-              </div>
+              </article>
             </div>
           </div>
         </div>
@@ -202,6 +200,11 @@
         <template id="signature-icon">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M21 3v5h-5M3 21v-5h5M21 8A10 10 0 0 0 3 8M3 16a10 10 0 0 0 18 0"/>
+          </svg>
+        </template>
+        <template id="contact-star-icon">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m12 2 3 6.4 7 1-5 5 .9 7L12 18l-5.9 3.4.9-7-5-5 7-1Z"/>
           </svg>
         </template>
         <template id="copy-icon">
