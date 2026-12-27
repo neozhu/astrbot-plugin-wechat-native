@@ -3151,6 +3151,14 @@ def test_contact_tabs_round_trip(page):
             assert right["x"] >= left["x"] + left["width"] + 8 or (
                 right["y"] >= left["y"] + left["height"] + 8
             )
+    page.set_viewport_size({"width": 1280, "height": 800})
+    box = drawer.bounding_box()
+    page.mouse.click(box["x"] + 6, box["y"] + 6)
+    expect(drawer).to_be_visible()
+    page.mouse.click(20, 100)
+    expect(drawer).not_to_be_visible()
+    pane.get_by_text("小林", exact=True).click()
+    expect(drawer).to_be_visible()
     drawer.get_by_role("button", name="修改备注").click()
     dialog = page.locator("#contact-editor")
     expect(dialog).to_have_css("display", "block")

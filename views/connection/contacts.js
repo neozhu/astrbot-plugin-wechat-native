@@ -179,6 +179,17 @@ export function createContacts(bridge, robot) {
     drawer.replaceChildren();
     (focus?.isConnected ? focus : query)?.focus({preventScroll:true});
   };
+  if (!("closedBy" in HTMLDialogElement.prototype)) {
+    drawer.addEventListener("click", event => {
+      if (event.target !== drawer || editor.open) return;
+      const rect = drawer.getBoundingClientRect();
+      if (
+        rect.top <= event.clientY && event.clientY <= rect.bottom &&
+        rect.left <= event.clientX && event.clientX <= rect.right
+      ) return;
+      drawer.close();
+    });
+  }
   editor.onclose = () => { if (!editor.open) editor.replaceChildren(); };
   function bind(next, name) {
     if (next !== scope || robot.value !== bot) {
