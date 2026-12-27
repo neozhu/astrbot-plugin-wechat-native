@@ -7,7 +7,7 @@
   mask-image:linear-gradient(90deg,transparent,#000 70%)
 }
 #profile-content .profile-bio { overflow:hidden }
-#profile-content .profile-account-actions { width:auto }
+#profile-content .profile-account-actions { width:auto; margin-left:auto }
 #profile-content .profile-account-actions .btn { flex:none }
 #profile-content .profile-title { display:flex; align-items:center; flex-wrap:wrap; gap:4px 8px; min-width:0 }
 #profile-content .profile-online { margin-left:0 }
@@ -106,7 +106,7 @@
 #contacts-pane > button.btn { width:100%; margin-top:10px }
 @media(max-width:780px) {
   #profile-content .profile-identity { padding:16px; gap:10px }
-  #profile-content .profile-account-actions { gap:6px; margin-left:auto }
+  #profile-content .profile-account-actions { gap:6px }
   #account-view #profile-content #profile-avatar { width:48px; height:48px }
   #account-tabs { padding:0 16px; gap:6px; justify-content:space-between }
   #contacts-pane { padding:14px 16px }

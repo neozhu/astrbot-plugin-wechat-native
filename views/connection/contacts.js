@@ -56,7 +56,7 @@ function check(title, on = false) {
 }
 function field(title, value) {
   const el = node("div", "", "profile-line contact-field");
-  el.append(node("span", title), node("span", value ?? "未提供", "flexible"));
+  el.append(node("span", title), node("span", (typeof value === "string" ? value.trim() : value) || "未提供", "flexible"));
   return el;
 }
 

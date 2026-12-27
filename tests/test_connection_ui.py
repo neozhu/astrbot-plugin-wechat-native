@@ -3068,8 +3068,8 @@ def test_contact_tabs_round_trip(page):
     open_view(page, [{"id": "native-1"}])
     page.evaluate("""() => {
       const original = window.AstrBotPluginView.apiPost;
-      const contact = {username:"wxid_alice",displayName:"小林",relation:"friend",labels:[],
-                       revision:"v",versioned:true,remark:"",starred:false,blocked:false,
+      const contact = {username:"wxid_alice",displayName:"小林",alias:"",relation:"friend",
+                       labels:[],revision:"v",versioned:true,remark:"",starred:false,blocked:false,
                        profile:{signature:'保持热爱 <img id="sig">'},
                        privacy:{chatsOnly:false,hideMyPosts:false,hideTheirPosts:false}};
       const labels = [];
@@ -3149,7 +3149,12 @@ def test_contact_tabs_round_trip(page):
     expect(drawer).to_be_visible()
     expect(drawer.locator(".contact-identity")).to_contain_text('保持热爱 <img id="sig">')
     expect(page.locator("#sig")).to_have_count(0)
-    expect(drawer.locator(".contact-field small", has_text="签名")).to_have_count(0)
+    expect(drawer.locator(".contact-field > span:first-child", has_text="签名")).to_have_count(0)
+    expect(
+        drawer.locator(".contact-field").filter(
+            has=page.locator("span:first-child", has_text="微信号")
+        )
+    ).to_contain_text("未提供")
     for width, height in ((1280, 800), (320, 640)):
         page.set_viewport_size({"width": width, "height": height})
         box = drawer.bounding_box()
