@@ -311,9 +311,15 @@ export function createContacts(bridge, robot) {
     pane.replaceChildren(row(node("p", message || "暂时无法读取，请检查连接。"),
       button("重试", () => load())));
   }
-  async function load(cursor = "", sync = false, keepPages = 1) {
+  async function load(cursor = "", sync = false, keepPages = 1, manual = false) {
     const id = ++request;
     if (!scope) { pane.textContent = "无法确认账号身份，请同步微信资料。"; return; }
+    const messages = {
+      labels: ["正在同步标签…", "标签已同步"],
+      requests: ["正在刷新好友申请…", "好友申请已刷新"],
+      contacts: ["正在刷新联系人列表…", "联系人列表已刷新"],
+    }[tab];
+    const loadingId = manual && messages ? toast.show(messages[0], "loading") : 0;
     const y = list?.scrollTop || 0;
     if (!cursor && !list) pane.textContent = "正在读取…";
     if (more) more.disabled = true;
@@ -324,11 +330,13 @@ export function createContacts(bridge, robot) {
         if (!data.items) return retry(data.reason);
         labels = data.items;
         renderLabels(data);
+        if (manual) toast.show(messages[1]);
       } else if (tab === "requests") {
         const data = await api("requests", {cursor, direction});
         if (id !== request) return;
         if (!data.items) return retry(data.reason);
         renderRequests(data, cursor);
+        if (manual) toast.show(messages[1]);
       } else if (tab === "contacts") {
         const [data, tags] = await Promise.all([
           api("list", {search, relation, cursor}),
@@ -365,8 +373,10 @@ export function createContacts(bridge, robot) {
         more.onclick = () => load(page.cursor);
         renderPeople();
         list.scrollTop = y;
+        if (manual) toast.show(messages[1]);
       }
     } catch { if (id === request) retry(); }
+    finally { if (loadingId) toast.hideLoading(loadingId); }
   }
   function updateCategories() {
     const choices = [["","全部分类"],["starred","星标好友"],["blocked","黑名单"],
@@ -429,7 +439,7 @@ export function createContacts(bridge, robot) {
       counter.replaceChildren(node("small", "已加载 "+people.length+" 人 · 匹配 "+visible.length+
         (partial ? " · 资料不完整" : ""), "flexible"));
       if (!batch) {
-        counter.append(button("刷新列表", () => { avatarCache.clear(); void load(); }));
+        counter.append(button("刷新列表", () => { avatarCache.clear(); void load("", false, 1, true); }));
         return;
       }
       const all = check("全选本页", eligible.length && eligible.every(p => selected.has(p)));
@@ -663,7 +673,7 @@ export function createContacts(bridge, robot) {
     }
   }
   function renderLabels(data) {
-    const bar = toolbar(node("h3","好友标签","flexible"),button("同步标签",()=>load("",true)));
+    const bar = toolbar(node("h3","好友标签","flexible"),button("同步标签",()=>load("",true,1,true)));
     const revision = data.revision;
     function change(t) {
       const name = input("标签名称", t?.name);
@@ -811,7 +821,7 @@ export function createContacts(bridge, robot) {
       requestIds.clear();
       const bar = toolbar(select("申请方向",[["incoming","收到的申请"],["outgoing","已发送"]],direction,v=>{
         direction=v;list.inert=true;more.disabled=true;void load();
-      }),button("刷新",()=>load()));
+      }),button("刷新",()=>load("",false,1,true)));
       if (data.editable) bar.append(button("添加好友",addFriend,"btn btn-primary"));
       list = node("div","","contact-list");
       more = button("加载更多",()=>{});

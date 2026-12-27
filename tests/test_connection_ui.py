@@ -3091,7 +3091,8 @@ def test_contact_tabs_round_trip(page):
         }
         if(args.action==="detail")return {contact,editable:true};
         if(args.action==="remark")contact.remark=args.value;
-        if(args.action==="labels")return {items:labels,editable:true,revision:"rev"};
+        if(args.action==="labels" || args.action==="sync_labels")
+          return {items:labels,editable:true,revision:"rev"};
         if(args.action==="create_label")labels.push({id:1,name:args.value});
         if(args.action==="search")return {displayName:args.value,handle:"h"};
         if(args.action==="send_request")window.greeting=args.value;
@@ -3179,7 +3180,12 @@ def test_contact_tabs_round_trip(page):
     expect(drawer).to_contain_text("新备注")
     page.keyboard.press("Escape")
     expect(pane.locator(".contact-entry")).to_have_count(0, timeout=1200)
+    toast = page.locator("#panel-toast")
+    pane.get_by_role("button", name="刷新列表").click()
+    expect(toast).to_contain_text("联系人列表已刷新")
     page.click('[data-account-tab="labels"]')
+    pane.get_by_role("button", name="同步标签").click()
+    expect(toast).to_contain_text("标签已同步")
     pane.get_by_text("新建标签").click()
     dialog.locator("input").fill("标签；二")
     dialog.get_by_text("保存").click()
@@ -3194,6 +3200,8 @@ def test_contact_tabs_round_trip(page):
     expect(dialog).to_contain_text("已存在")
     page.keyboard.press("Escape")
     page.click('[data-account-tab="requests"]')
+    pane.get_by_role("button", name="刷新", exact=True).click()
+    expect(toast).to_contain_text("好友申请已刷新")
     pane.get_by_text("添加好友").click()
     dialog.get_by_placeholder("确切微信号或企微 ID").fill(literal)
     dialog.get_by_text("搜索").click()
